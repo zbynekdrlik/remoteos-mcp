@@ -183,6 +183,9 @@ paths:
     warning). No default org, ever.
   - The only cross-org project is `sync.CROSS_ORG_PROJECTS` (`remoteos-mcp`), a code constant on
     purpose: a manifest flag would let any project opt out.
+  - Single owner-named machines are `sync.CROSS_ORG_GRANTS`, one (project, machine) pair each (#136:
+    `mikrotik-pz` + `win-marek-nb`): `org_checked` drops them from the one-org check in sync, enroll
+    and `set-org`'s warning. Never a whole project; a test pins the exact set.
   - Every rewrite of an entry goes through `dataclasses.replace` (repair-recipe, check's repair,
     set_key, apply_import), never `MachineEntry(url=, key=, repair=)`: that silently dropped the org.
   - `set_org` is all or nothing (an unknown name refuses the call). `set_key` needs `org` for a NEW

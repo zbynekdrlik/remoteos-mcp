@@ -50,7 +50,7 @@ from remoteos.gateway.registry import (
     is_valid_machine_name,
     validate_http_url,
 )
-from remoteos.gateway.sync import CROSS_ORG_PROJECTS
+from remoteos.gateway.sync import CROSS_ORG_GRANTS, CROSS_ORG_PROJECTS, org_checked
 from remoteos.release_channel import RELEASES_URL
 
 
@@ -91,9 +91,10 @@ def _check_request(paths, name: str, org: str, projects: list[str], replace: boo
         )
     holding = [p.name for p in manifest.projects.values() if name in p.machines]
     for project in dict.fromkeys([*projects, *holding]):
-        if project in CROSS_ORG_PROJECTS:
+        if project in CROSS_ORG_PROJECTS or (project, name) in CROSS_ORG_GRANTS:
             continue
-        clash = [m for m in manifest.projects[project].machines if m != name and m in known and known[m].org != org]
+        others = org_checked(project, manifest.projects[project].machines)
+        clash = [m for m in others if m != name and m in known and known[m].org != org]
         if clash:
             unset = all(known[m].org is None for m in clash)
             raise click.ClickException(

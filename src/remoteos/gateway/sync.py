@@ -30,7 +30,8 @@ allow-list (``--prune`` removes it), so undoing a mistaken manifest edit needs n
 
 Fail closed: an invalid or empty manifest, an invalid key store, a manifest machine missing
 from the key store, a manifest machine with no org, a project whose machines belong to two orgs
-(#105; only ``CROSS_ORG_PROJECTS`` may), or direct mode off the gateway's own account refuses the
+(#105; only ``CROSS_ORG_PROJECTS`` may, and a ``CROSS_ORG_GRANTS`` machine is not counted),
+or direct mode off the gateway's own account refuses the
 whole run before anything changes; an unreadable / unparseable config, a config inside a git work tree (refused
 at read, before any token is minted) or a missing ssh / sudo access fails that project only (its
 allow-list is only ever narrowed). A file never carries a token the gateway
@@ -71,6 +72,16 @@ logger = logging.getLogger("remoteos.gateway.sync")
 # that upgrades and debugs every box. A code constant on purpose: a manifest flag would let any
 # project declare itself an exception.
 CROSS_ORG_PROJECTS = frozenset({"remoteos-mcp"})
+
+# Single machines one project may hold although they belong to the other org (#136): the owner's
+# named exceptions, one (project, machine) pair each — never a whole project. mikrotik-pz is a
+# Slovnormal project (predaj2/3) that also reaches Marek's nlmedia notebook (owner 28.11.2026).
+CROSS_ORG_GRANTS = frozenset({("mikrotik-pz", "win-marek-nb")})
+
+
+def org_checked(project: str, machines) -> list[str]:
+    """The machines of *project* the one-org rule (#105) checks: all but its ``CROSS_ORG_GRANTS``."""
+    return [m for m in machines if (project, m) not in CROSS_ORG_GRANTS]
 
 
 class SyncError(Exception):
@@ -465,7 +476,7 @@ def validate_run(manifest: Manifest, keystore: dict[str, MachineEntry], *, local
 def _org_mix(project: Project, keystore: dict[str, MachineEntry]) -> str:
     """``""`` when every machine of *project* has one org, else which machines have which."""
     by_org: dict[str, list[str]] = {}
-    for machine in project.machines:
+    for machine in org_checked(project.name, project.machines):
         by_org.setdefault(keystore[machine].org or "?", []).append(machine)
     if len(by_org) < 2:
         return ""

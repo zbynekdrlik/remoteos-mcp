@@ -700,6 +700,9 @@ Any other value is refused.
 - `sync-configs` refuses the whole run, changing nothing, when a project's machines belong to two
   companies. The fleet-ops project `remoteos-mcp` is the only exception (`sync.CROSS_ORG_PROJECTS`
   in the code, so no project can declare itself one).
+- A single machine of the other company may sit in one named project when the owner says so
+  (`sync.CROSS_ORG_GRANTS`, a (project, machine) pair in the code): today only `win-marek-nb` in
+  `mikrotik-pz` (#136). The project's other machines must still be one company.
 - A machine with no org still serves through the gateway, but `sync-configs` refuses to run while a
   manifest machine has none, and `machine list` prints `org MISSING` plus a warning. There is no
   default: a forgotten Slovnormal box must not pass as nlmedia.

@@ -21,7 +21,7 @@ from test_gateway_enroll import Fleet as EnrollFleet
 from test_gateway_sync import Fleet as SyncFleet
 
 from remoteos.gateway import cli as gateway_cli
-from remoteos.gateway import fleet_notice
+from remoteos.gateway import fleet_notice, sync
 from remoteos.gateway.registry import MachineSourceError, parse_keystore
 from remoteos.gateway.targets import current_account
 
@@ -214,6 +214,39 @@ def test_remoteos_mcp_is_the_one_project_that_may_reach_both_orgs(fleet):
     assert result.exit_code == 0, result.output
     servers = fleet.servers(fleet.configs / "remoteos-mcp.mcp.json")
     assert {"win-stream-snv", "linux-cam1", "linux-cam2"} <= set(servers)
+
+
+def test_the_cross_org_grants_are_exactly_the_owners_named_pairs():
+    # #136: one (project, machine) pair per owner ruling; widening it is a code review, never config.
+    assert sync.CROSS_ORG_GRANTS == {("mikrotik-pz", "win-marek-nb")}
+
+
+def test_a_granted_machine_of_the_other_org_does_not_mix_its_project(fleet, monkeypatch):
+    monkeypatch.setattr(sync, "CROSS_ORG_GRANTS", frozenset({("camera-box", "linux-cam2")}))
+    _set_orgs(fleet, {"linux-cam2": "slovnormal"})
+    path = fleet.write_config("camera-box", fleet.camera_box_text())
+    fleet.write_manifest({"camera-box": fleet.camera_box_project()})
+
+    result = fleet.run()
+
+    assert result.exit_code == 0, result.output
+    assert {"win-stream-snv", "linux-cam1", "linux-cam2"} <= set(fleet.servers(path))
+
+
+def test_a_grant_excuses_only_its_own_machine_in_its_own_project(fleet, monkeypatch):
+    # The grant names linux-cam1 for ANOTHER project and linux-cam2 here: the slovnormal linux-cam1
+    # in camera-box still mixes it.
+    monkeypatch.setattr(sync, "CROSS_ORG_GRANTS", frozenset({("other", "linux-cam1"), ("camera-box", "linux-cam2")}))
+    _set_orgs(fleet, {"linux-cam1": "slovnormal", "linux-cam2": "slovnormal"})
+    path = fleet.write_config("camera-box", fleet.camera_box_text())
+    fleet.write_manifest({"camera-box": fleet.camera_box_project()})
+    before = path.read_bytes()
+
+    result = fleet.run()
+
+    assert result.exit_code != 0
+    assert "[projects.camera-box] mixes nlmedia (win-stream-snv), slovnormal (linux-cam1)" in result.output
+    assert path.read_bytes() == before
 
 
 def test_an_unlisted_machine_without_org_does_not_block_the_run(fleet):
