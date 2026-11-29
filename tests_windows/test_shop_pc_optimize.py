@@ -18,6 +18,8 @@ import winreg
 import pytest
 from shop_pc_harness import SKILL, powershell, q
 
+from remoteos.platform.command import powershell_argv
+
 SCRIPT = (SKILL / "optimize.ps1").read_text(encoding="utf-8")
 
 FAKES = r"""
@@ -88,13 +90,15 @@ New-ItemProperty $run OneDrive -Value '%LOCALAPPDATA%\\x.exe' -PropertyType Expa
 New-ItemProperty $run MicrosoftEdgeAutoLaunch_1 -Value 'edge' -PropertyType String | Out-Null
 New-ItemProperty $run KeepMe -Value 'keep' -PropertyType String | Out-Null""")
 
-    def run(self, breaks: str = "", data: str | None = None) -> tuple[int, str]:
+    def run(self, breaks: str = "", data: str | None = None, as_text: bool = False) -> tuple[int, str]:
         script = re.sub(r"(HKLM|HKCU):\\", lambda m: f"{self.root}\\{m[1]}\\", SCRIPT)
         script = script.replace(r"C:\hiberfil.sys", str(self.tmp / "hiberfil.sys"))
+        script = FAKES.replace("ROOT", self.root) + breaks + "\n" + script
         path = self.tmp / "run.ps1"
-        path.write_text(FAKES.replace("ROOT", self.root) + breaks + "\n" + script, encoding="utf-8-sig")
+        path.write_text(script, encoding="utf-8-sig")
+        argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
         result = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)], capture_output=True,
+            powershell_argv(script) if as_text else argv, capture_output=True,
             text=True, encoding="oem", timeout=180, stdin=subprocess.DEVNULL,
             env={**os.environ, "ProgramData": data or str(self.data)})
         return result.returncode, result.stdout + result.stderr
@@ -128,6 +132,13 @@ def test_all_is_set_read_back_and_summarised(pc):
     assert "FAILED" not in out and re.search(r"RESULT: OK, \d+ settings read back", out)
     assert pc.run_names() == ["KeepMe"]
     assert out.count("removed autostart") == 2
+
+
+@pytest.mark.parametrize(("breaks", "code", "last"), [
+    ("", 0, "RESULT: OK,"), ("function Start-Process { }\n", 1, "RESULT: FAILED (1): explorer")])
+def test_it_works_as_the_text_of_a_shell_call(pc, breaks, code, last):
+    got, out = pc.run(breaks, as_text=True)  # the Shell tool's own argv, as the skill sends it
+    assert got == code and out.strip().splitlines()[-1].startswith(last), out
 
 
 def test_the_snapshot_holds_the_old_values_and_the_absent_ones(pc):

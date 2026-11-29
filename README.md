@@ -571,7 +571,7 @@ install does none of this.
 
 The machines are reachable only from boxes with a LAN route to them. `remoteos-gateway`
 runs on dev1, which has that route, and lets a **remote fleet consumer** reach a machine's
-MCP. Example consumer: `david3@subdev` → `win-pjsnvs-pokladna`. The machine key never
+MCP. Example consumer: `david3@subdev` → `win-shop1-pokladna`. The machine key never
 leaves dev1.
 
 - **Listens on dev1's tailscale address only:** `100.104.8.125:8796`. It refuses
@@ -632,25 +632,25 @@ re-fetch a git URL whose version is already installed. Then run
 
    ```bash
    remoteos-gateway consumer add david3@subdev --sha256 <64-hex>
-   remoteos-gateway expose win-pjsnvs-pokladna          # once per machine
-   remoteos-gateway allow david3@subdev win-pjsnvs-pokladna
+   remoteos-gateway expose win-shop1-pokladna          # once per machine
+   remoteos-gateway allow david3@subdev win-shop1-pokladna
    ```
 
 3. **The consumer's** `.mcp.json`:
 
    ```json
-   "win-pjsnvs-pokladna": {"type": "http",
-     "url": "http://100.104.8.125:8796/win-pjsnvs-pokladna/mcp",
+   "win-shop1-pokladna": {"type": "http",
+     "url": "http://100.104.8.125:8796/win-shop1-pokladna/mcp",
      "headers": {"Authorization": "Bearer <its own token>"}}
    ```
 
 ### Revoke, inspect
 
 ```bash
-remoteos-gateway deny david3@subdev win-pjsnvs-pokladna    # take one machine away
+remoteos-gateway deny david3@subdev win-shop1-pokladna    # take one machine away
 remoteos-gateway consumer revoke david3@subdev             # remove the consumer entirely
 remoteos-gateway consumer revoke david3@subdev --sha256 <hex>   # retire one token (rotation)
-remoteos-gateway unexpose win-pjsnvs-pokladna              # kill switch for everyone
+remoteos-gateway unexpose win-shop1-pokladna              # kill switch for everyone
 remoteos-gateway list                                      # machines, consumers, hash prefixes
 remoteos-gateway log --consumer david3@subdev --tail 50    # who called what, when
 ```

@@ -479,7 +479,7 @@ def test_account_names_are_qualified_where_computer_and_user_share_a_name():
 
 
 def test_a_server_the_old_task_started_during_the_install_is_stopped_before_the_start() -> None:
-    """win-pjkeb-pokladna, 2026-11-05 (#87): the old RemoteOSMCP task (every 5 minutes) fired while
+    """win-shop3-pokladna, 2026-11-05 (#87): the old RemoteOSMCP task (every 5 minutes) fired while
     pip ran, after the stop: its cmd.exe read the OLD start-remoteos.bat and started the new
     packages with --auth-key on the command line. The new .bat was written 10 s later, the
     `schtasks /Run` found the port taken, and the health check passed against that process

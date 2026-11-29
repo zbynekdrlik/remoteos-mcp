@@ -426,10 +426,10 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
     removes only the FIRST copy on the path. Old boxes may hold a second set in the user site
     (`AppData\Roaming\Python\PythonNNN`, a `pip install --user` era): the copy left in
     site-packages then deleted fastmcp-slim's `fastmcp/__init__.py` on upgrade (`cannot import
-    name 'FastMCP' from 'fastmcp'`, pz-server, pjsnvs). Max four passes, then fail before the install.
+    name 'FastMCP' from 'fastmcp'`, pz-server, shop1). Max four passes, then fail before the install.
   - **The server is stopped TWICE (#87):** before pip and again right before the start. The old
     RemoteOSMCP task (every 5 min) can fire while pip runs; its cmd.exe reads the OLD .bat and
-    starts the new packages with the old command line (the key on it, pjkeb), and the health check
+    starts the new packages with the old command line (the key on it, shop3), and the health check
     passes against that process because it reports the new version. A `_stop_line()` test helper
     counts from the first stop. A re-run of the same commit keeps only that wheelhouse (`@($sha, $sha)`): the
     proven commit is the current one.

@@ -167,7 +167,7 @@ def test_a_change_in_the_down_set_replaces_the_one_item_and_an_empty_set_clears_
 
 def test_old_per_box_slugs_are_cleared_once_and_forgotten(tmp_path, monkeypatch, project, with_flag):
     check = NoticeCheck(tmp_path, monkeypatch, project)
-    old = ["state-linux-cam1", "state-win-pjzav-pokladna", "stale-win-foh", "no-admin-win-foh"]
+    old = ["state-linux-cam1", "state-win-shop2-pokladna", "stale-win-foh", "no-admin-win-foh"]
     check.notices.parent.mkdir(parents=True, exist_ok=True)
     check.notices.write_text(
         json.dumps({"notices": {name: {"since": "2026-11-16T08:00:00.000+00:00"} for name in old}}), encoding="utf-8"

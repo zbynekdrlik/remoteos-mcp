@@ -279,8 +279,35 @@ def test_the_wrapper_is_executable():
     assert os.access(SCRIPT, os.X_OK)
 
 
-def test_the_skill_files_hold_no_customer_facts():
+def test_the_account_is_always_a_parameter_and_no_file_holds_an_address():
+    source = (SKILL / "autologon.ps1").read_text(encoding="utf-8")
+    calls = re.findall(r"(?:Get|Set)-LocalUser[^\n]*", re.sub(r"(?m)^\s*#.*$", "", source))
+    assert calls and all(call.split()[1:3] == ["-Name", "$S.Account"] for call in calls), calls
     for path in SKILL.iterdir():
         text = path.read_text(encoding="utf-8")
-        assert all(n[0] == "$" for n in re.findall(r"(?m)^[^#\n]*?[GS]et-LocalUser (?:-Name )?(\S+)", text)), path.name
-        assert not set(re.findall(r"\b(?:10|172|192)\.\d+\.", text)), path.name
+        assert re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text) == [], path.name
+
+
+SKILL_TEXT = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("mode", "current"), [(m, c[0]) for m, c, _, _ in MODES if m != "check"])
+def test_the_skill_has_one_full_command_per_mode(mode, current):
+    lines = [line for line in SKILL_TEXT.splitlines() if line.startswith("python3 ") and f'"$S" {mode} ' in line]
+    assert len(lines) == 1, lines
+    wrapped, call = lines[0].split(f'"$S" {mode} ', 1)
+    names = [name for name in call.split()[3:] if name != "-"]
+    assert call.startswith('<ip> <account> "$K" ')
+    assert re.findall(r"secret exec (\S+) -- ", wrapped) == names
+    assert (call.split()[3] == "-") == (current == "-")
+
+
+def test_the_skill_pins_one_installer_hash_before_the_exe_runs():
+    [digest] = set(re.findall(r"\b[0-9A-Fa-f]{64}\b", SKILL_TEXT))
+    assert SKILL_TEXT.index("Get-FileHash") < SKILL_TEXT.index(digest) < SKILL_TEXT.index("'--silent-install'")
+
+
+def test_the_skill_order_is_allow_after_accept_and_host_key_before_the_password():
+    steps = SKILL_TEXT.split("## Steps", 1)[1]
+    assert steps.index("enroll-accept <ref>") < steps.index("remoteos-gateway allow")
+    assert steps.index("sign-in OK now") < steps.index("$S check") < steps.index("<SHOP>_SUCASNE")
