@@ -376,7 +376,8 @@ def test_the_skill_records_a_check_before_each_change_and_compares_after_every_u
                  "does not show which password works", "do not retry or reset", "one failed sign-in"):
         assert text in unknown, text
     leftovers = SKILL_TEXT.split("The processes that an SSH run can have left", 1)[1]
-    for text in ("extra evidence, not proof", "none found", "elevated", "sshd.exe", "cmd.exe", "not readable"):
+    for text in ("extra evidence, not proof", "none found", "elevated", "`sshd%.exe`", "sshd-session.exe",
+                 "Name LIKE 'sshd%.exe'", "cmd.exe", "not readable"):
         assert text in leftovers, text
     assert "none\nleft" not in leftovers and "none left" not in leftovers
 

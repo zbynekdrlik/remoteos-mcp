@@ -4,9 +4,13 @@ set -euo pipefail
 # Run one of the shop PC settings scripts through the MCP Shell (remoteos-call), in the signed-in user's session.
 # Run it from the repo folder: remoteos-call reads ./.mcp.json.
 #
-#   run-settings.sh MACHINE optimize            optimize.ps1: performance, sleep, taskbar, browser pop-ups
+#   run-settings.sh MACHINE optimize [SITE...]  optimize.ps1: performance, sleep, screen, taskbar, pop-ups, tips.
+#                                               SITE (up to 5): https://host:port that may send notifications
 #   run-settings.sh MACHINE keyboard            keyboard.ps1: Slovak first, English added
 #   run-settings.sh MACHINE background [TEXT]   background.ps1: black with TEXT (default: the computer's name)
+#   run-settings.sh MACHINE cleanup             cleanup.ps1: removes the listed apps (no undo: the owner's OK for
+#                                               that PC first) and the Edge desktop shortcuts. The taskbar pins are
+#                                               NOT VERIFIED, also after RESULT: OK
 #
 # Exit: 0 = every setting was read back (the last line is "RESULT: OK, N settings read back"); 1 = the last
 # line is "RESULT: FAILED (N): ..."; 2 = refused here, nothing was sent; 3, or anything else = no result line
@@ -62,13 +66,23 @@ die() {
 machine=$1 choice=$2 text=''
 [[ $machine =~ ^win-[a-z0-9-]+$ ]] || die "the machine must be a win-... name"
 case $choice in
-    optimize | keyboard | background) script=$choice.ps1 ;;
-    *) die "the choice must be optimize, keyboard or background" ;;
+    optimize | keyboard | background | cleanup) script=$choice.ps1 ;;
+    *) die "the choice must be optimize, keyboard, background or cleanup" ;;
 esac
-if [[ $# -gt 2 ]]; then
-    [[ $# -eq 3 && $choice == background ]] || die "only background takes a text"
-    text=$3
-    # It goes into PowerShell source, so nothing that could end the string is let through
+shift 2
+# These go into PowerShell source, so nothing that could end the string is let through
+if [[ $choice == optimize ]]; then
+    [[ $# -le 5 ]] || die "optimize takes up to 5 sites"
+    for site in "$@"; do
+        # The port is required: in a browser policy, a site without one means any port
+        # && inside one [[ ]]: the port is compared only after the match that fills BASH_REMATCH
+        [[ ${#site} -le 100 && $site =~ ^https://[a-z0-9-]+(\.[a-z0-9-]+)*:([1-9][0-9]{0,4})$ &&
+            ${BASH_REMATCH[2]} -le 65535 ]] || die "a site must look like https://host:port (up to 100 characters)"
+    done
+    text="$*"
+elif [[ $# -gt 0 ]]; then
+    [[ $# -eq 1 && $choice == background ]] || die "only background takes a text, and only optimize takes sites"
+    text=$1
     [[ $text =~ ^[A-Za-z0-9-]{1,15}$ ]] || die "the text must be 1 to 15 letters, digits and dashes"
 fi
 

@@ -1,27 +1,44 @@
-# Shop PC: performance settings, no idle sleep or hibernation, a clean taskbar, no browser pop-ups. Deletes no
-# files and no programs, and never closes a browser (the shop's app runs in one). Sent after settings-lib.ps1,
-# which holds the contract: run-settings.sh <machine> optimize. Before that, check that OneDrive is not signed in.
+# Shop PC: performance settings, a screen that stays on, no idle sleep or hibernation, a clean taskbar, no browser
+# pop-ups, site notifications or Windows tips. Deletes no files and no programs, and never closes a browser (the
+# shop's app runs in one). $ShopText = the sites that may still send notifications (https://host:port, separated by
+# spaces). Sent after settings-lib.ps1 (the contract): run-settings.sh <machine> optimize [site...]. Before that,
+# check that OneDrive is not signed in, and which sites may send notifications now.
 # ASCII only (Windows PowerShell 5.1).
 $high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
-$subSleep = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
-$idle = @{ standby = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'; hibernate = '9d7815a6-7ee4-497e-8888-515a05a02364' }
+$idle = [ordered]@{  # subgroup, setting
+    standby = '238c9fa8-0aad-41ed-83f4-97be242c8f20', '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'
+    hibernate = '238c9fa8-0aad-41ed-83f4-97be242c8f20', '9d7815a6-7ee4-497e-8888-515a05a02364'
+    monitor = '7516b95f-f776-4464-8c53-06167f40cc99', '3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e'  # the screen
+}
 $serviceNames = 'WSearch', 'SysMain', 'DiagTrack'
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $powerKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power'
 $hiberfil = 'C:\hiberfil.sys'
 $v = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+$siteRoots = @(foreach ($hive in 'HKLM:\SOFTWARE\Policies', 'HKCU:\SOFTWARE\Policies') { "$hive\Google\Chrome"; "$hive\Microsoft\Edge" })
+$allowKeys = @($siteRoots[0..1] | ForEach-Object { "$_\NotificationsAllowedForUrls" })  # only HKLM is ever changed
+$sites = @("$ShopText" -split ' ' | Where-Object { $_ } | Select-Object -Unique)
 $values = @(
+    # The allowed sites are set before the block below
+    foreach ($key in $allowKeys) { for ($i = 0; $i -lt $sites.Count; $i++) { , @($key, "$($i + 1)", $sites[$i], 'String') } }
+)
+$values += @(
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'StartupBoostEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'BackgroundModeEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'TranslateEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'DefaultBrowserSettingEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HideFirstRunExperience', 1),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'ShowRecommendationsEnabled', 0),
+    @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'DefaultNotificationsSetting', 2),
+    @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'PasswordManagerEnabled', 0),  # saved passwords stay
+    @('HKLM:\SOFTWARE\Policies\Microsoft\EdgeUpdate', 'CreateDesktopShortcutDefault', 0),  # only for a new install
     # Chrome's four ad-privacy prompt policies are not here: Chromium's definitions mark them as deprecated
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'TranslateEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'DefaultBrowserSettingEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'PromotionsEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'FeedbackSurveysEnabled', 0),
+    @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'DefaultNotificationsSetting', 2),
+    @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'PasswordManagerEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableWindowsConsumerFeatures', 1),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection', 'AllowTelemetry', 1),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds', 'EnableFeeds', 0),
@@ -32,14 +49,39 @@ $values = @(
     @("$v\Search", 'SearchboxTaskbarMode', 0),
     @("$v\Explorer\Advanced", 'ShowTaskViewButton', 0),
     @("$v\Explorer\Advanced", 'ShowCortanaButton', 0),
-    @("$v\Explorer\Advanced\People", 'PeopleBand', 0)
+    @("$v\Explorer\Advanced\People", 'PeopleBand', 0),
+    @('HKCU:\Control Panel\Desktop', 'ScreenSaveActive', '0', 'String'),
+    # Windows tips and suggestions. Security and print alerts, and notifications in general, are not touched.
+    @("$v\UserProfileEngagement", 'ScoobeSystemSettingEnabled', 0)
 )
+$tips = @('SoftLandingEnabled', 'SystemPaneSuggestionsEnabled', 'SilentInstalledAppsEnabled')
+$tips += @(310093, 338388, 338389, 338393, 353694, 353696 | ForEach-Object { "SubscribedContent-${_}Enabled" })
+foreach ($name in $tips) { $values += , @("$v\ContentDeliveryManager", $name, 0) }
 # VisualFXSetting is only the choice shown in the Performance dialog: the effects themselves are set through
-# SystemParametersInfo (its "get" action; "set" is the next number)
+# SystemParametersInfo (its "get" action; "set" is the next number). The screensaver
+# is set and read the same way, for the running session.
 $animations = @(
-    @(0x0048, 'window minimize/maximize'), @(0x1042, 'controls and windows'), @(0x1002, 'menus'),
-    @(0x1004, 'combo boxes'), @(0x1006, 'list scrolling'), @(0x1014, 'selection fade'), @(0x1016, 'tooltips')
+    @(0x0048, 'animation: window minimize/maximize'), @(0x1042, 'animation: controls and windows'),
+    @(0x1002, 'animation: menus'), @(0x1004, 'animation: combo boxes'), @(0x1006, 'animation: list scrolling'),
+    @(0x1014, 'animation: selection fade'), @(0x1016, 'animation: tooltips'),
+    @(0x0010, 'screensaver')
 )
+
+function Get-Sites([string]$List) {
+    foreach ($root in $siteRoots) {
+        $key = "$root\Notifications${List}ForUrls"
+        if (Test-Path -LiteralPath $key) {
+            foreach ($name in (Get-Item -LiteralPath $key).GetValueNames()) { Get-RegValue $key $name }
+        }
+    }
+}
+
+function Get-SiteConflicts {
+    # Exact text only: another form is another entry. Which sites a pattern covers is not worked out, so with
+    # approved sites any blocked entry is a conflict.
+    foreach ($one in @(Get-Sites 'Allowed')) { if ($sites -cnotcontains $one.value) { $one } }
+    if ($sites.Count) { Get-Sites 'Blocked' }
+}
 
 function Get-AutostartNames {
     if (-not (Test-Path -LiteralPath $run)) { return }
@@ -53,8 +95,22 @@ function Invoke-Powercfg {
     if ($LASTEXITCODE -ne 0) { throw "powercfg $($args -join ' ') ended with exit code $LASTEXITCODE" }
 }
 
+if ($ShopMode -cne 'optimize') { Exit-Unchanged 'choice' 'it must be optimize' }
+# The port is required: in a policy, a site without one means any port. No wildcards and no path.
+$wrong = @($sites | Where-Object {
+    $_.Length -gt 100 -or $_ -cnotmatch '^https://[a-z0-9-]+(\.[a-z0-9-]+)*:[1-9][0-9]{0,4}\z' -or
+    [int]($_ -replace '^.*:') -gt 65535
+})
+if ($wrong.Count -or $sites.Count -gt 5) { Exit-Unchanged 'sites' 'it takes up to 5 addresses like https://host:port' }
+
 # --- 1. The snapshot: all of it, or nothing is changed ---
 try {
+    # Never left allowed without an OK, and never removed silently: the shop's app may need it
+    $conflicts = @(Get-SiteConflicts)
+    if ($conflicts.Count) {
+        throw ("$($conflicts.Count) site(s) in the policy lists were not given to this run or may be blocked: tell " +
+            "the owner (the skill's check shows them). $(($conflicts | ForEach-Object { $_.path } | Select-Object -Unique) -join ', ')")
+    }
     if (-not ('ShopPcSystem' -as [type])) {
         Add-Type -TypeDefinition @'
 using System; using System.ComponentModel; using System.Runtime.InteropServices;
@@ -112,10 +168,12 @@ public static class ShopPcSystem {
         tasks = @(foreach ($task in @(Get-OneDriveTasks)) {
             @{ name = $task.TaskName; path = $task.TaskPath; state = "$($task.State)" }
         })
+        allowedSites = @(Get-Sites 'Allowed')
+        blockedSites = @(Get-Sites 'Blocked')
         activeScheme = $active
-        power = @(foreach ($scheme in $active, $high) { foreach ($which in 'standby', 'hibernate') { foreach ($ac in $true, $false) {
+        power = @(foreach ($scheme in $active, $high) { foreach ($which in $idle.Keys) { foreach ($ac in $true, $false) {
             @{ scheme = $scheme; setting = $which; ac = $ac
-               seconds = [ShopPcSystem]::PowerValue($scheme, $subSleep, $idle[$which], $ac) }
+               seconds = [ShopPcSystem]::PowerValue($scheme, $idle[$which][0], $idle[$which][1], $ac) }
         } } })
         hiberfil = (Test-Path -LiteralPath $hiberfil)
         animations = @(foreach ($item in $animations) {
@@ -128,7 +186,7 @@ public static class ShopPcSystem {
 
 # --- 2. Apply ---
 Invoke-Apply 'power plan: High performance' { Invoke-Powercfg /setactive $high }
-foreach ($which in 'standby', 'hibernate') {
+foreach ($which in $idle.Keys) {
     foreach ($source in 'ac', 'dc') {
         Invoke-Apply "$which-timeout-$source" { Invoke-Powercfg /change "$which-timeout-$source" 0 }
     }
@@ -147,7 +205,7 @@ foreach ($task in $snapshot.tasks) {
     Invoke-Apply "task $($task.name)" { Disable-ScheduledTask -TaskName $task.name -TaskPath $task.path }
 }
 Set-RegValues $values
-foreach ($item in $animations) { Invoke-Apply "animation: $($item[1])" { [ShopPcSystem]::AnimationOff($item[0]) } }
+foreach ($item in $animations) { Invoke-Apply "$($item[1])" { [ShopPcSystem]::AnimationOff($item[0]) } }
 Restart-Explorer
 
 # --- 3. Read back, then print ---
@@ -155,10 +213,10 @@ Write-Result 'power plan: High performance' {
     $now = [ShopPcSystem]::ActiveScheme()
     if ($now -ne $high) { "the active plan is $now" }
 }
-foreach ($which in 'standby', 'hibernate') {
+foreach ($which in $idle.Keys) {
     foreach ($source in 'ac', 'dc') {
         Write-Result "$which-timeout-$source" {
-            $now = [ShopPcSystem]::PowerValue([ShopPcSystem]::ActiveScheme(), $subSleep, $idle[$which], ($source -eq 'ac'))
+            $now = [ShopPcSystem]::PowerValue([ShopPcSystem]::ActiveScheme(), $idle[$which][0], $idle[$which][1], ($source -eq 'ac'))
             if ($now -ne 0) { "the value is $now" }
         }
     }
@@ -187,8 +245,16 @@ foreach ($task in $snapshot.tasks) {
     }
 }
 Write-RegResults $values
+Write-Result 'allowed notification sites' {
+    if (@(Get-SiteConflicts).Count) { 'a policy list now has another site, or a blocked one' }
+    $all = @(Get-Sites 'Allowed')
+    foreach ($key in $allowKeys) {
+        $now = @($all | Where-Object { $_.path -eq $key } | ForEach-Object { $_.value })
+        if (@($sites | Where-Object { $now -cnotcontains $_ }).Count) { 'one is missing' }
+    }
+} "ok allowed notification sites: $($sites.Count) allowed site(s)"
 foreach ($item in $animations) {
-    Write-Result "animation: $($item[1])" { if ([ShopPcSystem]::Animation($item[0])) { 'it is still on' } }
+    Write-Result "$($item[1])" { if ([ShopPcSystem]::Animation($item[0])) { 'it is still on' } }
 }
 Write-ExplorerResult
 

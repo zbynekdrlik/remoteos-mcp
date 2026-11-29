@@ -21,6 +21,8 @@ SKILL = Path(__file__).resolve().parent.parent / ".claude" / "skills" / "slovnor
 SCRIPT = SKILL / "run-settings.sh"
 MACHINE = "win-test-pokladna"
 
+SITES = [f"https://{'a' * 50}.{'b' * 28}-{n}.test:65535" for n in range(5)]  # the longest list
+
 OK = "ok something\r\nRESULT: OK, 8 settings read back\r\n"
 FAILED = "FAILED x: y\nRESULT: FAILED (1): x\n"
 
@@ -57,6 +59,9 @@ def run(tmp_path):
     (("optimize",), "optimize.ps1", "optimize", ""), (("keyboard",), "keyboard.ps1", "keyboard", ""),
     (("background",), "background.ps1", "background", ""),
     (("background", "shop1"), "background.ps1", "background", "shop1"),
+    (("cleanup",), "cleanup.ps1", "cleanup", ""),
+    (("optimize", "https://app.example.test:443"), "optimize.ps1", "optimize", "https://app.example.test:443"),
+    (("optimize", *SITES), "optimize.ps1", "optimize", " ".join(SITES)),
 ])
 def test_the_shell_gets_the_choice_the_library_and_the_script(run, args, script, mode, text):
     result, sent = run(MACHINE, *args)
@@ -100,13 +105,15 @@ def test_the_scripts_start_bash_directly(name):
     assert (SKILL / name).read_text().splitlines()[0] == "#!/bin/bash"
 
 
-@pytest.mark.parametrize("args", [("optimize",), ("keyboard",), ("background", "x" * 15)])
+@pytest.mark.parametrize("args", [
+    ("optimize",), ("optimize", *SITES), ("keyboard",), ("background", "x" * 15), ("cleanup",)])
 def test_the_whole_windows_command_fits_with_a_clear_margin(run, monkeypatch, args):
     # What Windows gets: the Shell tool's own argv, with the longest python.exe path that Windows supports
     folder = "C:\\Program Files\\"
     python = folder + "p" * (259 - len(folder) - len("\\python.exe")) + "\\python.exe"
     assert len(python) == 259
     monkeypatch.setattr(shell_command, "_console_python", lambda: python)
+    assert all(len(site) == 100 for site in SITES)
     _, sent = run(MACHINE, *args)
     line = subprocess.list2cmdline(shell_command.powershell_argv(sent[2]))
     assert python in line and len(line) < 32767 - 3000
@@ -196,7 +203,7 @@ def test_no_script_uses_the_folders_of_the_older_scripts():
 
 
 def test_only_the_shared_function_makes_folders_and_files():
-    for script in (SKILL / "keyboard.ps1", SKILL / "background.ps1", SKILL / "optimize.ps1"):
+    for script in [SKILL / f"{name}.ps1" for name in ("keyboard", "background", "optimize", "cleanup")]:
         assert not re.search(r"CreateDirectory|Set-Acl|SetAccessControl|IO\.FileStream|WriteAll", script.read_text())
     library = (SKILL / "settings-lib.ps1").read_text()
     assert "Set-Acl" not in library
@@ -220,6 +227,16 @@ def test_the_skill_says_what_was_measured_about_spotlight():
     (), (MACHINE,), (MACHINE, "all"), (MACHINE, ""), (MACHINE, "keyboard", "x"), (MACHINE, "optimize", "x"),
     (MACHINE, "background", "'; calc; '"), (MACHINE, "background", "a b"), (MACHINE, "background", ""),
     (MACHINE, "background", "x" * 16), (MACHINE, "background", "a", "b"), (MACHINE, "background", "\u2019"),
+    (MACHINE, "cleanup", "x"), (MACHINE, "optimize", ""), (MACHINE, "optimize", "https://a.test"),
+    (MACHINE, "optimize", "http://a.test:80"), (MACHINE, "optimize", "https://a.test:443/"),
+    (MACHINE, "optimize", "https://[*.]a.test:443"), (MACHINE, "optimize", "https://*:443"),
+    (MACHINE, "optimize", "https://a..test:443"), (MACHINE, "optimize", "https://a.test:0"),
+    (MACHINE, "optimize", "https://a.test:65536"), (MACHINE, "optimize", "https://a.test:99999"),
+    (MACHINE, "optimize", "https://A.test:443"), (MACHINE, "optimize", "https://u@a.test:443"),
+    (MACHINE, "optimize", "https://a.test:443 https://b.test:443"), (MACHINE, "optimize", "https://a.test:443'; calc"),
+    (MACHINE, "optimize", "https://a.test:443\n"), (MACHINE, "optimize", "https://" + "a" * 89 + ":443"),
+    (MACHINE, "optimize", *[f"https://a{n}.test:443" for n in range(6)]),
+    (MACHINE, "optimize", "https://a.test:443", ""),
     ("--config", "background"), ("linux-box", "keyboard"), ("win-x;y", "keyboard"),
 ])
 def test_anything_else_is_refused_before_a_call(run, args):
@@ -228,11 +245,13 @@ def test_anything_else_is_refused_before_a_call(run, args):
 
 
 def test_the_background_is_never_part_of_another_choice():
-    for name in ("optimize.ps1", "keyboard.ps1", "settings-lib.ps1"):
+    for name in ("optimize.ps1", "keyboard.ps1", "cleanup.ps1", "settings-lib.ps1"):
         source = (SKILL / name).read_text()
         assert "SetWallpaper" not in source and "DesktopSpotlight" not in source, name
     assert "$ShopMode -cne 'background'" in (SKILL / "background.ps1").read_text()
     assert "$ShopMode -cne 'keyboard'" in (SKILL / "keyboard.ps1").read_text()
+    for name in ("optimize", "cleanup"):
+        assert f"$ShopMode -cne '{name}'" in (SKILL / f"{name}.ps1").read_text()
     assert not (SKILL / "desktop.ps1").exists()
 
 
@@ -240,9 +259,12 @@ def test_the_browser_policies_are_the_supported_ones_and_no_browser_is_closed():
     source = (SKILL / "optimize.ps1").read_text()
     for browser, names in {
         r"Google\Chrome": {"TranslateEnabled": 0, "DefaultBrowserSettingEnabled": 0, "PromotionsEnabled": 0,
-                           "FeedbackSurveysEnabled": 0},
+                           "FeedbackSurveysEnabled": 0, "DefaultNotificationsSetting": 2,
+                           "PasswordManagerEnabled": 0},
         r"Microsoft\Edge": {"TranslateEnabled": 0, "DefaultBrowserSettingEnabled": 0, "HideFirstRunExperience": 1,
-                            "ShowRecommendationsEnabled": 0},
+                            "ShowRecommendationsEnabled": 0, "DefaultNotificationsSetting": 2,
+                            "PasswordManagerEnabled": 0},
+        r"Microsoft\EdgeUpdate": {"CreateDesktopShortcutDefault": 0},
     }.items():
         for name, value in names.items():
             assert f"@('HKLM:\\SOFTWARE\\Policies\\{browser}', '{name}', {value})" in source
@@ -256,10 +278,112 @@ def test_each_step_is_in_the_checklist_and_checked_after_the_restart():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     checklist = text.split("## Checklist", 1)[1].split("## Steps", 1)[0]
     after = text.split("13. **After the restart.**", 1)[1].split("## The password commands", 1)[0]
-    for word in ("remote access", "eyboard", "ackground", "pop-ups"):
+    for word in ("remote access", "eyboard", "ackground", "pop-ups", "screen", "notifications",
+                 "Preinstalled apps", "Edge desktop shortcuts", "Taskbar pins"):
         assert word in checklist, word
     for word in ("Slovak", "background", "remote access", "Managed by your organization"):
         assert word in after + text.split("## Steps", 1)[1].split("13. **After", 1)[0], word
     assert "Slovak" in after and "background" in after
-    for command in ("optimize", "keyboard", "background"):
+    for word in ("removed apps", "kept apps", "Edge desktop shortcut", "taskbar", "screen-off", "screensaver",
+                 "notifications"):
+        assert word in after, word
+    for command in ("optimize", "keyboard", "background", "cleanup"):
         assert re.search(rf"run-settings\.sh <machine> {command}\b", text), command
+
+
+REMOVED = """Microsoft.549981C3F5F10 Microsoft.BingWeather Microsoft.GetHelp Microsoft.Getstarted
+Microsoft.Microsoft3DViewer Microsoft.MicrosoftSolitaireCollection Microsoft.MixedReality.Portal Microsoft.SkypeApp
+Microsoft.Wallet Microsoft.Windows.DevHome Microsoft.WindowsFeedbackHub Microsoft.WindowsMaps Microsoft.Xbox.TCUI
+Microsoft.XboxApp Microsoft.XboxGameOverlay Microsoft.XboxGamingOverlay Microsoft.XboxIdentityProvider
+Microsoft.XboxSpeechToTextOverlay Microsoft.YourPhone Microsoft.ZuneMusic Microsoft.ZuneVideo""".split()
+KEPT = """Microsoft.WindowsCalculator Microsoft.Windows.Photos Microsoft.WindowsStore
+microsoft.windowscommunicationsapps Microsoft.Office.OneNote Microsoft.MicrosoftStickyNotes Microsoft.People""".split()
+
+
+def _list(source: str, name: str) -> list[str]:
+    return re.findall(r"'([^']*)'", source.split(f"${name} = @(", 1)[1].split("\n)", 1)[0])
+
+
+def test_only_the_listed_apps_are_removed_by_their_exact_names():
+    source = (SKILL / "cleanup.ps1").read_text()
+    # The time starts before the first package list, and an error text is never used as the flag
+    assert source.index("$started = Get-Date") < source.index("$removeNames") and "$readProblem" not in source
+    assert _list(source, "removeNames") == REMOVED and _list(source, "keepNames") == KEPT
+    assert "*" not in "".join(REMOVED + KEPT) and not set(REMOVED) & set(KEPT)
+    # Only for this user, one package at a time by its full name; nothing is taken away from new users
+    assert source.count("Remove-AppxPackage") == 1 and "Remove-AppxPackage -Package $one.fullName" in source
+    assert not re.search(r"AllUsers|Provisioned", source)
+
+
+def test_the_skill_names_each_app_plainly_and_lists_what_the_pc_has():
+    step = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("**6c.", 1)[1].split("**6d.", 1)[0]
+    block = step.split("<!-- app list -->", 1)[1].split("```powershell\n", 1)[1].split("```", 1)[0]
+    assert re.findall(r"'(Microsoft\.[^']+)' = '[^']+'", block) == REMOVED
+    assert not re.search(r"Remove-|Set-|AllUsers", block)
+    for word in ("Windows 11", "Media Player", "default player", "plain names"):
+        assert word in step, word
+
+
+def test_a_shortcut_that_must_stay_needs_a_recorded_exception():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    checklist = text.split("## Checklist", 1)[1].split("## Steps", 1)[0]
+    step = " ".join(text.split("**6c.", 1)[1].split("**6d.", 1)[0].split())
+    after = " ".join(text.split("13. **After the restart.**", 1)[1].split("14. **Background**", 1)[0].split())
+    assert "exception" in checklist and "exception" in after
+    for word in ("only `FAILED` lines", "still exits with 1", "the owner approves", "record", "at most two",
+                 "`it is still there`", "`so it was not removed: ask the owner`", "approves a manual fix",
+                 "6c stays open", '"cleanup not run"'):
+        assert word in step, word
+    source = (SKILL / "cleanup.ps1").read_text()
+    assert "it is still there" in source and "so it was not removed: ask the owner" in source
+
+
+def test_the_skill_says_which_site_entries_stop_which_runs():
+    text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
+    for word in ("stops **every** run, also one without sites", "A **blocked** entry stops only runs with sites",
+                 "step 6 stays open"):
+        assert word in text, word
+
+
+def test_the_taskbar_pins_are_never_changed_and_never_reported_as_ok():
+    for script in SKILL.glob("*.ps1"):
+        source = script.read_text()
+        found = re.search(r"taskbarunpin|InvokeVerb|DoIt\(|LayoutModification|StartLayout", source, re.I)
+        assert not found, script.name
+    source = (SKILL / "cleanup.ps1").read_text()
+    assert "NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail)" in source
+    step = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("**6c.", 1)[1].split("7. **Copilot.**", 1)[0]
+    for word in ("NOT VERIFIED", "right-click", "Unpin from taskbar", "only the taskbar", "Zoom", "every other pin",
+                 "owner's OK for that PC", "cannot be undone", "local data", "has no effect", "stay installed"):
+        assert word in step, word
+
+
+def test_the_tips_are_off_and_alerts_and_toasts_are_left_alone():
+    source = (SKILL / "optimize.ps1").read_text()
+    for name in ("SoftLandingEnabled", "SystemPaneSuggestionsEnabled", "SilentInstalledAppsEnabled",
+                 "ScoobeSystemSettingEnabled"):
+        assert f"'{name}'" in source
+    for number in (310093, 338388, 338389, 338393, 353694, 353696):
+        assert str(number) in source
+    assert not re.search(r"PushNotifications|ToastEnabled|NOC_GLOBAL|SecurityHealth|PrintNotif", source)
+
+
+def test_the_skill_checks_the_allowed_sites_before_they_are_blocked():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    step = text.split("6. **Optimization", 1)[1].split("**6a.", 1)[0]
+    assert step.index("NotificationsAllowedForUrls") < step.index("run-settings.sh <machine> optimize")
+    for word in ("owner", "https://<host>:<port>", "any port", "Saved passwords", "custom `--user-data-dir`",
+                 "NotificationsBlockedForUrls", "both hives", "never changes the user", "COMPLETE",
+                 "counts as a different entry", "save it, remove it, then pass", "cloud", "chrome://policy"):
+        assert word in step, word
+    block = step.split("<!-- notification sites -->", 1)[1].split("```powershell\n", 1)[1].split("```", 1)[0]
+    # A .NET JSON error holds the whole file: no error text, and no path, may be printed
+    assert not re.search(r"\$_|\$Error\b|Exception|Write-Error", block) and block.count("catch {") == 4
+
+
+def test_the_skill_says_when_the_old_background_is_uncertain():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    step = " ".join(text.split("14. **Background**", 1)[1].split("## The password commands", 1)[0].split())
+    for word in ("`mode: uncertain`", "the two sources disagree", "reported by SPI or the API stops",
+                 "only in HKCU gives a `WARNING`", "also when a picture was not copied"):
+        assert word in step, word
