@@ -73,14 +73,37 @@ paths:
   proves that such a file belongs to a missing picture: that is refused. A COM method
   passes an `int[]` as a SAFEARRAY, so `GetMonitorRECT` takes a struct, and `IDesktopWallpaper` must list its
   methods in order.
+- **Two sources that disagree = `mode: uncertain`**, unless it is a recognised Spotlight (`Test-SamePicture`, so two
+  spellings of one path agree). `exactPictureMayNotBeRestorable` covers `spotlight`, `uncertain` and any picture that
+  was not copied. A missing picture from SPI or the API stops the run; one missing only in HKCU is a WARNING.
 - **keyboard.ps1 / background.ps1:** the Slovak language is never MOVED to first place (that could change the display language). The
   screen size comes from `GetDeviceCaps(118/117)`: `Screen.Bounds` is scaled in a process that is not DPI-aware.
   With an image set, `BackgroundType` is 0 (1 is a solid color).
 - **Check a browser policy in the vendor's own source before adding it:** Chromium's
-  `policy_definitions/**/<Name>.yaml` (`deprecated: true`) and Microsoft's Edge policy pages.
+  `policy_definitions/**/<Name>.yaml` (`deprecated: true`) and Microsoft's Edge policy pages. Checked that way:
+  `DefaultNotificationsSetting`, `NotificationsAllowedForUrls` (values 1, 2, ... in a subkey, REG_SZ) and
+  `PasswordManagerEnabled`. EdgeUpdate's `CreateDesktopShortcutDefault` has no effect when Edge is already installed.
+- **Allowed sites = `$ShopText`, `https://host:port` only:** a policy pattern without a port matches any port. Both
+  `run-settings.sh` and optimize.ps1 check them. A site that is already in a policy list but not given stops the run
+  before any change: it is never kept or removed silently. Values `1..n` come first in `$values`, before the block.
+- **cleanup.ps1 is apart because an app does not come back from a snapshot.** Exact names, this user only, full names
+  recorded first. A package is removed only when `IsFramework` and `NonRemovable` are both a real `$false`. An
+  empty package list is an error, or every app would look removed. No new removal after 100 s: a call that
+  reaches its 180 s loses its whole answer. The protected COPY of a shortcut is what is checked, and the original
+  must still equal it. Arguments other than one profile choice can open the shop's app, so that shortcut stays.
+- **Taskbar pins: no supported method that can be checked was found (29.11.2026), so `NOT VERIFIED`, never ok.**
+  `IStartMenuPinnedList::RemoveFromList` unpins shortcuts but returns S_OK for an item that was not pinned.
+  `TaskbarManager` has no unpin for another app's normal pin. `IsAppListEntryPinnedAsync` does not document
+  whether an unpackaged script may ask about other apps (not tested). A layout policy can
+  overwrite user changes when it is reapplied. No Microsoft documentation of the shell verb `taskbarunpin` was found.
+  In the field the pinned Edge `.lnk` was gone after the verb was called on it. Store and Mail showed no taskbar
+  verb, and whether calling it removed them is unknown.
 - **cp437 (the CI page) has no `ž`:** a test that looks for a leaked password compares its ASCII part (`core()`).
-- **`VisualFXSetting` is only the dialog's choice.** The effects are `SystemParametersInfo` values. Power
+- **`VisualFXSetting` is only the dialog's choice.** The effects are `SystemParametersInfo` values, and so is
+  the screensaver (get 0x10, set 0x11; set as well as `ScreenSaveActive`; what the registry value alone does to the running session was not measured). Power
   values come from powrprof, because `powercfg /q` is localized and can hide settings.
 - **Tests inject a failure with a function named like the cmdlet** (functions win), or with a fake
   `ShopPcAccount` / `ShopPcSystem` class defined first: the scripts skip `Add-Type` when the type exists. The registry
   goes to the test's own HKCU key. The real-account tests put Winlogon and the LSA secret back and compare them.
+  cleanup.ps1's app commands are always fakes, so a real removal is unproven in CI. Its shortcuts are real `.lnk` files
+  on the test's own desktops. The skill's check of allowed sites is run from SKILL.md (`<!-- notification sites -->`).
