@@ -68,13 +68,8 @@ evidence. "Added" means every line is done, not just the gateway entry. Examples
    PORTOS runs. Say which password each form field wants: ask for the CURRENT and the NEW one in ONE form
    (`secret request --ttl 3600 <SHOP>_SUCASNE <SHOP>_NOVE`, no `--persist`). The owner's own sheet may hold the
    current one (mikrotik-pz keeps it): never read it and never ask a peer for the value. Change it old->new
-   together with step 11, never as an admin reset (that loses the saved Chrome/Edge passwords).
-10. **Old accounts.** List the enabled local accounts, the administrators (`net localgroup Administrators`:
-    `Get-LocalGroupMember` fails on an orphaned SID), and what runs as each account (services, tasks). Show the
-    owner each account that is not `adminusr`, and remove it only after he says yes to that account. Refuse if
-    it has a profile or anything still runs as it (disabled OneDrive tasks do not count). Old profile folders
-    (`C:\Users\<name>`) are data: never delete them without his OK. Check shares too (pjpoff had `C:\Users`
-    shared to Everyone): report them, do not change them.
+   with the step 11 command, which also sets the automatic sign-in. Run it BEFORE removing other
+   administrators in step 10. An admin reset is only the last resort below.
    `adminusr` has "User may not change password" on (`net user adminusr`), so the change fails with error 5. Windows
    refuses to turn it back on while `adminusr` is the only enabled administrator (error 1322, seen on pjborzikff
    after `agrobranisko` was removed). Tell the owner BEFORE the change that it may stay off, and pass `unlock` only
@@ -84,6 +79,12 @@ evidence. "Added" means every line is done, not just the gateway entry. Examples
    size, services and tasks; counts and sizes only), tell the owner that saved browser passwords and sign-ins
    may go, and only with his OK for that PC run `set-autologon.sh <ip> - <SHOP>_NOVE reset`. The reset does not
    need "User may not change password" lifted.
+10. **Old accounts.** List the enabled local accounts, the administrators (`net localgroup Administrators`:
+    `Get-LocalGroupMember` fails on an orphaned SID), and what runs as each account (services, tasks). Show the
+    owner each account that is not `adminusr`, and remove it only after he says yes to that account. Refuse if
+    it has a profile or anything still runs as it (disabled OneDrive tasks do not count). Old profile folders
+    (`C:\Users\<name>`) are data: never delete them without his OK. Check shares too (pjpoff had `C:\Users`
+    shared to Everyone): report them, do not change them.
 11. **Automatic sign-in.** The MCP server starts only when `adminusr` signs in, so without this a restarted PC
     stays unreachable. The owner approved it on pjborzikff and pjpoff knowing that anyone at the PC then has
     an administrator account; for another PC, ask. Only ONE form can be open at a time. With the values from
