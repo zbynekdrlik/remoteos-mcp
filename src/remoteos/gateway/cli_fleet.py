@@ -2,7 +2,7 @@
 
     remoteos-gateway machine set-key linux-cam2 < key-file      # the key on STDIN, never an argv
     remoteos-gateway machine set-key new-box --url http://new-box.lan:8092/mcp --org nlmedia < key-file
-    remoteos-gateway machine set-org slovnormal win-pz-server win-spisska-pc   # the company (#105)
+    remoteos-gateway machine set-org slovnormal win-office-server win-stock-pc   # the company (#105)
     remoteos-gateway machine set-sleep win-shop2-pokladna on     # off after hours: alert only if not up by 10:00 (#118)
     remoteos-gateway machine set-sleep mac-david-nb occasional   # off for days: never in the owner notice (#130)
     remoteos-gateway machine list                                # keys masked, org + sleep per machine

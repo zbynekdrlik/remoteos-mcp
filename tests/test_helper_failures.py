@@ -221,7 +221,7 @@ def test_undecodable_command_output_still_reports_the_failure():
 # Review round 4: a native Windows console program is read in its OEM code page
 # ---------------------------------------------------------------------------
 #
-# Live on win-pz-server: PowerShell and native tools write the OEM code page (852), but Python
+# Seen live on a Windows PC: PowerShell and native tools write the OEM code page (852), but Python
 # reads a pipe as ANSI (1250), so "AčšžB" came back as "Aźç§B"; and on Windows a decode error
 # in subprocess's reader thread leaves stdout None: Shell said "(no output)", OCR and Ping
 # crashed on None.strip(). "oem" is Python's codec for the system OEM code page (Windows only).

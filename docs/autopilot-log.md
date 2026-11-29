@@ -287,7 +287,7 @@ Terse per-ticket record of autonomous cycles (decisions, commits, tests, PR).
   - Result: 671 pass, ruff clean.
 - **Live verification (supervisor, after install):** the design's list plus the extra items on #48:
   - `Write-Error` and `cmd /c echo` on resolume-pp;
-  - PowerShell-captured native output and a cp852 `.bat` on win-pz-server.
+  - PowerShell-captured native output and a cp852 `.bat` on a Windows PC.
 
 ## #48 round 2 — Windows PowerShell children in a UTF-8 console, no injected code (0.7.0.dev30)
 

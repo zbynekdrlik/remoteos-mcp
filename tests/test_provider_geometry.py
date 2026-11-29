@@ -549,7 +549,7 @@ def _session_tools(monkeypatch, server, commands, readable=True):
 
     The session is read through ProcessIdToSessionId + WTSConnectState (#32 review round 1),
     never parsed out of ``query session``: a real disconnected session's line there has a
-    blank SESSIONNAME (``>   drlikzbynek   2  Disc``), which the old parser skipped.
+    blank SESSIONNAME (``>   someuser   2  Disc``), which the old parser skipped.
     """
     session = ctypes.windll.session
     session.session_id, session.connect_state = 2, WTS_DISCONNECTED
