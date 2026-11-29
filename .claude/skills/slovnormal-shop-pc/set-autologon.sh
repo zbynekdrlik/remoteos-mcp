@@ -23,7 +23,7 @@ work='' sent=0 planned='' why='the wrapper ended early' ssh_pid=''
 
 # Every end goes through here. Without a planned code, a local error or a signal ended the script: never
 # with 1 (that is the PC's own answer).
-# shellcheck disable=SC2317  # called by the trap
+# shellcheck disable=SC2317,SC2329  # called by the trap (0.9 and 0.11 report it as different codes)
 on_exit() {
     trap - EXIT
     trap '' INT TERM HUP
@@ -38,7 +38,7 @@ on_exit() {
     exit 3
 }
 
-# shellcheck disable=SC2317  # called by the trap
+# shellcheck disable=SC2317,SC2329  # called by the trap (0.9 and 0.11 report it as different codes)
 on_signal() {
     why="a signal stopped the wrapper; the script may still be running on the PC"
     if [[ -n $ssh_pid ]]; then
@@ -147,7 +147,9 @@ why="exit code $rc"
 if [[ $rc -eq 124 ]]; then why="the 90 s time limit; the script may still be running on the PC"; fi
 
 tr -d '\r' < "$work/out" > "$work/lines"
-cat "$work/lines"
+# Bash's own printf, not cat: a lost output must be an error, and not every cat reports a closed stdout
+output=$(< "$work/lines")
+printf '%s\n' "$output"
 # PowerShell writes its own error stream as CLIXML. Only that is left out; ssh's messages stay.
 tr -d '\r' < "$work/err" | sed -e 's/^#< CLIXML$//' -e 's/<Objs [^>]*>.*<\/Objs>//' -e '/^$/d' >&2
 if grep -q 'S="Error"' "$work/err"; then

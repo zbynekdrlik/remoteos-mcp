@@ -169,9 +169,10 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    mode table below: a mode ending in `-signin` **only with the sign-in OK from step 2**, else the plain one.
    - **The current password is known:** `change-signin` (or `change`).
    - **"User may not change password" is on:** `check` shows it, and the plain change refuses with nothing
-     changed. Windows can refuse to put that setting back while this is the only enabled administrator
-     (error 1322). Tell the owner BEFORE the change that it may stay off; use `change-unlock-signin` (or
-     `change-unlock`) only with his OK. Never enable another administrator to get around it.
+     changed. **Expect the setting to stay off after the change:** Windows refuses to set it on an administrator
+     account, even when another administrator is enabled (1322, "Cannot remove the last Administrator"). Tell
+     the owner BEFORE the change, and use `change-unlock-signin` (or `change-unlock`) only with his OK. A `NOTE`
+     line reports it. Never enable or remove another administrator, or change groups, to get around it.
    - **Nobody knows the current one:** stop after one refused value, do not try more. Check what a reset could
      lose (Credential Manager, certificates with private keys, EFS, PIN, the size of the browsers' `Login Data`,
      services and tasks; counts and sizes only). Tell the owner that saved browser passwords and sign-ins

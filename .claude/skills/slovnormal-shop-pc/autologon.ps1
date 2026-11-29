@@ -5,7 +5,7 @@
 #
 # Modes: check (reads only), signin, change[-unlock][-signin], reset[-signin]
 #   change  the user's own old->new change, so data protected by the password survives
-#   unlock  lifts "User may not change password" for the change; Windows may refuse to put it back (1322)
+#   unlock  lifts "User may not change password" for the change; on an administrator it stays lifted (1322)
 #   reset   an administrator reset without the current password: saved browser passwords may be lost
 #   signin  stores the password as the LSA secret DefaultPassword, never as readable text in the registry
 #
@@ -47,19 +47,18 @@ function Get-Reason($ErrorRecord) {
 }
 
 function Test-LastAdministrator($ErrorRecord) {
-    # 1322 (ERROR_LAST_ADMIN). Set-LocalUser throws a plain InvalidOperationException for STATUS_LAST_ADMIN, with
-    # a localized text and no number, and for other refusals too. Without the number in its own field, it
-    # counts only when there really is no other enabled local administrator.
+    # 1322, "Cannot remove the last Administrator". Windows refuses to set this restriction on ANY administrator
+    # account, even when another one is enabled (real Windows PowerShell 5.1, tests_windows). Set-LocalUser then
+    # throws a plain InvalidOperationException with a localized text and no number, and it uses that type for
+    # other refusals too. So without the number in its own field, the account must be an administrator.
     $possible = $false
     for ($x = $ErrorRecord.Exception; $x; $x = $x.InnerException) {
         if ($x.PSObject.Properties['NativeErrorCode'] -and $x.NativeErrorCode -eq 1322) { return $true }
-        if ($x.GetType() -eq [InvalidOperationException] -or $x.Message -match '\b1322\b') { $possible = $true }
+        if ($x.GetType() -eq [InvalidOperationException]) { $possible = $true }
     }
     if (-not $possible) { return $false }
     try {
-        $admins = [ShopPcAccount]::AdministratorSids()
-        $others = @(Get-LocalUser | Where-Object { $_.Enabled -and $_.Name -ine $S.Account -and $admins -contains "$($_.SID)" })
-        return ($others.Count -eq 0)
+        return ([ShopPcAccount]::AdministratorSids() -contains "$($S.Before.SID)")
     } catch {
         Say "The administrators could not be listed: $(Get-Reason $_)"
         return $false
@@ -313,7 +312,7 @@ public static class ShopPcAccount {
                 } catch {
                     if (Test-LastAdministrator $_) {
                         $S.FlagTolerated = $true
-                        Say "NOTE: Windows did not put `"User may not change password`" back: it refuses for the only enabled administrator (1322). $(Get-Reason $_)"
+                        Say "NOTE: Windows did not put `"User may not change password`" back: it refuses this for an administrator account (1322). $(Get-Reason $_)"
                     } else {
                         $S.FlagProblem = Get-Reason $_
                         Say "`"User may not change password`" could not be put back: $($S.FlagProblem)"

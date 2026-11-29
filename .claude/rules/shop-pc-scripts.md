@@ -19,7 +19,8 @@ paths:
   `state UNKNOWN` (exit 3). Keep both sides in step.
 - **Every end of the wrapper goes through `on_exit`:** without a planned code it is 2 before sending and 3 after,
   never 1 (that is the PC's own answer). ssh runs in the background + `wait`, so a signal stops it first. SIGPIPE is
-  ignored, so a closed output becomes an error. `set +xv` comes first: an inherited trace prints the values.
+  ignored, so a closed output becomes an error, and the PC's output is printed with bash's `printf`: the `cat` on
+  ubuntu-26.04 exits 0 with a closed stdout. `set +xv` comes first: an inherited trace prints the values.
 - **A run knows only its own changes.** An earlier run can have ended between the change and the store. So with the
   sign-in on, the script asks Windows whether it accepts the stored secret (`CheckStored`, once per run).
 - **`END` is the last stdin line:** base64 cut at a 4-character boundary still decodes, so without `END` a cut
@@ -31,7 +32,8 @@ paths:
   check) + `env -i` (no `SendEnv`). The test reads the real client's view with `ssh -G`, which never connects.
 - **`Set-LocalUser` gives no number for "last administrator" (1322)**, only an `InvalidOperationException` with
   a localized text, and uses that type for other refusals too. Without the number, `Test-LastAdministrator` accepts
-  it only when no other local administrator is enabled.
+  it only when the account is an administrator. **Windows refuses "User may not change password" on EVERY administrator
+  account, also with another one enabled** (measured on windows-latest). A test sets it before the account joins the group.
 - **A script block sees the variables of the function that runs it, and names ignore case:** with a `$Name`
   parameter in `Invoke-Apply`, the caller's `$name` in the block was the label. It takes `$Label` / `$Work`.
 - **Settings scripts = `settings-lib.ps1` + one script, joined by `run-settings.sh`:** snapshot, apply, read back, exit
