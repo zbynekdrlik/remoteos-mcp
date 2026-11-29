@@ -1,4 +1,5 @@
-#!/usr/bin/env bash
+#!/bin/bash
+# Not through env: the one on ubuntu-26.04 turns a closed stdout into /dev/null, and a lost result would look fine
 set +xv # an inherited trace (SHELLOPTS) would print the passwords
 set -euo pipefail
 # The password and the automatic sign-in of a shop PC's admin account (autologon.ps1 does the work there).
@@ -33,10 +34,11 @@ on_exit() {
         echo "REFUSED: $why; nothing was sent" >&2 || true
         exit 2
     fi
-    echo "state UNKNOWN: no matching result from the PC ($why). The script may still be running there: wait 2 minutes," \
-        "then run check, before anything else, and do not restart the PC. A check that ends with \"RESULT: OK check\"" \
-        "got the PC's lock; one that says \"another run is active\" does not count. It reads PasswordLastSet," \
-        "\"User may change password\" and Winlogon." >&2 || true
+    echo "state UNKNOWN: no matching result from the PC ($why). The script may still be running there: wait 2 minutes" \
+        "(a margin, not proof), then run check before anything else (SKILL.md), and do not restart the PC. A check" \
+        "that says \"another run is active\" does not count. Compare its \"PasswordLastSet: now\" with the check that" \
+        "was recorded right before this run; without one the password stays UNKNOWN. Read \"User may change" \
+        "password\" and Winlogon too." >&2 || true
     exit 3
 }
 

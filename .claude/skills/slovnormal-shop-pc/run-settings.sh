@@ -1,4 +1,5 @@
-#!/usr/bin/env bash
+#!/bin/bash
+# Not through env: the one on ubuntu-26.04 turns a closed stdout into /dev/null, and a lost result would look fine
 set -euo pipefail
 # Run one of the shop PC settings scripts through the MCP Shell (remoteos-call), in the signed-in user's session.
 # Run it from the repo folder: remoteos-call reads ./.mcp.json.
@@ -11,13 +12,14 @@ set -euo pipefail
 # line is "RESULT: FAILED (N): ..."; 2 = refused here, nothing was sent; 3, or anything else = no result line
 # that matches the exit code: UNKNOWN, the script may have run, so look at the PC before running it again.
 LC_ALL=C
-sent=0 planned='' why='the script ended early'
+work='' sent=0 planned='' why='the script ended early' call_pid=''
 
 # Every end goes through here, so a local error never looks like the PC's own answer
 # shellcheck disable=SC2317,SC2329  # called by the trap (0.9 and 0.11 report it as different codes)
 on_exit() {
     trap - EXIT
     trap '' INT TERM HUP
+    if [[ -n $work ]]; then rm -rf -- "$work" || true; fi
     if [[ -n $planned ]]; then exit "$planned"; fi
     if [[ $sent -eq 0 ]]; then
         echo "REFUSED: $why; nothing was sent" >&2 || true
@@ -27,8 +29,28 @@ on_exit() {
         "look at the PC before running it again." >&2 || true
     exit 3
 }
+
+# The call's output is in a file, so what came before a signal is not lost. Bash's own printf, so a lost
+# output is an error.
+show_output() {
+    output=$(< "$work/out")
+    output=${output//$'\r'/}
+    printf '%s\n' "$output"
+}
+
+# shellcheck disable=SC2317,SC2329  # called by the trap (0.9 and 0.11 report it as different codes)
+on_signal() {
+    trap '' INT TERM HUP
+    why="a signal stopped it"
+    if [[ -n $call_pid ]]; then
+        kill "$call_pid" 2> /dev/null || true
+        wait "$call_pid" || true
+    fi
+    if [[ $sent -eq 1 ]]; then show_output || true; fi
+    exit 1 # on_exit turns it into 2 or 3
+}
 trap on_exit EXIT
-trap 'why="a signal stopped it"; exit 1' INT TERM HUP
+trap on_signal INT TERM HUP
 trap '' PIPE
 
 die() {
@@ -58,13 +80,20 @@ done
 command -v remoteos-call > /dev/null || die "remoteos-call is not on the PATH"
 body=$(cat -- "$here/settings-lib.ps1" "$here/$script")
 
+umask 077
+work=$(mktemp -d)
+: > "$work/out"
+
+# In the background + wait: a signal is handled at once, and the call is stopped before the script ends
 rc=0
 sent=1
-output=$(remoteos-call "$machine" Shell "\$ShopMode = '$choice'; \$ShopText = '$text'
-$body" --timeout 180) || rc=$?
+remoteos-call "$machine" Shell "\$ShopMode = '$choice'; \$ShopText = '$text'
+$body" --timeout 180 > "$work/out" &
+call_pid=$!
+wait "$call_pid" || rc=$?
+call_pid=''
 why="exit code $rc"
-output=${output//$'\r'/}
-printf '%s\n' "$output" # bash's own: a lost output must be an error
+show_output
 
 last=${output##*$'\n'}
 ok='^RESULT: OK, [0-9]+ settings read back$'
