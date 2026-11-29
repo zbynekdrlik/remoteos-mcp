@@ -53,22 +53,27 @@ paths:
   parameter in `Invoke-Apply`, the caller's `$name` in the block was the label. It takes `$Label` / `$Work`.
 - **Settings scripts = `settings-lib.ps1` + one script, joined by `run-settings.sh`:** snapshot, apply, read back, exit
   1. `run-settings.sh` takes only a result line that matches the exit code; anything else is UNKNOWN (3).
-  Keep the joined text under 30 000 characters. A new setting that can be just a registry value goes in `$values`.
+  Each choice has the script of its name (`keyboard.ps1` and `background.ps1` were one file until it came too close
+  to the limit). Windows takes 32 767 characters for the whole command, so a test builds the real one
+  (`powershell_argv` + `list2cmdline`, the longest python.exe path) and wants 3 000 spare: split, never raise it. A new setting that can be just a registry value goes in `$values`.
 - **Folders and files in ProgramData only through `Get-ProtectedFolder` / `Save-ProtectedFile`.** The folder is made
   with its rights in one call. One that is already there must have them, checked on an open handle that blocks a
   swap. It is never taken over: a handle opened before keeps its rights. The names are new on purpose, because the
-  first desktop.ps1 took an existing folder over. A file gets its own owner and rights too.
+  first desktop script took an existing folder over. A file gets its own owner and rights too.
 - **A stopped run removes only the files in `$made`** (its own, before any change) and says "no setting was changed".
-- **Spotlight = the picture's folder, nothing else** (`Test-SpotlightPicture`, below the real LocalAppData and Windows
-  folders, `MicrosoftWindows.Client.CBS_*`). Measured on two Windows 10 22H2 PCs: `BackgroundType` was absent, so 3 is
-  no required sign. `EnabledState` can be a leftover. `IDesktopWallpaper` with Spotlight on, Windows 11 and other
-  builds are not measured: the branch ignores its answers and the snapshot keeps them. Every other refusal says
-  that the cause is unknown.
+- **Spotlight = HKCU and SPI together** (`Get-PictureKind`; folders below the real LocalAppData and Windows folders,
+  `MicrosoftWindows.Client.CBS_*`). Measured on two Windows 10 22H2 PCs: the path in HKCU `Control Panel\Desktop`
+  `WallPaper`, and an absent `BackgroundType`, so 3 is no required sign. NOT measured with Spotlight on:
+  `SPI_GETDESKWALLPAPER`, `IDesktopWallpaper`, Windows 11 and other builds. So HKCU must be in such a folder, and
+  SPI too, or empty, or exactly `Themes\TranscodedWallpaper`. Only SPI in the folder, or an ordinary SPI picture =
+  the strict checks. `EnabledState` can be a leftover. With Spotlight, the API's answers are only kept. A
+  slideshow from such a folder looks the same, and links are not resolved. A refusal about the background names the two kinds, never
+  a path. Case and 8.3 names are the same path (`GetFullPath` expands them).
 - **A background snapshot is a copy of the file, not its path.** Windows overwrites `Transcoded*` too, and nothing
   proves that such a file belongs to a missing picture: that is refused. A COM method
   passes an `int[]` as a SAFEARRAY, so `GetMonitorRECT` takes a struct, and `IDesktopWallpaper` must list its
   methods in order.
-- **desktop.ps1:** the Slovak language is never MOVED to first place (that could change the display language). The
+- **keyboard.ps1 / background.ps1:** the Slovak language is never MOVED to first place (that could change the display language). The
   screen size comes from `GetDeviceCaps(118/117)`: `Screen.Bounds` is scaled in a process that is not DPI-aware.
   With an image set, `BackgroundType` is 0 (1 is a solid color).
 - **Check a browser policy in the vendor's own source before adding it:** Chromium's

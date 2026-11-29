@@ -175,7 +175,7 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    read the owner's own password list, and never ask a peer for a value. Run the change BEFORE step 10.
    **Record a check right before each change or reset** (also before each retry): run `check`, and save its whole
    `STATE PasswordLastSet: now ...` line in the PC's private file on dev1. After an UNKNOWN, only that line can
-   show whether the password changed. Without it the password stays UNKNOWN. Use the mode table below: a mode ending in `-signin` **only with the sign-in OK from step 2**, else the plain one.
+   show whether the password changed, and it still does not show which password works. Without it the password stays UNKNOWN. Use the mode table below: a mode ending in `-signin` **only with the sign-in OK from step 2**, else the plain one.
    - **The current password is known:** `change-signin` (or `change`).
    - **"User may not change password" is on:** `check` shows it, and the plain change refuses with nothing
      changed. Tell the owner BEFORE asking for his OK that the setting can stay off for good, **even when the
@@ -222,14 +222,21 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
     the snapshot folder. A changing background, different backgrounds on the screens, a missing picture (a
     `Transcoded*` file does not prove that it is a copy of it) or an error of the Windows API stops it, with no
     setting changed. It then says that the **cause is unknown**: it can also be a Spotlight that it does not
-    recognise. Ask the owner; do not call it a slideshow.
-    **Windows Spotlight** is replaced, whatever that API answers, but only when the current picture is in one of
-    the two folders below the real LocalAppData and Windows folders that Spotlight was seen to use. The snapshot
-    keeps `mode: spotlight`, the registry values and the API's answers, and the picture if it can be copied. **The
-    exact picture may not be restorable** (the `NOTE` says so). Measured on two Windows 10 PCs (22H2): the picture
-    was in those folders (one PC each) and `BackgroundType` was absent. `EnabledState` and the policy were read
-    only after a change, so they prove nothing, and `EnabledState`=1 alone never counts. What the API answers with
-    Spotlight on is not measured. Windows 11 and other builds are not measured either. It draws a PNG at the primary screen's real resolution and saves it under a
+    recognise. It names the kinds of the two current paths (from HKCU and from SPI), not the paths. Ask the
+    owner; do not call it a slideshow. **If the old picture is missing,** tell the owner that it cannot be
+    restored. With his OK, an ordinary picture or a solid colour is set in Windows; then run the step again.
+    **Windows Spotlight** is recognised by its folder, and then replaced whatever that API answers. Two things must
+    hold: `HKCU\Control Panel\Desktop` `WallPaper` is in one of the two folders below the real LocalAppData and
+    Windows folders that Spotlight was seen to use, and `SPI_GETDESKWALLPAPER` is also in one of them, is empty, or
+    is exactly this user's `Themes\TranscodedWallpaper`. Anything else, also when only SPI is in such a folder, gets
+    the checks above. The snapshot keeps `mode: spotlight`, both paths, the registry values, the API's answers and
+    the pictures. A `WARNING` says how many pictures could not be copied (`notCopied` in the snapshot). **The exact
+    picture may not be restorable** (the `NOTE` says so). A slideshow from such a folder looks the same and cannot
+    be restored, and links are not resolved. Measured on two Windows 10 PCs (22H2): the HKCU `WallPaper` value was
+    in those folders (one PC each) and `BackgroundType` was absent. `EnabledState` and the policy were read only
+    after a change, so they prove nothing, and `EnabledState`=1 alone never counts. What SPI and the desktop
+    wallpaper API answer with Spotlight on is not measured. Windows 11 and other builds are not measured either.
+    It draws a PNG at the primary screen's real resolution and saves it under a
     new name (earlier ones stay) in `%ProgramData%\remoteos-shop-pc-wallpaper\`, which only Administrators and
     SYSTEM can write to. Black stays as the
     desktop color under it, and Windows Spotlight on the desktop is turned off, so it cannot bring a picture
@@ -276,15 +283,19 @@ python3 "$A" secret exec <SHOP>_NOVE -- "$S" signin <ip> <account> "$K" <SHOP>_N
 | 1 | `RESULT: REFUSED`, `the lock ... cannot be trusted` | Another account may have made the lock. The state is UNKNOWN: do not restart, tell the owner. |
 | 1 | `RESULT: FAILED` | Read the stage and every `STATE` line: some steps may be done. |
 | 2 | (the wrapper refused) | Nothing was sent: fix the arguments, the names or the host key file. |
-| 3 | `state UNKNOWN` | The PC gave no result: the password may have changed, **or may still change**, because the script can still be running there. Do not retry or restart. **Wait 2 minutes:** a run that is only starting does not have the lock yet. That is a practical margin, not proof. If the PC slept or was heavily loaded, also confirm over MCP that no earlier SSH PowerShell is left (the command is below the table; it looks for `-EncodedCommand`). Then run `check`. **Only a `check` that got the lock counts:** it prints `STATE PasswordLastSet: now ...`. One that says `another run is active` does not. **Compare that `now` with the recorded check** (step 9): another time = the password was changed since then; the same time = it had not changed when this check ran. **Without a recorded check the password stays UNKNOWN:** ask the owner, do not guess and do not reset it to find out. A `NOTE` about a lock that was not released means that a run was killed. A missing `NOTE` proves nothing: Windows normally removes a killed run's lock. |
+| 3 | `state UNKNOWN` | The PC gave no result: the password may have changed, **or may still change**, because the script can still be running there. Do not retry or restart. **Wait 2 minutes:** a run that is only starting does not have the lock yet. That is a practical margin, not proof. If the PC slept or was heavily loaded, also check over MCP that no earlier SSH PowerShell is found (the command is below the table; it looks for `-EncodedCommand`). Then run `check`. **Only a `check` that got the lock counts:** it prints `STATE PasswordLastSet: now ...`. One that says `another run is active` does not. **Compare that `now` with the recorded check** (step 9): the same time = it had not changed when this check ran. Another time = the password was changed since then, but this does not show which password works: the new one is likely, not proven, so do not retry or reset. **If the automatic sign-in is approved** (step 2), run `signin` with the new password: it asks Windows first and changes nothing if Windows refuses it (a wrong one counts as one failed sign-in). Otherwise ask the owner. **Without a recorded check the password stays UNKNOWN:** ask the owner, do not guess and do not reset it to find out. A `NOTE` about a lock that was not released means that a run was killed. A missing `NOTE` proves nothing: Windows normally removes a killed run's lock. |
 | anything else | any, or none | Also UNKNOWN: do the same. `secret exec` holds back the output until the end and has its own exit codes 1 and 2, so 1 or 2 **without** a `RESULT:` or `REFUSED` line is UNKNOWN too. |
 
-The PowerShell processes that an SSH run can have left (read only, no command lines shown; `$PID` leaves out
-the Shell's own one, whose command line holds this text). None listed = none
-left. The agent's own update can be listed too, so look at the start time, and never stop one to find out:
+The processes that an SSH run can have left (read only, no command lines shown; `$PID` leaves out the Shell's
+own PowerShell, whose command line holds this text). **This is extra evidence, not proof:** an empty list only
+means none found. The Shell must be elevated (the first line says `True`), or Windows hides other command lines. A
+PowerShell whose command line is not readable is listed too: it may be the run. `sshd.exe` and `cmd.exe` are
+listed because an SSH run starts PowerShell through them: compare the parent IDs and the start times. The SSH service's own
+`sshd.exe` is normal, and the agent's own update can be listed too. Never stop one to find out:
 
 ```powershell
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
-    Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match '-EncodedCommand' } |
-    Select-Object ProcessId, ParentProcessId, CreationDate
+([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='sshd.exe' OR Name='cmd.exe'" |
+    Where-Object { $_.ProcessId -ne $PID -and ($_.Name -ne 'powershell.exe' -or -not $_.CommandLine -or $_.CommandLine -match '-EncodedCommand') } |
+    Select-Object Name, ProcessId, ParentProcessId, CreationDate, @{ n = 'CommandLineReadable'; e = { [bool]$_.CommandLine } }
 ```
