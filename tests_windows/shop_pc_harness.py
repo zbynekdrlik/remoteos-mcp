@@ -29,8 +29,9 @@ def settings_script(name: str, mode: str, text: str = "") -> str:
 
 def redirect(script: str, root: str) -> str:
     """Every registry path below *root* (a key of the test's own)."""
-    script = script.replace("Registry::HKEY_USERS\\", root + "\\HKU\\")
-    return re.sub(r"(HKLM|HKCU):\\", lambda match: f"{root}\\{match[1]}\\", script)
+    hives = {"HKLM:": "HKLM", "HKCU:": "HKCU", "Registry::HKEY_USERS": "HKU"}
+    # One pass: the new paths start with HKCU:\\ themselves
+    return re.sub(r"(HKLM:|HKCU:|Registry::HKEY_USERS)\\", lambda match: f"{root}\\{hives[match[1]]}\\", script)
 
 
 def q(value: object) -> str:
@@ -181,7 +182,11 @@ class Account:
             f"catch {{ Remove-LocalUser -Name {self.name}; throw }}", PW_B64=b64(self.password))
 
     def lock_flag(self) -> None:
-        powershell(f"$ErrorActionPreference='Stop'; Set-LocalUser {self.name} -UserMayChangePassword $false")
+        # Windows refuses to set it on an administrator ("Cannot remove the last Administrator", even with another
+        # enabled one), so it is set before the account becomes one, as on a PC where it is found set
+        group = f"-SID S-1-5-32-544 -Member {self.name}"
+        powershell(f"$ErrorActionPreference='Stop'; Remove-LocalGroupMember {group}; "
+                   f"Set-LocalUser {self.name} -UserMayChangePassword $false; Add-LocalGroupMember {group}")
 
     def may_change(self) -> bool:
         return powershell(f"(Get-LocalUser {self.name}).UserMayChangePassword") == "True"

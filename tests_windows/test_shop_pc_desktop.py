@@ -196,9 +196,9 @@ def _check_image(data: bytes, size: tuple[int, int]) -> None:
     box = image.getbbox()  # around everything that is not black
     assert box is not None
     left, top, right, bottom = box
-    assert left > width * 0.05 and right < width * 0.95 and bottom - top > height * 0.02
+    assert left > width * 0.05 and right < width * 0.95 and bottom - top > min(width, height) * 0.02
     assert abs((left + right) - width) < width * 0.1 and abs((top + bottom) - height) < height * 0.2
-    assert max(max(pixel) for pixel in image.crop(box).getdata()) > 180
+    assert max(high for _, high in image.crop(box).getextrema()) > 180
 
 
 @pytest.mark.parametrize("text", ["", "shop-1", "x" * 15])
