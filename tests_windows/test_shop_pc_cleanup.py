@@ -162,7 +162,7 @@ def test_a_framework_or_non_removable_or_unclear_package_is_never_removed(pc, ex
     ("", ("still installed: Microsoft.ZuneMusic_1",)),
     ("Gone $Package; throw 'odd'", ("odd", "it is no longer installed")),
     ("Gone $Package; $global:Apps.Add((App 'Microsoft.ZuneMusic' '9.0.0.0'))",
-     ("still installed: Microsoft.ZuneMusic_9", "removed: Microsoft.ZuneMusic_1")),
+     ("still installed: Microsoft.ZuneMusic_9", "gone: Microsoft.ZuneMusic_1")),
 ])
 def test_an_app_that_was_not_removed_cleanly_is_a_failure_and_the_others_go_on(pc, remove, says):
     code, out = pc.run("function Remove-AppxPackage { param($Package)\n"
@@ -177,7 +177,7 @@ def test_a_partly_removed_name_says_what_is_gone_and_what_is_left(pc):
                        "function Remove-AppxPackage { param($Package)\n"
                        "if ($Package -like '*_2.0*') { throw 'denied' }; Gone $Package }\n")
     assert code == 1, out
-    _failed(out, "denied", "still installed: Microsoft.ZuneMusic_2", "removed: Microsoft.ZuneMusic_1")
+    _failed(out, "denied", "still installed: Microsoft.ZuneMusic_2", "gone: Microsoft.ZuneMusic_1")
 
 
 def test_a_kept_app_that_is_gone_is_a_failure(pc):

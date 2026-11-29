@@ -23,6 +23,11 @@ function Get-PictureKind([string]$Path) {
     return 'ordinary picture'
 }
 
+function Test-SamePicture([string]$One, [string]$Other) {
+    if (-not $One -or -not $Other) { return ($One -eq $Other) }
+    try { return ([IO.Path]::GetFullPath($One) -eq [IO.Path]::GetFullPath($Other)) } catch { return ($One -eq $Other) }
+}
+
 function Save-OldBackground([string]$Folder) {
     # -> what the snapshot keeps. A path is not enough: the file can be replaced later, and Windows overwrites
     # its own copy (Transcoded*). A refusal names the kinds of the two paths, never the paths.
@@ -79,7 +84,9 @@ function Save-OldBackground([string]$Folder) {
     }
     $api['perScreen'] = @($api['perScreen'] | ForEach-Object { "$_" })  # plain, for 5.1's JSON
     $mode = 'picture'
-    if ($spotlight) { $mode = 'spotlight' } elseif (-not $current) { $mode = 'none' }
+    if ($spotlight) { $mode = 'spotlight' }
+    elseif (-not (Test-SamePicture $hkcu $current)) { $mode = 'uncertain' }  # which one was shown is not known
+    elseif (-not $current) { $mode = 'none' }
     return @{ mode = $mode; hkcu = $hkcu; wallpaper = $current; kinds = $kinds; api = $api; images = $images; notCopied = $notCopied }
 }
 
@@ -190,7 +197,7 @@ public static class ShopPcDesktop {
     $snapshot = [ordered]@{
         format = 1
         mode = $old.mode  # with spotlight, this and the registry values below are the state to go back to
-        exactPictureMayNotBeRestorable = ($old.mode -ceq 'spotlight')
+        exactPictureMayNotBeRestorable = ('spotlight', 'uncertain' -ccontains $old.mode -or @($old.notCopied).Count -gt 0)
         wallpaperHkcu = $old.hkcu
         wallpaper = $old.wallpaper  # SPI_GETDESKWALLPAPER
         kinds = $old.kinds
@@ -212,8 +219,11 @@ public static class ShopPcDesktop {
 if ($old.mode -ceq 'spotlight') {
     'NOTE: recognised as Windows Spotlight by its folder (links are not resolved). Its registry values are saved; the exact picture may not be restorable. A slideshow from that folder looks the same and cannot be restored.'
 }
+if ($old.mode -ceq 'uncertain') {
+    "NOTE: the two sources disagree ($($old.kinds)), so the old background is uncertain. What each one says is saved; the exact picture may not be restorable."
+}
 if (@($old.notCopied).Count) {
-    "WARNING: $(@($old.notCopied).Count) old picture(s) could not be copied: $((@($old.notCopied) | ForEach-Object { $_.reason }) -join ', '). The snapshot has their paths."
+    "WARNING: $(@($old.notCopied).Count) old picture(s) could not be copied: $((@($old.notCopied) | ForEach-Object { $_.reason }) -join ', '). The snapshot has their paths; the exact picture may not be restorable."
 }
 
 Set-RegValues $values

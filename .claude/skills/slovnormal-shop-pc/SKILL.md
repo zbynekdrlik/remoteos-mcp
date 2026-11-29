@@ -1,6 +1,6 @@
 ---
 name: slovnormal-shop-pc
-description: The full setup of a Slovnormal shop PC (pokladňa), from the enroll line to the checks after the restart. Use when the owner adds a new predajňa/pokladňa PC ("pridaj počítač", "link na github pre pc predajna ...") or asks whether such a PC is fully set up (RustDesk, old remote access, optimization, keyboard, background, browser pop-ups, rename, password, automatic sign-in).
+description: The full setup of a Slovnormal shop PC (pokladňa), from the enroll line to the checks after the restart. Use when the owner adds a new predajňa/pokladňa PC ("pridaj počítač", "link na github pre pc predajna ...") or asks whether such a PC is fully set up (RustDesk, old remote access, optimization, screen, notifications, preinstalled apps, taskbar, keyboard, background, browser pop-ups, rename, password, automatic sign-in).
 ---
 
 # Shop PC: the full setup
@@ -25,9 +25,15 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 - [ ] 4. enroll-accept with the approved grants, then `allow` for manual consumers, Shell checked for each
 - [ ] 5. Health: disk, RAM, antivirus
 - [ ] 5a. Leftover remote access listed to the owner, the approved ones removed and checked
-- [ ] 6. Optimization, clean taskbar and browser pop-ups off, `RESULT: OK`
-- [ ] 6a. Idle sleep and hibernation off, read back
+- [ ] 6. Sites allowed to send notifications checked with the owner, then `optimize`: optimization, search and other
+  taskbar extras off, browser pop-ups, site notifications, password saving and Windows tips off, `RESULT: OK`
+- [ ] 6a. Idle sleep and hibernation off, the screen never turns off, no screensaver, read back
 - [ ] 6b. Keyboard: Slovak first, English added, `RESULT: OK`
+- [ ] 6c. The owner's OK for that PC to remove apps, then `cleanup`, `RESULT: OK`:
+  - [ ] Preinstalled apps on the list removed, the kept apps still there
+  - [ ] Edge desktop shortcuts gone, Edge still installed
+- [ ] 6d. Taskbar pins: no Edge, Microsoft Store or Mail, every other pin still there. Unpinned by hand and seen in a
+  screenshot of only the taskbar (the script never proves this)
 - [ ] 7. Copilot removed
 - [ ] 8. RustDesk 1.3.8 (hash checked) + its own password
 - [ ] 8a. SSH host key pinned, `check` mode OK
@@ -63,12 +69,61 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    uninstall key, service, process and listening port are all gone. Remove only its own firewall rules: by the
    program path, or by the exact names written down before, never by a name pattern. Report leftover files and
    leave them. RustDesk and our own agent stay.
-6. **Optimization + taskbar + browser pop-ups.** Check that OneDrive is not signed in (signed in = ask first, it may be the
-   backup). Then, from the repo folder:
+6. **Optimization + taskbar + browser pop-ups + tips.** Check that OneDrive is not signed in (signed in = ask first, it may be the
+   backup).
+
+   **First, which sites may send notifications now?** The script blocks site notifications, also on sites that a
+   user allowed. Run this read-only check through Shell as one script. It prints the allowed sites of the
+   signed-in user's Chrome and Edge, and those in the machine's `NotificationsAllowedForUrls` policies, and nothing
+   else from the profiles. It does not see other Windows users, or a browser started with a
+   custom `--user-data-dir`: look for that in the shortcut that starts the shop's app.
+
+   <!-- notification sites -->
+   ```powershell
+   $ErrorActionPreference = 'Stop'
+   # Not ConvertFrom-Json: it stops at large files and at names that differ only in case
+   Add-Type -AssemblyName System.Web.Extensions
+   $json = New-Object Web.Script.Serialization.JavaScriptSerializer
+   $json.MaxJsonLength = [int]::MaxValue
+   $json.RecursionLimit = 1000
+   $local = [Environment]::GetFolderPath('LocalApplicationData')
+   foreach ($browser in 'Google\Chrome', 'Microsoft\Edge') {
+       $data = Join-Path $local "$browser\User Data"
+       $files = @()
+       if (Test-Path -LiteralPath $data) {
+           $files = @(Get-ChildItem -LiteralPath $data -Directory | ForEach-Object { Join-Path $_.FullName 'Preferences' } |
+               Where-Object { Test-Path -LiteralPath $_ })
+       }
+       "${browser}: profiles read: $($files.Count)"
+       foreach ($file in $files) {
+           $node = $json.DeserializeObject([IO.File]::ReadAllText($file))
+           foreach ($name in 'profile', 'content_settings', 'exceptions', 'notifications') {
+               if ($node -and $node.ContainsKey($name)) { $node = $node[$name] } else { $node = $null }
+           }
+           if ($node) { foreach ($site in $node.Keys) { if ($node[$site]['setting'] -eq 1) { "${browser}: allowed: $site" } } }
+       }
+       $policy = "HKLM:\SOFTWARE\Policies\$browser\NotificationsAllowedForUrls"
+       if (Test-Path -LiteralPath $policy) {
+           $key = Get-Item -LiteralPath $policy
+           foreach ($name in $key.GetValueNames()) { "${browser}: allowed by policy: $($key.GetValue($name))" }
+       }
+   }
+   ```
+
+   Show the owner privately only those sites and ask which of them the shop's app uses. An empty list does not
+   prove that the app needs none, so ask about the app itself too. Never put a site in the repo or a ticket. Give
+   each site that he OKs to the script as `https://<host>:<port>` (up to 5). The port is required because a policy
+   entry without one allows any port; the `,*` at the end of a listed site is not part of it. No wildcards. Then,
+   from the repo folder:
 
    ```bash
-   .claude/skills/slovnormal-shop-pc/run-settings.sh <machine> optimize
+   .claude/skills/slovnormal-shop-pc/run-settings.sh <machine> optimize                        # no allowed site
+   .claude/skills/slovnormal-shop-pc/run-settings.sh <machine> optimize https://<host>:<port>  # only with his OK
    ```
+
+   **Give the same sites in every later run.** If a site is allowed by policy (Chrome or Edge) but is not given, the
+   script stops before any change, so it never removes one silently. Ask the owner. Only with his OK remove
+   that entry from `NotificationsAllowedForUrls` (save it first), then run the script again.
 
    It saves the old values, and which ones were absent, to a new file in `%ProgramData%\remoteos-shop-pc-snapshots\` (only
    Administrators and SYSTEM can read or write it; it stays on the PC; if saving fails, nothing is changed). It applies everything and restarts explorer, then
@@ -81,7 +136,7 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    show it to the owner. A run that stops before its first change removes the files it made itself; a
    `left behind: <path>` line names one it could not remove. Folders from older scripts (`%ProgramData%\remoteos-shop-pc` and
    `%ProgramData%\remoteos-shop-background`) are no longer used. Leave them, and never restore values from them.
-   It sets: High performance, no idle sleep or hibernation, WSearch/SysMain/DiagTrack off, no OneDrive or Edge
+   It sets: High performance, no idle sleep or hibernation, a screen that stays on, no screensaver, WSearch/SysMain/DiagTrack off, no OneDrive or Edge
    autostart, Edge background off, no animations or transparency (`VisualFXSetting` alone changes only the
    dialog's choice, so the effects themselves are set and read back), and no weather/news, search box,
    Task View, Cortana, People or Meet Now. OCR the screen: no weather or news. Leave the cash register
@@ -89,16 +144,26 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    the services that depend on those three; the snapshot lists them.
    **Browser pop-ups.** The same script sets machine policies. Chrome: no translation offers, default-browser
    check, promotions or surveys. Edge: no translation offers, default-browser check, first-run page or
-   recommendations. It never closes a browser, because the shop's app runs in one: the policies apply at the
+   recommendations. Both: site notifications blocked (`DefaultNotificationsSetting`=2) except on the sites given,
+   and no offer to save passwords (`PasswordManagerEnabled`=0). Saved passwords stay and still work; nobody can save
+   new ones. It never closes a browser, because the shop's app runs in one: the policies apply at the
    next policy refresh or browser restart (`HideFirstRunExperience` needs the restart). The browser then shows
-   "Managed by your organization"; tell the owner that this is expected. Site notifications and password saving
-   stay as they are unless he asks. Chrome's four `PrivacySandbox*` policies are left out on purpose:
+   "Managed by your organization"; tell the owner that this is expected. Check the shop's app after its
+   browser restarts. Chrome's four `PrivacySandbox*` policies are left out on purpose:
    Chromium's policy definitions mark them as deprecated (checked 29.11.2026).
+   **Windows tips and suggestions** are off for the signed-in user (`ContentDeliveryManager` and
+   `UserProfileEngagement` values that were used in the field). Security and print
+   alerts stay on, and notifications as a whole are not turned off.
+   **`CreateDesktopShortcutDefault`=0** (EdgeUpdate) only stops a desktop shortcut when Edge is installed later.
+   Microsoft says it has no effect when Edge is already installed, so step 6c removes the shortcuts.
+   `RemoveDesktopShortcutDefault` is not used: its value 2 also deletes shortcuts that people made themselves.
    **6a. Sleep.** A sleeping PC cannot be reached. The script sets the standby AND hibernate timeouts to 0 for
    AC and DC, then turns hibernation off, and reads all of it back. **Manual sleep is left as it is, on
    purpose:** someone who picks Sleep in the menu or presses the sleep button still puts the PC to sleep, and
-   it stays unreachable until somebody wakes it. Tell the owner; hide that option only if he asks. The screen
-   may still turn off.
+   it stays unreachable until somebody wakes it. Tell the owner; hide that option only if he asks.
+   **Screen.** The screen-off timeout is 0 (never) for AC and DC. The screensaver is off: `ScreenSaveActive` is `0` in
+   the registry, and the running session is set and read back too. A locked PC has its own screen-off timeout, which
+   this does not change.
    **6b. Keyboard.** `run-settings.sh <machine> keyboard` (same folder), while the shop's user is signed in. It
    puts the Slovak keyboard (`041B:0000041B`) first in the Slovak language, adds en-US (`0409:00000409`), keeps
    every other language, makes the Slovak keyboard the default input, and sets Left Alt+Shift to switch
@@ -106,6 +171,37 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    language did not change. If Slovak is not the first language, it changes nothing and says so: moving it could
    change the display language, so ask the owner. It only READS the sign-in screen's keyboard: tell the owner
    about a `WARNING` there.
+   **6c. Preinstalled apps and the Edge desktop shortcuts.** First get the **owner's OK for that PC** and show him both
+   lists in `cleanup.ps1` (`$removeNames`, `$keepNames`). Removing an app can delete its **local data**, and that
+   **cannot be undone** from a snapshot: the app comes back only from the Store, its data may not. Then, while the shop's
+   user is signed in, run `run-settings.sh <machine> cleanup`.
+   - **Apps.** For the signed-in user only, it removes the packages with the exact names on the list, never a
+     framework or non-removable one. It saves the full names first. Then it checks each name on the list and that
+     each kept app that was there before is still there (Calculator, Photos, Store, Mail, OneNote, Sticky Notes,
+     People). A `FAILED app` line says what is `still installed` and what is `gone`. After 100 seconds it starts no
+     new removal: `not tried` means run it again. Windows can still install these apps for a new Windows user.
+   - **Edge desktop shortcuts.** Only `Microsoft Edge.lnk` on the user's and the public desktop. The file is copied
+     to the snapshot folder first. It is removed only if that copy opens the real `msedge.exe` without arguments
+     (a profile choice is fine), and only if it has not changed since. Anything else can open the shop's app:
+     it stays, with a `FAILED` line, so ask the owner. The policy from step 6 has no effect on these shortcuts.
+
+   Edge, Store and Mail stay installed. The snapshot also has a record of the old taskbar settings. It is
+   not a tested way to restore pins.
+
+   **6d. Taskbar pins, by hand.** `cleanup` always prints `NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail)`
+   when it gets to the end, also with `RESULT: OK`: it neither changes nor checks them. No supported method that can
+   be checked afterwards was found. `IStartMenuPinnedList` also answers OK for an item that was not pinned, and no
+   documented call was found that unpins another app's normal pin. A missing `.lnk` file or a text search of the
+   `Favorites` value proves nothing. Do not edit `Favorites`, do not set a layout policy (it can change the shop's
+   own pins), and do not use a script to unpin. Instead:
+   1. Take a screenshot of **only the taskbar**: `DisplayInventory` gives the screen's origin and size, then `Zoom`
+      with `coords="screen"` takes the strip along its edge. Note every pin privately.
+   2. For each of Edge, Microsoft Store and Mail that is pinned: right-click its icon (`Click` with
+      `coords="screen"`), look at the menu with `Zoom` on just that area, and choose "Unpin from taskbar" (in the PC's
+      language). Never choose anything that closes a window: the shop's app may run there. If an app is running, its
+      icon stays until it closes, so look again after the restart.
+   3. Take the same screenshot again. The three pins are gone and **every other pin** is still there. Only then tick
+      6d. If an icon is unclear or another pin is missing, do not tick it and tell the owner.
 7. **Copilot.** Read the `Microsoft Copilot` uninstall key (HKLM WOW6432Node): run its `copilot_setup.exe` with
    the key's arguments + `--force-uninstall` (exit 19 = removed; check that the key is gone), then set
    `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot` `TurnOffWindowsCopilot`=1. Check that Edge,
@@ -212,19 +308,28 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
     Set up step 11 before the restart, so the same restart proves it.
 13. **After the restart.** The new hostname, MCP `/health` back WITHOUT anyone signing in (this proves step 11),
     RustDesk running with the same ID, a Shell as each granted project, the cash register software installed,
-    the settings from steps 6 and 6b kept, the keyboard Slovak at the sign-in screen and in the session, removed
-    remote access programs not back, and Copilot not back. Run `check` again and report `password expires` and the
-    maximum password age, even when there is no limit.
+    the settings from steps 6, 6a and 6b kept (also the screen-off timeouts, the screensaver, site notifications and
+    the allowed sites, and tips), the removed apps not back and the kept apps still there, no Edge desktop shortcut,
+    and, in a new screenshot of only the taskbar, no Edge, Store or Mail pin and every other pin there. Also: the
+    keyboard Slovak at the sign-in screen and in the session, removed remote access programs not back, and Copilot
+    not back. Run `check` again and report `password expires` and the maximum password age, even when there is no
+    limit.
 14. **Background** (after the rename and its restart, so the default text is the new name). The shop type comes
     from the owner: a type with its own wallpaper keeps it, so skip this step. Any other type gets black with the
     shop code: `run-settings.sh <machine> background`, or with the text as the last argument. Nothing else
     ever sets it. First it copies the old picture, and Windows' own `Transcoded*` files, into
-    the snapshot folder. A changing background, different backgrounds on the screens, a missing picture (a
-    `Transcoded*` file does not prove that it is a copy of it) or an error of the Windows API stops it, with no
-    setting changed. It then says that the **cause is unknown**: it can also be a Spotlight that it does not
+    the snapshot folder. Except with a recognised Spotlight (below), these stop it with no setting changed: a
+    changing background, different backgrounds on the screens, an error of the Windows API, or a file it must copy
+    that is there but too large or not readable. A missing picture reported by SPI or the API stops it too (a
+    `Transcoded*` file does not prove that it is a copy of it). A picture missing only in HKCU gives a `WARNING`.
+    A stop about what Windows shows says that the **cause is unknown**: it can also be a Spotlight that it does not
     recognise. It names the kinds of the two current paths (from HKCU and from SPI), not the paths. Ask the
     owner; do not call it a slideshow. **If the old picture is missing,** tell the owner that it cannot be
     restored. With his OK, an ordinary picture or a solid colour is set in Windows; then run the step again.
+    **If the two sources disagree** (HKCU and SPI name different pictures, or only one of them names a picture),
+    and it is not a recognised Spotlight, a `NOTE` says that the two sources disagree. The snapshot then has
+    `mode: uncertain` and keeps what each source says. Its `exactPictureMayNotBeRestorable` is true for `uncertain`
+    and Spotlight, and also when a picture was not copied. Tell the owner.
     **Windows Spotlight** is recognised by its folder, and then replaced whatever that API answers. Two things must
     hold: `HKCU\Control Panel\Desktop` `WallPaper` is in one of the two folders below the real LocalAppData and
     Windows folders that Spotlight was seen to use, and `SPI_GETDESKWALLPAPER` is also in one of them, is empty, or
@@ -289,13 +394,14 @@ python3 "$A" secret exec <SHOP>_NOVE -- "$S" signin <ip> <account> "$K" <SHOP>_N
 The processes that an SSH run can have left (read only, no command lines shown; `$PID` leaves out the Shell's
 own PowerShell, whose command line holds this text). **This is extra evidence, not proof:** an empty list only
 means none found. The Shell must be elevated (the first line says `True`), or Windows hides other command lines. A
-PowerShell whose command line is not readable is listed too: it may be the run. `sshd.exe` and `cmd.exe` are
-listed because an SSH run starts PowerShell through them: compare the parent IDs and the start times. The SSH service's own
+PowerShell whose command line is not readable is listed too: it may be the run. `sshd%.exe` (every
+name that starts with `sshd`: newer versions also use `sshd-session.exe`) and `cmd.exe` are listed because an SSH
+run starts PowerShell through them: compare the parent IDs and the start times. The SSH service's own
 `sshd.exe` is normal, and the agent's own update can be listed too. Never stop one to find out:
 
 ```powershell
 ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='sshd.exe' OR Name='cmd.exe'" |
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name LIKE 'sshd%.exe' OR Name='cmd.exe'" |
     Where-Object { $_.ProcessId -ne $PID -and ($_.Name -ne 'powershell.exe' -or -not $_.CommandLine -or $_.CommandLine -match '-EncodedCommand') } |
     Select-Object Name, ProcessId, ParentProcessId, CreationDate, @{ n = 'CommandLineReadable'; e = { [bool]$_.CommandLine } }
 ```
