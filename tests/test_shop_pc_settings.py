@@ -331,7 +331,8 @@ def test_a_shortcut_that_must_stay_needs_a_recorded_exception():
     after = " ".join(text.split("13. **After the restart.**", 1)[1].split("14. **Background**", 1)[0].split())
     assert "exception" in checklist and "exception" in after
     for word in ("only `FAILED` lines", "still exits with 1", "the owner approves", "record", "at most two",
-                 "`it is still there`", "`so it was not removed: ask the owner`", "approves a manual fix",
+                 "`it is still there`", "`so it was not removed: ask the owner`", "A shortcut line without both texts has no exception",
+                 "approves a manual fix",
                  "6c stays open", '"cleanup not run"'):
         assert word in step, word
     source = (SKILL / "cleanup.ps1").read_text()
