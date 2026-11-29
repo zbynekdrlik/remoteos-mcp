@@ -33,14 +33,16 @@ on_exit() {
         echo "REFUSED: $why; nothing was sent" >&2 || true
         exit 2
     fi
-    echo "state UNKNOWN: no matching result from the PC ($why). Read PasswordLastSet, \"User may change password\"" \
-        "and Winlogon before retrying (check mode, or over MCP), and do not restart the PC." >&2 || true
+    echo "state UNKNOWN: no matching result from the PC ($why). The script may still be running there: wait 2 minutes," \
+        "then run check, before anything else, and do not restart the PC. A check that ends with \"RESULT: OK check\"" \
+        "got the PC's lock; one that says \"another run is active\" does not count. It reads PasswordLastSet," \
+        "\"User may change password\" and Winlogon." >&2 || true
     exit 3
 }
 
 # shellcheck disable=SC2317,SC2329  # called by the trap (0.9 and 0.11 report it as different codes)
 on_signal() {
-    why="a signal stopped the wrapper; the script may still be running on the PC"
+    why="a signal stopped the wrapper"
     if [[ -n $ssh_pid ]]; then
         kill "$ssh_pid" 2> /dev/null || true
         wait "$ssh_pid" || true
@@ -144,7 +146,7 @@ ssh_pid=$!
 wait "$ssh_pid" || rc=$?
 ssh_pid=''
 why="exit code $rc"
-if [[ $rc -eq 124 ]]; then why="the 90 s time limit; the script may still be running on the PC"; fi
+if [[ $rc -eq 124 ]]; then why="the 90 s time limit"; fi
 
 tr -d '\r' < "$work/out" > "$work/lines"
 # Bash's own printf, not cat: a lost output must be an error, and not every cat reports a closed stdout

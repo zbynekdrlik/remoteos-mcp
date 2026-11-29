@@ -5,18 +5,21 @@
 #
 # Modes: check (reads only), signin, change[-unlock][-signin], reset[-signin]
 #   change  the user's own old->new change, so data protected by the password survives
-#   unlock  lifts "User may not change password" for the change; on an administrator it stays lifted (1322)
+#   unlock  lifts "User may not change password" for the change; on an administrator it can stay lifted (1322)
 #   reset   an administrator reset without the current password: saved browser passwords may be lost
 #   signin  stores the password as the LSA secret DefaultPassword, never as readable text in the registry
 #
 # The contract: $S holds the stage and what is known. It is set to UNKNOWN BEFORE a call that changes
 # something. Every end prints the state, then "RESULT: OK <mode>" (exit 0), "RESULT: REFUSED" (nothing was
 # changed) or "RESULT: FAILED" (both exit 1) as the last line. The wrapper accepts nothing else.
+# One run at a time on a PC, check included: a machine-wide lock is held from the first line to the result. A run
+# that does not get it reads nothing and calls nothing unchanged: the other run may be changing it.
 # A password never goes to a cmdlet or function as text: module logging would record it.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $W = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-$S = @{ Stage = 'reading the input'; Kind = ''; Account = $null; Mode = ''; Cur = $null; New = $null
+$LockName = 'Global\remoteos-shop-pc-account'
+$S = @{ Stage = 'taking the lock'; Mutex = $null; Kind = ''; Account = $null; Mode = ''; Cur = $null; New = $null
         Password = 'not changed by this run'; Secret = 'not changed by this run'; Before = $null
         Unfinished = $false; SignInBroken = $false
         FlagTouched = $false; FlagProblem = $null; FlagTolerated = $false }
@@ -38,6 +41,40 @@ function Stop-Failed([string]$Text) {
     throw (New-Object ApplicationException $Text)
 }
 
+function Stop-Locked([string]$Text) {
+    $S.Kind = 'REFUSED'
+    throw (New-Object ApplicationException "$Text; this run changed nothing")
+}
+
+function Enter-Lock {
+    # Only Administrators and SYSTEM may use the lock. Any account can make a Global\ name first, so one that
+    # was already there must be theirs alone: otherwise somebody else could hold it, or let a second run in.
+    $sid = [Security.Principal.SecurityIdentifier]
+    $admins = 'S-1-5-18', 'S-1-5-32-544'
+    $problem = ''
+    try {
+        $security = New-Object Security.AccessControl.MutexSecurity
+        $security.SetSecurityDescriptorSddlForm('O:BAD:P(A;;0x1f0001;;;SY)(A;;0x1f0001;;;BA)')
+        $new = $false
+        $mutex = New-Object Threading.Mutex($false, $LockName, ([ref]$new), $security)
+        $found = $mutex.GetAccessControl()
+        if ($admins -notcontains $found.GetOwner($sid).Value) { $problem = 'its owner is another account' }
+        foreach ($rule in $found.GetAccessRules($true, $true, $sid)) {
+            if ($rule.AccessControlType -eq 'Allow' -and $admins -notcontains $rule.IdentityReference.Value) {
+                $problem = 'another account has rights to it'
+            }
+        }
+    } catch { $problem = "it could not be opened ($(Get-Reason $_))" }
+    if ($problem) { Stop-Locked "the lock $LockName cannot be trusted: $problem" }
+    try {
+        if (-not $mutex.WaitOne(0)) { $mutex.Dispose(); Stop-Locked 'another run is active on this PC' }
+    } catch [Threading.AbandonedMutexException] {
+        # It is ours now. Nothing has been read yet, so all of the state below is read after this
+        Say 'NOTE: an earlier run ended without releasing the lock. What it did is not known; the state is read again now.'
+    }
+    $S.Mutex = $mutex
+}
+
 function Get-Reason($ErrorRecord) {
     $x = $ErrorRecord.Exception
     while ($x -is [System.Management.Automation.MethodInvocationException] -and $x.InnerException) { $x = $x.InnerException }
@@ -47,8 +84,9 @@ function Get-Reason($ErrorRecord) {
 }
 
 function Test-LastAdministrator($ErrorRecord) {
-    # 1322, "Cannot remove the last Administrator". Windows refuses to set this restriction on ANY administrator
-    # account, even when another one is enabled (real Windows PowerShell 5.1, tests_windows). Set-LocalUser then
+    # 1322, "Cannot remove the last Administrator". Measured on windows-latest (PowerShell 5.1, tests_windows):
+    # Windows refuses to set this restriction on an administrator account, even when another one is enabled.
+    # On other Windows versions it is not measured. Set-LocalUser then
     # throws a plain InvalidOperationException with a localized text and no number, and it uses that type for
     # other refusals too. So without the number in its own field, the account must be an administrator.
     $possible = $false
@@ -72,10 +110,22 @@ function Get-Winlogon {
               Readable = ($names -contains 'DefaultPassword'); Count = ($names -contains 'AutoLogonCount') }
 }
 
-function Test-SignInOn($Winlogon) {
+function Get-SignInState($Winlogon) {
+    # -> 'on' or 'off' for this account, or 'possibly': its name with a domain that is not this computer, e.g.
+    # the name from before a rename. Only a domain\user that Windows resolves to another SID is another account.
     $user = $Winlogon.User; $domain = $Winlogon.Domain
     if ($user -match '^([^\\]*)\\(.+)$') { $domain = $Matches[1]; $user = $Matches[2] }
-    return ($Winlogon.Auto -eq '1' -and $user -ieq $S.Account -and @('', '.', $env:COMPUTERNAME) -contains $domain)
+    if ($Winlogon.Auto -ne '1') { return 'off' }
+    if ($user -like "$($S.Account)@*") { return 'possibly' }
+    if ($user -ine $S.Account) { return 'off' }
+    if (@('', '.', $env:COMPUTERNAME) -contains $domain) { return 'on' }
+    if (-not $S.Before) { return 'possibly' }
+    try {
+        $name = New-Object Security.Principal.NTAccount($domain, $user)
+        $found = $name.Translate([Security.Principal.SecurityIdentifier]).Value
+    } catch { return 'possibly' }  # not resolved, whatever the reason: not proven to be another account
+    if ($found -eq "$($S.Before.SID)") { return 'on' }
+    return 'off'
 }
 
 function Format-Time($Time) {
@@ -128,7 +178,12 @@ function Write-State {
         if ($now.Auto -eq '1' -and $now.Readable) {
             Say 'WARNING: the sign-in is ON and the registry holds a readable DefaultPassword, which may be used instead of the secret. Run signin; do not restart the PC before that.'
         }
-        if ((Test-SignInOn $now) -and $S.Secret -ne 'stored and read back') {
+        $state = Get-SignInState $now
+        if ($state -eq 'possibly') {
+            $S.SignInBroken = $true
+            Say 'WARNING: the automatic sign-in may be on for this account, under a name that is not this computer (an old computer name?). Run signin with the valid password, or a -signin mode; do not restart the PC before that.'
+        }
+        if ($state -eq 'on' -and $S.Secret -ne 'stored and read back') {
             # What an earlier run did is not known here, so Windows is asked, once: a wrong one counts as a bad sign-in
             $r = -1000000
             if ('ShopPcAccount' -as [type]) { $r = [ShopPcAccount]::CheckStored($S.Account, 'DefaultPassword') }
@@ -151,7 +206,11 @@ function Write-State {
 }
 
 $ok = $false
+$code = 1
 try {
+try {
+    Enter-Lock
+    $S.Stage = 'reading the input'
     $S.Account = "$([Console]::In.ReadLine())".Trim()
     $S.Mode = "$([Console]::In.ReadLine())".Trim()
     $S.Cur = "$([Console]::In.ReadLine())".Trim()
@@ -261,9 +320,11 @@ public static class ShopPcAccount {
 
     $S.Stage = 'reading the account and Winlogon'
     $S.Before = Get-LocalUser -Name $S.Account
-    $signInOn = Test-SignInOn (Get-Winlogon)
-    if (($change -or $reset) -and -not $signin -and $signInOn) {
-        Stop-Refused "the automatic sign-in of this account is on and would keep the old password: use $($S.Mode)-signin"
+    $signInState = Get-SignInState (Get-Winlogon)
+    if (($change -or $reset) -and -not $signin -and $signInState -ne 'off') {
+        $is = 'is on'
+        if ($signInState -eq 'possibly') { $is = 'may be on, under a name that is not this computer,' }
+        Stop-Refused "the automatic sign-in of this account $is and would keep the old password: use $($S.Mode)-signin"
     }
 
     if ($needsCur) {
@@ -374,7 +435,14 @@ public static class ShopPcAccount {
     Say "$($S.Kind), stage: $($S.Stage): $text"
 }
 
-$complete = Write-State
+if ($S.Mutex) {
+    $complete = Write-State
+} else {
+    $complete = $false
+    Say 'STATE password: UNKNOWN, another run may be changing it'
+    Say 'STATE account, Winlogon: not read'
+    Say 'WARNING: do not restart the PC. When the other run has ended, run check: only one that got the lock counts.'
+}
 if ($ok -and -not $complete) { $ok = $false; $S.Kind = 'FAILED'; Say 'FAILED, stage: reading the final state' }
 if ($ok -and $S.SignInBroken) {
     $ok = $false; $S.Kind = 'FAILED'
@@ -385,6 +453,9 @@ if ($ok -and $S.FlagProblem) {
     Say "FAILED, stage: putting `"User may not change password`" back: $($S.FlagProblem)"
 }
 $S.Cur = $null; $S.New = $null
-if ($ok) { Say "RESULT: OK $($S.Mode)"; exit 0 }
-Say "RESULT: $($S.Kind)"
-exit 1
+if ($ok) { Say "RESULT: OK $($S.Mode)"; $code = 0 } else { Say "RESULT: $($S.Kind)" }
+} finally {
+    # Every end comes through here. An error in it changes the exit code, so the wrapper says UNKNOWN.
+    if ($S.Mutex) { $S.Mutex.ReleaseMutex(); $S.Mutex.Dispose() }
+}
+exit $code
