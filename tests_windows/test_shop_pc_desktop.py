@@ -100,6 +100,7 @@ class Pc:
         self.local, self.windows = tmp_path / "Local", tmp_path / "Windows"
         self.picture = tmp_path / "old picture.jpg"
         self.picture.write_bytes(OLD)
+        self.hkcu(self.picture)  # the normal state: both sources name the same picture
         self.set(PRELOAD, {"1": ("00000409", winreg.REG_SZ)})
         self.set(r"HKU\.DEFAULT\Keyboard Layout\Preload", {"1": ("0000041b", winreg.REG_SZ)})
 
@@ -347,7 +348,7 @@ def test_a_folder_that_is_not_ours_is_refused_and_left_as_it_is(pc, name, plant)
         (folder / "planted.json").write_text("forged")
     code, out = pc.run("background", "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
     assert code == 1 and "no setting was changed" in out and str(folder) in out and "RAN" not in out, out
-    assert not pc.exists(r"HKCU\Control Panel")
+    assert not pc.exists(r"HKCU\Control Panel\Colors")
     if before is not None:
         assert _sddl(folder) == before
     if plant in (_plain, _writable, _pre_owned):
@@ -390,6 +391,7 @@ def test_a_second_run_with_another_text_keeps_the_first_picture(pc):
     first = pc.image
     drawn = first.read_bytes()
     [old_snapshot] = pc.data.rglob("*.json")
+    pc.hkcu(first)
     code, out = pc.run("background", f"[ShopPcDesktop]::Path = {q(first)}\n[ShopPcDesktop]::Monitors = {q(first)}\n",
                        "second")
     assert code == 0, out
@@ -408,7 +410,7 @@ def test_a_leftover_is_no_proof_of_a_picture_that_is_gone(pc, name):
     assert code == 1 and "no setting was changed" in out and "RAN" not in out, out
     _failed(out, "missing")
     assert "cannot be restored" in out and "a solid colour" in out and "run this again" in out
-    assert not pc.exists(r"HKCU\Control Panel") and not _files(pc)
+    assert not pc.exists(r"HKCU\Control Panel\Colors") and not _files(pc)
 
 
 def _files(pc) -> list[str]:
@@ -585,8 +587,7 @@ STRICT = [  # HKCU, SPI, and the kinds that the refusal names
 @pytest.mark.parametrize("case", range(len(STRICT)))
 def test_everything_else_is_checked_strictly_and_the_refusal_names_the_kinds_only(pc, case, answer):
     hkcu, spi, kinds = STRICT[case]
-    if hkcu:
-        pc.hkcu(hkcu(pc))
+    pc.hkcu(hkcu(pc) if hkcu else "")
     pc.set(SPOTLIGHT, {"EnabledState": (1, winreg.REG_DWORD)})  # never counts
     code, out = pc.run("background", _shows(spi(pc)) + answer +
                        "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
@@ -602,11 +603,61 @@ def test_an_ordinary_picture_with_a_spotlight_value_in_hkcu_keeps_both(pc):
     path.write_bytes(b"spotlight picture")
     pc.hkcu(path)
     code, out = pc.run("background")
-    assert code == 0 and "NOTE" not in out, out
+    assert code == 0 and "NOTE: the two sources disagree" in out and str(path) not in out, out
+    assert "HKCU: Spotlight folder, SPI: ordinary picture" in out
     snapshot = pc.snapshot()
-    assert snapshot["mode"] == "picture" and snapshot["exactPictureMayNotBeRestorable"] is False
+    assert snapshot["mode"] == "uncertain" and snapshot["exactPictureMayNotBeRestorable"] is True
     assert (snapshot["wallpaperHkcu"], snapshot["wallpaper"]) == (str(path), str(pc.picture))
     assert _copies(pc, snapshot) == {str(pc.picture): OLD, str(path): b"spotlight picture"}
+
+
+@pytest.mark.parametrize(("hkcu", "spi", "kinds"), [
+    ("", "picture", "HKCU: empty, SPI: ordinary picture"),
+    ("picture", "", "HKCU: ordinary picture, SPI: empty"),
+    ("other", "picture", "HKCU: ordinary picture, SPI: ordinary picture"),
+    ("picture", "transcoded", "HKCU: ordinary picture, SPI: TranscodedWallpaper"),
+])
+def test_two_sources_that_disagree_are_saved_as_uncertain(pc, hkcu, spi, kinds):
+    paths = {"": "", "picture": pc.picture, "other": pc.tmp / "other.jpg", "transcoded": _transcoded(pc)}
+    for name in ("other", "transcoded"):
+        if name in (hkcu, spi):
+            paths[name].write_bytes(b"another picture")
+    pc.hkcu(paths[hkcu])
+    code, out = pc.run("background", _shows(paths[spi]))
+    assert code == 0 and "RESULT: OK" in out and f"NOTE: the two sources disagree ({kinds})" in out, out
+    assert "uncertain" in out and "may not be restorable" in out and str(pc.picture) not in out
+    snapshot = pc.snapshot()
+    assert snapshot["mode"] == "uncertain" and snapshot["exactPictureMayNotBeRestorable"] is True
+    assert set(_copies(pc, snapshot)) == {str(paths[name]) for name in (hkcu, spi) if name}
+
+
+@pytest.mark.parametrize("spelling", [str, lambda path: str(path).upper(), lambda path: _short(path)])
+def test_two_spellings_of_one_picture_agree(pc, spelling):
+    pc.hkcu(spelling(pc.picture))
+    code, out = pc.run("background")
+    assert code == 0 and "NOTE" not in out and "WARNING" not in out, out
+    snapshot = pc.snapshot()
+    assert snapshot["mode"] == "picture" and snapshot["exactPictureMayNotBeRestorable"] is False
+
+
+def test_a_picture_missing_only_in_hkcu_is_a_warning_and_may_not_be_restorable(pc):
+    missing = pc.tmp / "gone.jpg"
+    pc.hkcu(missing)
+    code, out = pc.run("background")
+    assert code == 0 and "NOTE: the two sources disagree" in out, out
+    assert "WARNING: 1 old picture(s) could not be copied: missing" in out and str(missing) not in out
+    snapshot = pc.snapshot()
+    assert snapshot["mode"] == "uncertain" and snapshot["exactPictureMayNotBeRestorable"] is True
+    assert snapshot["notCopied"] == [{"source": str(missing), "reason": "missing"}]
+
+
+@pytest.mark.parametrize("where", ["SPI", "the API"])
+def test_a_missing_picture_from_spi_or_the_api_stops_the_run(pc, where):
+    missing = q(pc.tmp / "gone.jpg")
+    breaks = f"[ShopPcDesktop]::{'Path' if where == 'SPI' else 'Monitors'} = {missing}\n"
+    code, out = pc.run("background", breaks + "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
+    assert code == 1 and "the old picture is missing" in out and "no setting was changed" in out, out
+    assert "RAN" not in out and not _files(pc)
 
 
 def test_a_picture_that_cannot_be_read_is_refused_without_its_path(pc):
@@ -654,7 +705,7 @@ def test_a_slideshow_with_a_leftover_spotlight_value_is_refused(pc):
     pc.set(SPOTLIGHT, {"EnabledState": (1, winreg.REG_DWORD)})
     code, out = pc.run("background", "[ShopPcDesktop]::Slideshow = 3\n")
     assert code == 1 and "cause is unknown" in out and "no setting was changed" in out, out
-    assert not pc.exists(r"HKCU\Control Panel")
+    assert not pc.exists(r"HKCU\Control Panel\Colors")
 
 
 def test_the_spotlight_folders_are_below_the_real_windows_folders():
@@ -664,8 +715,10 @@ def test_the_spotlight_folders_are_below_the_real_windows_folders():
 
 
 def test_no_picture_at_all_needs_no_copy(pc):
+    pc.hkcu("")
     code, out = pc.run("background", "[ShopPcDesktop]::Path = ''\n[ShopPcDesktop]::Monitors = ''\n")
-    assert code == 0 and pc.snapshot()["images"] == [], out
+    assert code == 0 and pc.snapshot()["images"] == [] and "NOTE" not in out, out
+    assert pc.snapshot()["mode"] == "none" and pc.snapshot()["exactPictureMayNotBeRestorable"] is False
 
 
 @pytest.mark.parametrize(("breaks", "says"), [
@@ -682,7 +735,7 @@ def test_nothing_changes_when_the_old_background_cannot_be_saved(pc, breaks, say
     assert code == 1 and "no setting was changed" in out and says in out and "RAN" not in out, out
     # Another Windows build can show Spotlight in a way that is not recognised: never a claim about the cause
     assert "cause is unknown" in out and "is a slideshow" not in out and not _files(pc)
-    assert not pc.exists(r"HKCU\Control Panel")
+    assert not pc.exists(r"HKCU\Control Panel\Colors")
 
 
 # --- as the Shell tool sends it -------------------------------------------------------------------
@@ -717,7 +770,7 @@ def test_nothing_changes_when_the_snapshot_cannot_be_saved(pc, mode):
     blocked.write_text("x")
     code, out = pc.run(mode, "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n", data=str(blocked))
     assert code == 1 and "no setting was changed" in out and "RAN" not in out, out
-    assert not pc.exists(TOGGLE) and not pc.exists(r"HKCU\Control Panel")
+    assert not pc.exists(TOGGLE) and not pc.exists(r"HKCU\Control Panel\Colors")
 
 
 @pytest.mark.parametrize(("name", "mode", "text"), [

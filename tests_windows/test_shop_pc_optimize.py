@@ -16,11 +16,24 @@ import subprocess
 import winreg
 
 import pytest
-from shop_pc_harness import native_class, powershell, q, redirect, settings_script
+from shop_pc_harness import (
+    SKILL,
+    native_class,
+    powershell,
+    q,
+    read_values,
+    redirect,
+    settings_script,
+    write_values,
+)
 
 from remoteos.platform.command import powershell_argv
 
 SCRIPT = settings_script("optimize.ps1", "optimize")
+POLICIES = r"HKLM\SOFTWARE\Policies"
+SITE_KEYS = [POLICIES + r"\Google\Chrome\NotificationsAllowedForUrls",
+             POLICIES + r"\Microsoft\Edge\NotificationsAllowedForUrls"]
+SITE, OTHER = "https://app.example.test:443", "https://other.example.test:8443"
 
 FAKES = r"""
 Add-Type -TypeDefinition @'
@@ -60,12 +73,15 @@ function powercfg {
     $line = $args -join ' '; [void]$global:Calls.Add("powercfg $line"); $global:LASTEXITCODE = 0
     if ($global:PowercfgFails -and $line -like $global:PowercfgFails) { $global:LASTEXITCODE = 1; return }
     $standby = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'; $hibernate = '9d7815a6-7ee4-497e-8888-515a05a02364'
+    $monitor = '3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e'
     switch -Wildcard ($line) {
         '/setactive *' { [ShopPcSystem]::Scheme = $args[1] }
         '/change standby-timeout-ac 0' { [ShopPcSystem]::Power[$standby + 'True'] = 0 }
         '/change standby-timeout-dc 0' { [ShopPcSystem]::Power[$standby + 'False'] = 0 }
         '/change hibernate-timeout-ac 0' { [ShopPcSystem]::Power[$hibernate + 'True'] = 0 }
         '/change hibernate-timeout-dc 0' { [ShopPcSystem]::Power[$hibernate + 'False'] = 0 }
+        '/change monitor-timeout-ac 0' { [ShopPcSystem]::Power[$monitor + 'True'] = 0 }
+        '/change monitor-timeout-dc 0' { [ShopPcSystem]::Power[$monitor + 'False'] = 0 }
         '/hibernate off' { Set-ItemProperty 'ROOT\HKLM\SYSTEM\CurrentControlSet\Control\Power' HibernateEnabled 0 }
     }
 }
@@ -90,8 +106,9 @@ New-ItemProperty $run OneDrive -Value '%LOCALAPPDATA%\\x.exe' -PropertyType Expa
 New-ItemProperty $run MicrosoftEdgeAutoLaunch_1 -Value 'edge' -PropertyType String | Out-Null
 New-ItemProperty $run KeepMe -Value 'keep' -PropertyType String | Out-Null""")
 
-    def run(self, breaks: str = "", data: str | None = None, as_text: bool = False) -> tuple[int, str]:
-        script = redirect(SCRIPT, self.root)
+    def run(self, breaks: str = "", data: str | None = None, as_text: bool = False,
+            sites: str = "") -> tuple[int, str]:
+        script = redirect(settings_script("optimize.ps1", "optimize", sites), self.root)
         script = script.replace(r"C:\hiberfil.sys", str(self.tmp / "hiberfil.sys"))
         fakes = FAKES.replace("ROOT", self.root) + breaks + "\n"
         path = self.tmp / "run.ps1"
@@ -114,6 +131,13 @@ New-ItemProperty $run KeepMe -Value 'keep' -PropertyType String | Out-Null""")
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                             self.key + r"\HKCU\Software\Microsoft\Windows\CurrentVersion\Run") as key:
             return [winreg.EnumValue(key, i)[0] for i in range(winreg.QueryInfoKey(key)[1])]
+
+    def get(self, path: str, *names: str) -> dict:
+        return read_values(winreg.HKEY_CURRENT_USER, f"{self.key}\\{path}", names)
+
+    def set(self, path: str, values: dict) -> None:
+        winreg.CloseKey(winreg.CreateKey(winreg.HKEY_CURRENT_USER, f"{self.key}\\{path}"))
+        write_values(winreg.HKEY_CURRENT_USER, f"{self.key}\\{path}", values)
 
     def policy_exists(self) -> bool:
         path = q(self.root + r"\HKLM\SOFTWARE\Policies")
@@ -158,7 +182,13 @@ def test_the_snapshot_holds_the_old_values_and_the_absent_ones(pc):
     assert services["WSearch"]["startType"] == "Automatic" and services["WSearch"]["status"] == "Running"
     assert [(task["name"], task["state"]) for task in snapshot["tasks"]] == [("OneDrive Reporting", "Ready")]
     assert snapshot["activeScheme"] == "381b4222-f694-41f0-9685-ff5bb260df2e"
-    assert len(snapshot["power"]) == 8 and all(entry["seconds"] == 1800 for entry in snapshot["power"])
+    assert len(snapshot["power"]) == 12 and all(entry["seconds"] == 1800 for entry in snapshot["power"])
+    assert [entry["setting"] for entry in snapshot["power"]].count("monitor") == 4
+    assert 0x0010 in [entry["action"] for entry in snapshot["animations"]]  # the screensaver
+    for name in ("ScreenSaveActive", "DefaultNotificationsSetting", "PasswordManagerEnabled",
+                 "ScoobeSystemSettingEnabled", "CreateDesktopShortcutDefault", "SubscribedContent-353696Enabled"):
+        assert registry[name]["exists"] is False
+    assert snapshot["allowedSites"] == []
     assert 0x1014 in [entry["action"] for entry in snapshot["animations"]]  # the selection fade
     assert snapshot["animations"] and all(entry["on"] for entry in snapshot["animations"])
     assert snapshot["hiberfil"] is False
@@ -209,6 +239,8 @@ def test_nothing_changes_when_the_snapshot_fails(pc, breaks):
 @pytest.mark.parametrize(("breaks", "says"), [
     ("$global:PowercfgFails = '/setactive*'\n", "power plan"),
     ("$global:PowercfgFails = '/change hibernate-timeout-dc*'\n", "hibernate-timeout-dc"),
+    ("$global:PowercfgFails = '/change monitor-timeout-ac*'\n", "monitor-timeout-ac"),
+    ("$global:PowercfgFails = '/change monitor-timeout-dc*'\n", "monitor-timeout-dc"),
     ("$global:PowercfgFails = '/hibernate off'\n", "hibernation"),
     ("function Set-Service { throw 'denied' }\n", "WSearch"),
     ("function Stop-Service { }\n", "SysMain"),
@@ -219,6 +251,10 @@ def test_nothing_changes_when_the_snapshot_fails(pc, breaks):
     ("function New-ItemProperty { throw 'denied' }\n", "EnableFeeds"),
     ("function New-ItemProperty { }\n", "VisualFXSetting"),
     ("[ShopPcSystem]::SetIgnored = $true\n", "animation"),
+    ("[ShopPcSystem]::SetIgnored = $true\n", "screensaver"),
+    ("function New-ItemProperty { }\n", "ScreenSaveActive"),
+    ("function New-ItemProperty { }\n", "SubscribedContent-310093Enabled"),
+    ("function New-ItemProperty { }\n", "DefaultNotificationsSetting"),
     ("function Start-Process { }\n", "explorer"),
 ])
 def test_any_failure_is_listed_and_exits_1(pc, breaks, says):
@@ -257,6 +293,116 @@ def test_hibernation_is_set_before_it_is_turned_off(pc):
     trace = next(line for line in out.splitlines() if "powercfg /hibernate off" in line)
     for which in ("ac", "dc"):
         assert trace.index(f"hibernate-timeout-{which} 0") < trace.index("/hibernate off")
+
+
+def test_the_new_values_are_set(pc):
+    assert pc.run()[0] == 0
+    number = winreg.REG_DWORD
+    assert pc.get(r"HKCU\Control Panel\Desktop", "ScreenSaveActive") == {"ScreenSaveActive": ("0", winreg.REG_SZ)}
+    for browser in (r"\Google\Chrome", r"\Microsoft\Edge"):
+        assert pc.get(POLICIES + browser, "DefaultNotificationsSetting", "PasswordManagerEnabled") == {
+            "DefaultNotificationsSetting": (2, number), "PasswordManagerEnabled": (0, number)}
+    name = "CreateDesktopShortcutDefault"
+    assert pc.get(POLICIES + r"\Microsoft\EdgeUpdate", name) == {name: (0, number)}
+    names = ["SoftLandingEnabled", "SystemPaneSuggestionsEnabled", "SilentInstalledAppsEnabled",
+             *(f"SubscribedContent-{one}Enabled" for one in (310093, 338388, 338389, 338393, 353694, 353696))]
+    version = r"HKCU\Software\Microsoft\Windows\CurrentVersion"
+    assert pc.get(version + r"\ContentDeliveryManager", *names) == {one: (0, number) for one in names}
+    name = "ScoobeSystemSettingEnabled"
+    assert pc.get(version + r"\UserProfileEngagement", name) == {name: (0, number)}
+
+
+def _sites(pc, key: str) -> dict:
+    return {name: value for name, value in pc.get(key, "1", "2", "3", "7").items() if value}
+
+
+def test_without_sites_there_is_no_allow_list(pc):
+    code, out = pc.run()
+    assert code == 0 and "0 allowed site(s)" in out, out
+    for key in SITE_KEYS:
+        with pytest.raises(FileNotFoundError):
+            pc.get(key, "1")
+
+
+@pytest.mark.parametrize("before", [{}, {"7": SITE}, {"1": OTHER, "2": SITE}])
+def test_the_approved_sites_are_the_only_allowed_ones(pc, before):
+    for key in SITE_KEYS if before else []:
+        pc.set(key, {name: (site, winreg.REG_SZ) for name, site in before.items()})
+    code, out = pc.run(sites=f"{SITE} {OTHER}")
+    assert code == 0 and "2 allowed site(s)" in out, out
+    for key in SITE_KEYS:
+        found = _sites(pc, key)
+        assert found["1"] == (SITE, winreg.REG_SZ) and found["2"] == (OTHER, winreg.REG_SZ)
+        assert {value[0] for value in found.values()} == {SITE, OTHER}
+    snapshot = pc.snapshot()
+    assert sorted((entry["name"], entry["value"]) for entry in snapshot["allowedSites"]) == sorted(
+        list(before.items()) * 2)
+    new = [entry for entry in snapshot["registry"] if "NotificationsAllowedForUrls" in entry["path"]]
+    assert len(new) == 4 and all(entry["exists"] is (entry["name"] in before) for entry in new)
+
+
+@pytest.mark.parametrize("key", SITE_KEYS)
+@pytest.mark.parametrize("sites", ["", OTHER])
+def test_a_site_that_is_allowed_now_but_was_not_given_stops_the_run(pc, key, sites):
+    pc.set(key, {"1": (SITE, winreg.REG_SZ)})
+    code, out = pc.run("function Set-Service { [Console]::Out.WriteLine('RAN') }\n", sites=sites)
+    assert code == 1 and "no setting was changed" in out and "RAN" not in out, out
+    assert "1 site(s)" in out and SITE not in out and "tell the owner" in out
+    assert _sites(pc, key) == {"1": (SITE, winreg.REG_SZ)} and "OneDrive" in pc.run_names()
+    assert not list(pc.data.rglob("*.json"))
+
+
+def test_a_site_that_did_not_stick_is_a_failure(pc):
+    code, out = pc.run("function New-ItemProperty { }\n", sites=SITE)
+    assert code == 1 and "FAILED allowed notification sites" in out, out
+
+
+@pytest.mark.parametrize("sites", [
+    "https://a.test", "http://a.test:80", "https://a.test:443/", "https://*:443", "https://[*.]a.test:443",
+    "https://a.test:0", "https://a.test:65536", "https://A.test:443", "https://" + "a" * 89 + ":443",
+    f"{SITE} x", " ".join(f"https://a{n}.test:443" for n in range(6)), "https://a.test:443\n",
+])
+def test_a_wrong_site_changes_nothing(pc, sites):
+    code, out = pc.run("function Set-Service { [Console]::Out.WriteLine('RAN') }\n", sites=sites)
+    assert code == 1 and "no setting was changed" in out and "RAN" not in out and "a.test" not in out, out
+    assert not list(pc.data.iterdir()) and not pc.policy_exists()
+
+
+# --- the skill's check of the sites that are allowed now --------------------------------------------
+
+
+def _check_sites(tmp_path, root: str) -> str:
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    block = text.split("<!-- notification sites -->", 1)[1].split("```powershell\n", 1)[1].split("```", 1)[0]
+    folder = "[Environment]::GetFolderPath('LocalApplicationData')"
+    assert block.count(folder) == 1
+    return powershell(redirect(block.replace(folder, q(tmp_path)), root))
+
+
+def test_the_skill_lists_only_the_sites_that_are_allowed_now(pc, tmp_path):
+    def preferences(setting: dict) -> str:
+        # Two keys that differ only in case, and more than 2 MB: ConvertFrom-Json stops at both
+        return json.dumps({"a": 1, "A": 2, "filler": "x" * 3_000_000, "account_info": [{"email": "private@x.test"}],
+                           "profile": {"content_settings": {"exceptions": {
+                               "geolocation": {"https://private.test:443,*": {"setting": 1}},
+                               "notifications": setting}}}})
+
+    chrome, edge = tmp_path / "Google/Chrome/User Data", tmp_path / "Microsoft/Edge/User Data"
+    for folder in (chrome / "Default", chrome / "Profile 2", chrome / "Crashpad", edge / "Default"):
+        folder.mkdir(parents=True)
+    (chrome / "Default" / "Preferences").write_text(preferences({
+        f"{SITE},*": {"setting": 1}, "https://blocked.test:443,*": {"setting": 2}}), encoding="utf-8")
+    (chrome / "Profile 2" / "Preferences").write_text(preferences({f"{OTHER},*": {"setting": 1}}), encoding="utf-8")
+    (edge / "Default" / "Preferences").write_text('{"profile": {}}', encoding="utf-8")
+    pc.set(SITE_KEYS[1], {"1": ("https://policy.example.test:443", winreg.REG_SZ)})
+    assert _check_sites(tmp_path, pc.root).splitlines() == [
+        "Google\\Chrome: profiles read: 2", f"Google\\Chrome: allowed: {SITE},*", f"Google\\Chrome: allowed: {OTHER},*",
+        "Microsoft\\Edge: profiles read: 1", "Microsoft\\Edge: allowed by policy: https://policy.example.test:443"]
+
+
+def test_the_skill_says_when_a_browser_has_no_profile(pc, tmp_path):
+    assert _check_sites(tmp_path, pc.root).splitlines() == [
+        "Google\\Chrome: profiles read: 0", "Microsoft\\Edge: profiles read: 0"]
 
 
 def _native(body: str) -> str:
@@ -300,6 +446,35 @@ try {{
 "$value $native $([ShopPcSystem]::Animation($get) -eq $was)"
 """)
     assert got == "True False True"
+
+
+def test_the_screen_off_setting_is_the_one_windows_calls_videoidle():
+    aliases = powershell("powercfg /aliases").lower()
+    for guid, alias in (("7516b95f-f776-4464-8c53-06167f40cc99", "sub_video"),
+                        ("3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e", "videoidle")):
+        assert f"'{guid}'" in SCRIPT and any(line.split() == [guid, alias] for line in aliases.splitlines()), aliases
+
+
+def test_the_native_call_turns_the_screensaver_off_for_this_session_and_in_the_registry():
+    """Both the running session and the stored value are put back at the end."""
+    key, name = r"Control Panel\Desktop", "ScreenSaveActive"
+    before = read_values(winreg.HKEY_CURRENT_USER, key, (name,))
+    try:
+        got = _native("""
+Add-Type -Namespace T -Name Spi -MemberDefinition '[DllImport("user32.dll", SetLastError=true)]
+public static extern bool SystemParametersInfoW(uint a, uint p, IntPtr v, uint w);'
+$was = [ShopPcSystem]::Animation(0x10)
+try {
+    [ShopPcSystem]::AnimationOff(0x10)
+    "$([ShopPcSystem]::Animation(0x10)) $((Get-ItemProperty 'HKCU:\\Control Panel\\Desktop').ScreenSaveActive)"
+} finally {
+    if (-not [T.Spi]::SystemParametersInfoW(0x11, [uint32][int]$was, [IntPtr]::Zero, 0)) { throw 'not put back' }
+}
+if ([ShopPcSystem]::Animation(0x10) -ne $was) { throw 'not put back' }
+""")
+    finally:
+        write_values(winreg.HKEY_CURRENT_USER, key, before)
+    assert got == "False 0" and read_values(winreg.HKEY_CURRENT_USER, key, (name,)) == before
 
 
 def test_the_script_is_ascii_and_fits_a_shell_call():
