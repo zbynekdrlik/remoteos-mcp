@@ -148,3 +148,22 @@ def test_enroll_ps1_is_ascii_has_the_values_and_no_placeholder():
         assert token not in source
     # the flow is the last statement: a truncated download defines functions but runs nothing
     assert source.rstrip().endswith("$global:LASTEXITCODE = $enrollExit")
+
+
+def _ps_function(path: Path, name: str) -> str:
+    match = re.search(rf"^function {name}\(.*?^}}$", path.read_text(), re.S | re.M)
+    assert match, f"{name} is not in {path.name}"
+    return match[0]
+
+
+@pytest.mark.parametrize("name", ["Get-RemoteOSElevationAction", "Test-RemoteOSInteractiveSession", "Test-RemoteOSRing"])
+def test_enroll_ps1_decides_with_install_ps1_s_own_checks(name):
+    # One file is downloaded, so it cannot load install.ps1's functions: the copies must stay equal (#141)
+    assert _ps_function(ROOT / "enroll.ps1", name) == _ps_function(ROOT / "install.ps1", name)
+
+
+def test_enroll_ps1_takes_the_key_and_the_relaunch_mark_out_of_the_environment_first():
+    source = (ROOT / "enroll.ps1").read_text()
+    first_run = source.index("$enrollExit = Invoke-RemoteOSEnroll ")
+    for name in ("REMOTEOS_MCP_AUTH_KEY", "REMOTEOS_MCP_RELAUNCHED"):
+        assert source.rindex(f"Remove-Item Env:{name} -ErrorAction SilentlyContinue", 0, first_run) < first_run
