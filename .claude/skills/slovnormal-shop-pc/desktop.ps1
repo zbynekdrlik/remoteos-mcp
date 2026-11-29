@@ -1,6 +1,5 @@
-# Shop PC, in the signed-in user's session: the keyboard ($ShopMode 'keyboard'), or a black background with the
-# shop code on it ($ShopMode 'background', $ShopText = the text, '' = the computer's name in lower case). Sent
-# after settings-lib.ps1, which holds the contract: run-settings.sh <machine> keyboard | background [text].
+# Shop PC, in the signed-in user's session: the keyboard, or a black background with the shop code ($ShopText,
+# '' = the computer's name in lower case). Sent after settings-lib.ps1 (the contract) by run-settings.sh.
 # ASCII only (Windows PowerShell 5.1).
 $sk = '041B:0000041B'
 $en = '0409:00000409'
@@ -8,7 +7,9 @@ $toggle = 'HKCU:\Keyboard Layout\Toggle'
 $preload = 'HKCU:\Keyboard Layout\Preload'
 $signInPreload = 'Registry::HKEY_USERS\.DEFAULT\Keyboard Layout\Preload'
 $desktopKey = 'HKCU:\Control Panel\Desktop'
-$spotlight = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\DesktopSpotlight\Settings'
+$spotlightKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\DesktopSpotlight\Settings'
+
+$unknown = 'The cause is unknown: it can be a slideshow, one background per screen, or a Spotlight this script does not recognise. Ask the owner'
 
 function Get-Languages {
     # Plain copies: the script changes the real objects' lists later
@@ -25,28 +26,61 @@ function Get-DisplayLanguage {
     return "override '$(Get-WinUILanguageOverride)', preferred '$($preferred.value -join ',')'"
 }
 
-function Save-OldPictures([string]$Folder) {
-    # -> @{source; copy; bytes} per file. The path alone is not enough: the file can be replaced later, and
-    # Windows overwrites its own copy (Transcoded*) when a new picture is set. Throws when it cannot all be kept.
-    if ([ShopPcDesktop]::SlideshowStatus() -band 2) { throw 'a slideshow is the background: it cannot be saved, ask the owner' }
-    $perMonitor = @([ShopPcDesktop]::MonitorWallpapers() | Sort-Object -Unique)  # any case
-    if ($perMonitor.Count -gt 1) { throw 'each monitor has its own background: that cannot be saved, ask the owner' }
-    $used = @(@([ShopPcDesktop]::Wallpaper()) + $perMonitor | Where-Object { $_ } | Select-Object -Unique)
-    $own = @()
+function Test-SpotlightPicture([string]$Path) {
+    # Is it in one of the two folders measured with Windows Spotlight (Windows 10 22H2)? Registry values do not
+    # count: BackgroundType was absent there, and EnabledState can be a leftover.
+    if (-not $Path) { return $false }
+    try { $full = [IO.Path]::GetFullPath($Path) } catch { return $false }
+    $name = 'MicrosoftWindows\.Client\.CBS_[^\\]+'
+    foreach ($place in @(
+            @([Environment]::GetFolderPath('LocalApplicationData'), "Packages\\$name\\LocalCache\\Microsoft\\IrisService"),
+            @([Environment]::GetFolderPath('Windows'), "SystemApps\\$name\\DesktopSpotlight\\Assets\\Images"))) {
+        if ($place[0] -and $full -match ('^' + [regex]::Escape($place[0].TrimEnd('\')) + '\\' + $place[1] + '\\.*[^\\]\z')) { return $true }
+    }
+    return $false
+}
+
+function Save-OldBackground([string]$Folder) {
+    # -> what the snapshot keeps. A path is not enough: the file can be replaced later, and Windows overwrites
+    # its own copy (Transcoded*).
+    $current = [ShopPcDesktop]::Wallpaper()
+    $spotlight = Test-SpotlightPicture $current
+    $api = @{}
+    foreach ($one in @('status', { [ShopPcDesktop]::SlideshowStatus() }), @('perScreen', { , [ShopPcDesktop]::MonitorWallpapers() })) {
+        # Not measured with Spotlight on: there the answers are only kept
+        try { $api[$one[0]] = & $one[1] } catch {
+            $api[$one[0]] = "error: $($_.Exception.Message)"
+            if (-not $spotlight) { throw "Windows cannot say which background it shows ($($_.Exception.Message)). $unknown" }
+        }
+    }
+    $screens = @($api['perScreen'] | Sort-Object -Unique)  # any case
+    if ($spotlight -and "$($api['perScreen'])" -like 'error: *') { $screens = @() }
+    $used = @(@($current) + $screens | Where-Object { $_ } | Select-Object -Unique)
+    $missing = @($used | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+    if (-not $spotlight) {
+        if ($api['status'] -band 2) { throw "Windows reports a changing background (status $($api['status'])). $unknown" }
+        if ($screens.Count -gt 1) { throw "the screens have different backgrounds. $unknown" }
+        # Nothing proves that a Transcoded* file is a copy of it: it can be left from an older picture
+        if ($missing.Count) { throw "the old picture is missing. $unknown" }
+    }
     $themes = Join-Path $env:APPDATA 'Microsoft\Windows\Themes'
     if (Test-Path -LiteralPath $themes) {
-        $own = @(Get-ChildItem -LiteralPath $themes -Filter 'Transcoded*' -File -Force | ForEach-Object { $_.FullName })
+        $used += @(Get-ChildItem -LiteralPath $themes -Filter 'Transcoded*' -File -Force | ForEach-Object { $_.FullName })
     }
-    $missing = @($used | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
-    if ($missing.Count -and -not $own.Count) { throw 'the old picture is gone and Windows has no copy of it: ask the owner' }
-    foreach ($source in @($used + $own | Select-Object -Unique)) {
+    $images = @(foreach ($source in @($used | Select-Object -Unique)) {
         if ($missing -contains $source) { continue }
-        if ((New-Object IO.FileInfo $source).Length -gt 100MB) { throw "the old picture $source is larger than 100 MB" }
-        $bytes = [IO.File]::ReadAllBytes($source)
+        try {
+            if ((New-Object IO.FileInfo $source).Length -gt 100MB) { throw "the old picture $source is larger than 100 MB" }
+            $bytes = [IO.File]::ReadAllBytes($source)
+        } catch { if ($spotlight) { continue } else { throw } }
         $copy = Join-Path $Folder ((Get-NewName 'background') + '.img')
         Save-ProtectedFile $copy $bytes $false
         @{ source = $source; copy = $copy; bytes = $bytes.Length }
-    }
+    })
+    $api['perScreen'] = @($api['perScreen'] | ForEach-Object { "$_" })  # plain, for 5.1's JSON
+    $mode = 'picture'
+    if ($spotlight) { $mode = 'spotlight' } elseif (-not $current) { $mode = 'none' }
+    return @{ mode = $mode; wallpaper = $current; api = $api; images = $images }
 }
 
 function New-Background([int]$Width, [int]$Height, [string]$Text) {
@@ -194,20 +228,17 @@ if ($ShopMode -ceq 'background') {
             Add-Type -TypeDefinition @'
 using System; using System.ComponentModel; using System.Runtime.InteropServices; using System.Text;
 [StructLayout(LayoutKind.Sequential)] struct ShopPcRect { public int Left, Top, Right, Bottom; }
-// The documented desktop wallpaper API. The order of the methods is the interface: none may be left out
-// before GetStatus, the last one used.
+// The documented desktop wallpaper API. The order of the methods is the interface. One without parameters here
+// is never called: it only keeps its place.
 [ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IDesktopWallpaper {
-  void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitor, [MarshalAs(UnmanagedType.LPWStr)] string path);
+  void SetWallpaper();
   [PreserveSig] int GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitor, [MarshalAs(UnmanagedType.LPWStr)] out string path);
   void GetMonitorDevicePathAt(uint index, [MarshalAs(UnmanagedType.LPWStr)] out string monitor);
   void GetMonitorDevicePathCount(out uint count);
-  [PreserveSig] int GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string monitor, out ShopPcRect rect); // a struct: an array would be a SAFEARRAY
-  void SetBackgroundColor(uint color); void GetBackgroundColor(out uint color);
-  void SetPosition(int position); void GetPosition(out int position);
-  void SetSlideshow(IntPtr items); void GetSlideshow(out IntPtr items);
-  void SetSlideshowOptions(int options, uint tick); void GetSlideshowOptions(out int options, out uint tick);
-  void AdvanceSlideshow([MarshalAs(UnmanagedType.LPWStr)] string monitor, int direction);
+  [PreserveSig] int GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string monitor, out ShopPcRect rect);
+  void SetBackgroundColor(); void GetBackgroundColor(); void SetPosition(); void GetPosition();
+  void SetSlideshow(); void GetSlideshow(); void SetSlideshowOptions(); void GetSlideshowOptions(); void AdvanceSlideshow();
   void GetStatus(out int status);
 }
 [ComImport, Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")] class DesktopWallpaperClass { }
@@ -217,7 +248,7 @@ public static class ShopPcDesktop {
   // One per attached monitor, "" = no picture
   public static string[] MonitorWallpapers() {
     IDesktopWallpaper w = (IDesktopWallpaper)new DesktopWallpaperClass(); uint n; w.GetMonitorDevicePathCount(out n);
-    System.Collections.Generic.List<string> all = new System.Collections.Generic.List<string>();
+    var all = new System.Collections.Generic.List<string>();
     for (uint i = 0; i < n; i++) {
       string monitor, path; ShopPcRect rect; w.GetMonitorDevicePathAt(i, out monitor);
       if (w.GetMonitorRECT(monitor, out rect) != 0) continue; // a monitor that is not attached now
@@ -246,24 +277,27 @@ public static class ShopPcDesktop {
 '@
         }
         # Only where Windows has the key: a missing one means there is nothing to turn off
-        if (Test-Path -LiteralPath $spotlight) { $values += , @($spotlight, 'EnabledState', 0) }
+        if (Test-Path -LiteralPath $spotlightKey) { $values += , @($spotlightKey, 'EnabledState', 0) }
         $screen = [ShopPcDesktop]::ScreenSize()
-        # Both folders, the new image and the copies come first: if one fails, nothing is changed
+        # Both folders, the new image and the copies come first: if one fails, no setting is changed
         $folder = Get-ProtectedFolder 'remoteos-shop-pc-wallpaper' $true
-        $images = @(Save-OldPictures (Get-SnapshotFolder))
+        $old = Save-OldBackground (Get-SnapshotFolder)
         # A new name each time, so no earlier background is overwritten
         $image = Join-Path $folder ((Get-NewName 'background') + '.png')
         $bytes = New-Background $screen[0] $screen[1] $ShopText
         Save-ProtectedFile $image $bytes $true
         $snapshot = [ordered]@{
             format = 1
-            wallpaper = [ShopPcDesktop]::Wallpaper()
+            mode = $old.mode  # with spotlight, this and the registry values below are the state to go back to
+            exactPictureMayNotBeRestorable = ($old.mode -ceq 'spotlight')
+            wallpaper = $old.wallpaper
+            desktopApi = $old.api
             desktopColor = [ShopPcDesktop]::DesktopColor()
-            images = $images
+            images = @($old.images)
             newImage = $image
             registry = @(
                 foreach ($item in $values) { Get-RegValue $item[0] $item[1] }
-                if (-not (Test-Path -LiteralPath $spotlight)) { Get-RegValue $spotlight 'EnabledState' }
+                if (-not (Test-Path -LiteralPath $spotlightKey)) { Get-RegValue $spotlightKey 'EnabledState' }
                 Get-RegValue $desktopKey 'Wallpaper'
             )
         }
@@ -271,6 +305,9 @@ public static class ShopPcDesktop {
     } catch { Exit-Unchanged 'snapshot' $_ }
     "snapshot: $file"
     "text: $ShopText, $($screen[0])x$($screen[1])"
+    if ($old.mode -ceq 'spotlight') {
+        'NOTE: the background was Windows Spotlight. Its registry values are saved; the exact picture may not be restorable.'
+    }
 
     Set-RegValues $values
     Invoke-Apply 'desktop color' { [ShopPcDesktop]::SetDesktopColorBlack() }

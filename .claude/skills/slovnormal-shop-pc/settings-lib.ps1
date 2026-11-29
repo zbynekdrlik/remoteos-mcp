@@ -9,6 +9,7 @@ $ProgressPreference = 'SilentlyContinue'
 $failed = New-Object System.Collections.ArrayList
 $applyErrors = @{}
 $seen = 0
+$made = New-Object System.Collections.ArrayList  # the files this run made: see Exit-Unchanged
 $folders = New-Object System.Collections.ArrayList  # open handles: see Get-ProtectedFolder
 
 function Get-RegValue([string]$Path, [string]$Name) {
@@ -65,8 +66,7 @@ public static class ShopPcFolder {
 }
 
 function Get-RightsProblem($Security, [bool]$UsersRead) {
-    # -> nothing when only Administrators and SYSTEM own it and can write to it, nothing is inherited, and the
-    # others have no right at all ($UsersRead: Users can read)
+    # -> nothing when only Administrators and SYSTEM own it and have rights ($UsersRead: Users can read), none inherited
     $sid = [Security.Principal.SecurityIdentifier]
     $admins = 'S-1-5-18', 'S-1-5-32-544'
     $read = [int64][Security.AccessControl.FileSystemRights]'ReadAndExecute, Synchronize'
@@ -85,9 +85,8 @@ function Get-RightsProblem($Security, [bool]$UsersRead) {
 
 function Get-ProtectedFolder([string]$Name, [bool]$UsersRead) {
     # -> the path of %ProgramData%\$Name. Any account may create a folder there, so this one is made with its
-    # rights in one call, or it must already have them. Anything else (a link, a file, another owner, other rights)
-    # is refused and left as it is, never taken over: a handle that somebody opened before would keep its
-    # rights. The checks are on an open handle that stays open until the end.
+    # rights in one call, or must already have them. Anything else is refused, never taken over: a handle
+    # opened before would keep its rights. The checked handle stays open until the end.
     Initialize-FolderClass
     $path = Join-Path $env:ProgramData $Name
     $sddl = 'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
@@ -113,14 +112,14 @@ function Get-ProtectedFolder([string]$Name, [bool]$UsersRead) {
 }
 
 function Save-ProtectedFile([string]$Path, [byte[]]$Bytes, [bool]$UsersRead) {
-    # A new file in a protected folder, never over another one. Its owner is set too: the owner of a file can
-    # change its rights. It must read back the same.
+    # A new file, never over another one, that must read back the same. An owner can change rights: it is set too.
     $sddl = 'O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)'
     if ($UsersRead) { $sddl += '(A;;0x1200a9;;;BU)' }
     $security = New-Object Security.AccessControl.FileSecurity
     $security.SetSecurityDescriptorSddlForm($sddl)
     $stream = New-Object IO.FileStream($Path, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::Write,
         [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $security)
+    [void]$made.Add($Path)
     try {
         $stream.Write($Bytes, 0, $Bytes.Length)
         $stream.Flush($true)
@@ -144,10 +143,13 @@ function Save-Snapshot([string]$Prefix, $Data) {
 }
 
 function Exit-Unchanged([string]$Stage, $Reason) {
-    # Only before the first change
+    # Only before the first change. It removes the files this run made (never another one, and no folder).
     $text = "$Reason"
     if ($Reason -is [System.Management.Automation.ErrorRecord]) { $text = "$($Reason.Exception.Message)" }
-    "FAILED ${Stage}: $(($text -replace '\s+', ' ').Trim()); nothing was changed"
+    foreach ($file in $made) {
+        try { [IO.File]::Delete($file) } catch { "left behind: $file ($($_.Exception.GetBaseException().Message))" }
+    }
+    "FAILED ${Stage}: $(($text -replace '\s+', ' ').Trim()); no setting was changed"
     "RESULT: FAILED (1): $Stage"
     exit 1
 }

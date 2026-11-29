@@ -10,10 +10,13 @@
 #   signin  stores the password as the LSA secret DefaultPassword, never as readable text in the registry
 #
 # The contract: $S holds the stage and what is known. It is set to UNKNOWN BEFORE a call that changes
-# something. Every end prints the state, then "RESULT: OK <mode>" (exit 0), "RESULT: REFUSED" (nothing was
-# changed) or "RESULT: FAILED" (both exit 1) as the last line. The wrapper accepts nothing else.
+# something. Every end prints the state, then "RESULT: OK <mode>" (exit 0), "RESULT: REFUSED" or "RESULT: FAILED"
+# (both exit 1) as the last line. REFUSED means that THIS run changed nothing. When the lock was refused, that says
+# nothing about the PC: another run may be changing it. The wrapper accepts nothing else.
 # One run at a time on a PC, check included: a machine-wide lock is held from the first line to the result. A run
-# that does not get it reads nothing and calls nothing unchanged: the other run may be changing it.
+# that does not get it reads nothing and calls nothing unchanged. A killed run's lock normally goes away with it
+# (Windows removes a mutex with its last handle), so NO note about it proves nothing: only PasswordLastSet from
+# a check recorded before that run tells whether the password changed.
 # A password never goes to a cmdlet or function as text: module logging would record it.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -21,7 +24,7 @@ $W = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $LockName = 'Global\remoteos-shop-pc-account'
 $S = @{ Stage = 'taking the lock'; Mutex = $null; Kind = ''; Account = $null; Mode = ''; Cur = $null; New = $null
         Password = 'not changed by this run'; Secret = 'not changed by this run'; Before = $null
-        Unfinished = $false; SignInBroken = $false
+        Unfinished = $false; SignInBroken = $false; Lookup = $null
         FlagTouched = $false; FlagProblem = $null; FlagTolerated = $false }
 
 function Say([string]$Text) {
@@ -70,7 +73,7 @@ function Enter-Lock {
         if (-not $mutex.WaitOne(0)) { $mutex.Dispose(); Stop-Locked 'another run is active on this PC' }
     } catch [Threading.AbandonedMutexException] {
         # It is ours now. Nothing has been read yet, so all of the state below is read after this
-        Say 'NOTE: an earlier run ended without releasing the lock. What it did is not known; the state is read again now.'
+        Say 'NOTE: an earlier run ended without releasing the lock. What it did is not known: compare PasswordLastSet with the check recorded before it. The state is read again now.'
     }
     $S.Mutex = $mutex
 }
@@ -120,11 +123,18 @@ function Get-SignInState($Winlogon) {
     if ($user -ine $S.Account) { return 'off' }
     if (@('', '.', $env:COMPUTERNAME) -contains $domain) { return 'on' }
     if (-not $S.Before) { return 'possibly' }
-    try {
-        $name = New-Object Security.Principal.NTAccount($domain, $user)
-        $found = $name.Translate([Security.Principal.SecurityIdentifier]).Value
-    } catch { return 'possibly' }  # not resolved, whatever the reason: not proven to be another account
-    if ($found -eq "$($S.Before.SID)") { return 'on' }
+    # One lookup per name: a domain that stops answering must not change the answer within a run
+    $full = "$domain\$user"
+    if (-not $S.Lookup -or $S.Lookup.Name -cne $full) {
+        $found = ''  # not resolved, whatever the reason: not proven to be another account
+        try {
+            $name = New-Object Security.Principal.NTAccount($domain, $user)
+            $found = $name.Translate([Security.Principal.SecurityIdentifier]).Value
+        } catch { $found = '' }
+        $S.Lookup = @{ Name = $full; Sid = "$found" }
+    }
+    if (-not $S.Lookup.Sid) { return 'possibly' }
+    if ($S.Lookup.Sid -eq "$($S.Before.SID)") { return 'on' }
     return 'off'
 }
 
@@ -136,14 +146,22 @@ function Format-Time($Time) {
 function Write-State {
     # -> $true when all of it could be read
     $complete = $true
-    Say "STATE password: $($S.Password)"
+    $check = $S.Mode -ceq 'check'
+    if ($check) {
+        Say 'INFO: a check cannot tell whether an earlier run changed the password. Compare "PasswordLastSet: now" with the check recorded right before that run; without one it stays UNKNOWN.'
+    } else { Say "STATE password: $($S.Password)" }
     if (-not $S.Account) { Say 'STATE account, Winlogon: not read'; return $false }
     try {
         $u = Get-LocalUser -Name $S.Account
-        $before = 'not read'; $flagBefore = 'not read'
-        if ($S.Before) { $before = Format-Time $S.Before.PasswordLastSet; $flagBefore = $S.Before.UserMayChangePassword }
-        Say "STATE PasswordLastSet: now $(Format-Time $u.PasswordLastSet) (before: $before)"
-        Say "STATE user may change password: now $($u.UserMayChangePassword) (before: $flagBefore)"
+        # A check changes nothing, so its own first read says nothing about the time before it
+        $lastSet = ''; $flag = ''
+        if (-not $check) {
+            $lastSet = 'not read'; $flag = 'not read'
+            if ($S.Before) { $lastSet = Format-Time $S.Before.PasswordLastSet; $flag = $S.Before.UserMayChangePassword }
+            $lastSet = " (at the start of this run: $lastSet)"; $flag = " (at the start of this run: $flag)"
+        }
+        Say "STATE PasswordLastSet: now $(Format-Time $u.PasswordLastSet)$lastSet"
+        Say "STATE user may change password: now $($u.UserMayChangePassword)$flag"
         Say "STATE password expires: $(Format-Time $u.PasswordExpires)"
         if ($u.PasswordExpires) {
             Say 'WARNING: the password expires, and the automatic sign-in stops working then. Tell the owner; change it only with the OK.'
@@ -166,7 +184,7 @@ function Write-State {
         $complete = $false
         Say "STATE policy, maximum password age: could not be read ($(Get-Reason $_))"
     }
-    Say "STATE sign-in secret (LSA): $($S.Secret)"
+    if (-not $check) { Say "STATE sign-in secret (LSA): $($S.Secret)" }
     try {
         $now = Get-Winlogon
         Say ("STATE Winlogon: AutoAdminLogon=$($now.Auto) DefaultUserName=$($now.User) DefaultDomainName=$($now.Domain) " +
@@ -181,7 +199,7 @@ function Write-State {
         $state = Get-SignInState $now
         if ($state -eq 'possibly') {
             $S.SignInBroken = $true
-            Say 'WARNING: the automatic sign-in may be on for this account, under a name that is not this computer (an old computer name?). Run signin with the valid password, or a -signin mode; do not restart the PC before that.'
+            Say 'WARNING: the automatic sign-in may be on for this account, under a name that is not this computer (an old computer name?). First confirm with the owner that this account is the one that should sign in, and get the OK. Then run signin with the valid password, or a -signin mode; do not restart the PC before that.'
         }
         if ($state -eq 'on' -and $S.Secret -ne 'stored and read back') {
             # What an earlier run did is not known here, so Windows is asked, once: a wrong one counts as a bad sign-in
@@ -441,7 +459,7 @@ if ($S.Mutex) {
     $complete = $false
     Say 'STATE password: UNKNOWN, another run may be changing it'
     Say 'STATE account, Winlogon: not read'
-    Say 'WARNING: do not restart the PC. When the other run has ended, run check: only one that got the lock counts.'
+    Say 'WARNING: do not restart the PC. When the other run has ended, run check: only one that got the lock counts. Compare its PasswordLastSet with the check recorded before the other run; without one the password stays UNKNOWN.'
 }
 if ($ok -and -not $complete) { $ok = $false; $S.Kind = 'FAILED'; Say 'FAILED, stage: reading the final state' }
 if ($ok -and $S.SignInBroken) {
@@ -455,7 +473,8 @@ if ($ok -and $S.FlagProblem) {
 $S.Cur = $null; $S.New = $null
 if ($ok) { Say "RESULT: OK $($S.Mode)"; $code = 0 } else { Say "RESULT: $($S.Kind)" }
 } finally {
-    # Every end comes through here. An error in it changes the exit code, so the wrapper says UNKNOWN.
+    # Every end comes through here. An error in it makes the exit code 1: after OK the wrapper then says UNKNOWN;
+    # after FAILED or REFUSED the code is 1 anyway, and what was reported still holds.
     if ($S.Mutex) { $S.Mutex.ReleaseMutex(); $S.Mutex.Dispose() }
 }
 exit $code
