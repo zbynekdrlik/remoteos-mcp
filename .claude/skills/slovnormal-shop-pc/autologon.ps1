@@ -1,16 +1,20 @@
 # Automatic sign-in as adminusr, with an optional password change first. Sent over SSH by set-autologon.sh.
 # stdin line 1 was this script (the bootstrap read it); then line 2 = the current password and line 3 = the
-# new one or "-" for no change, both base64 (UTF-8); line 4 = "unlock" or "-". The current password is checked with Windows first: a
+# new one or "-" for no change, both base64 (UTF-8); line 4 = "unlock", "reset" or "-".
+# "reset" (line 2 = "-") sets the new password without the current one. The current password is checked with Windows first: a
 # wrong one changes nothing. The change is the user's own old->new change, not an admin reset, so data
 # protected by the password (saved Chrome/Edge passwords) survives. The password is stored as the LSA
 # secret DefaultPassword, never as readable text in the registry.
 $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
-function Read-Value { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine().Trim())) }
-$cur = Read-Value
+$line = [Console]::In.ReadLine().Trim()
+$cur = $null
+if ($line -ne '-') { $cur = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)) }
 $line = [Console]::In.ReadLine().Trim()
 $new = $null
 if ($line -ne '-') { $new = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)) }
-$unlock = [Console]::In.ReadLine() -eq 'unlock'
+$mode = [Console]::In.ReadLine().Trim()
+$unlock = $mode -eq 'unlock'
+$reset = $mode -eq 'reset'
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
 public static class AL {
@@ -34,6 +38,16 @@ public static class AL {
     return s == 0 ? 0 : LsaNtStatusToWinError(s); }
 }
 '@
+if ($reset -and ($cur -or -not $new)) { 'REFUSED: reset takes only a new password; nothing was changed'; exit 1 }
+if (-not $reset -and -not $cur) { 'REFUSED: no current password; nothing was changed'; exit 1 }
+if ($reset) {
+    # Administrator reset: the owner's OK for that PC. Saved Chrome/Edge passwords and sign-ins may be lost.
+    Set-LocalUser adminusr -Password (ConvertTo-SecureString $new -AsPlainText -Force)
+    'password reset'
+    $c = [AL]::Check('adminusr', $new)
+    if ($c -ne 0) { "FAILED: the password was reset, but Windows does not accept the new one (error $c); automatic sign-in was not set"; exit 1 }
+    $cur = $new; $new = $null
+}
 $c = [AL]::Check('adminusr', $cur)
 if ($c -ne 0) { "REFUSED: Windows did not accept the current password of adminusr (error $c); nothing was changed"; exit 1 }
 $pw = $cur

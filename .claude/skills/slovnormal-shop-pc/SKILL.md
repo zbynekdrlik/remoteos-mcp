@@ -79,6 +79,11 @@ evidence. "Added" means every line is done, not just the gateway entry. Examples
    refuses to turn it back on while `adminusr` is the only enabled administrator (error 1322, seen on pjborzikff
    after `agrobranisko` was removed). Tell the owner BEFORE the change that it may stay off, and pass `unlock` only
    with his OK. Never enable another administrator just to get around it.
+   If nobody knows the current password (pjpoff): stop after a refused value, do not try more. Check what a
+   reset could lose (Credential Manager, certificates with private keys, EFS, PIN, the Chrome/Edge `Login Data`
+   size, services and tasks; counts and sizes only), tell the owner that saved browser passwords and sign-ins
+   may go, and only with his OK for that PC run `set-autologon.sh <ip> - <SHOP>_NOVE reset`. The reset does not
+   need "User may not change password" lifted.
 11. **Automatic sign-in.** The MCP server starts only when `adminusr` signs in, so without this a restarted PC
     stays unreachable. The owner approved it on pjborzikff and pjpoff knowing that anyone at the PC then has
     an administrator account; for another PC, ask. Only ONE form can be open at a time. With the values from
