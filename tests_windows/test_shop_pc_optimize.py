@@ -41,8 +41,7 @@ foreach ($n in 'WSearch','SysMain','DiagTrack') {
     $global:Services[$n] = [pscustomobject]@{ Name = $n; Status = 'Running'; StartType = 'Automatic' } }
 $global:Tasks = @([pscustomobject]@{ TaskName = 'OneDrive Reporting'; TaskPath = '\'; State = 'Ready' })
 $global:Explorer = $true
-function Get-Service { param($Name)
-    if (-not $global:Services[$Name]) { throw "no service $Name" }; $global:Services[$Name] }
+function Get-Service { param($Name) $global:Services.Values | Where-Object { $_.Name -like $Name } }
 function Set-Service { param($Name, $StartupType)
     [void]$global:Calls.Add("Set-Service"); $global:Services[$Name].StartType = $StartupType }
 function Stop-Service { param($Name, [switch]$Force) $global:Services[$Name].Status = 'Stopped' }
