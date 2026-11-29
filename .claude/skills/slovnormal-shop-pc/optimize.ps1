@@ -34,7 +34,7 @@ $values = @(
 # SystemParametersInfo (its "get" action; "set" is the next number)
 $animations = @(
     @(0x0048, 'window minimize/maximize'), @(0x1042, 'controls and windows'), @(0x1002, 'menus'),
-    @(0x1004, 'combo boxes'), @(0x1006, 'list scrolling'), @(0x1016, 'tooltips')
+    @(0x1004, 'combo boxes'), @(0x1006, 'list scrolling'), @(0x1014, 'selection fade'), @(0x1016, 'tooltips')
 )
 $failed = New-Object System.Collections.ArrayList
 $applyErrors = @{}
@@ -70,7 +70,7 @@ function Invoke-Powercfg {
 # These two run a script block that reads the caller's $name, $item...: no parameter may have such a name
 function Invoke-Apply([string]$Label, [scriptblock]$Work) {
     # Keeps an error for the read-back's line; the other settings are still applied
-    try { & $Work | Out-Null } catch { $applyErrors[$Label] = "$($_.Exception.Message)" }
+    try { & $Work | Out-Null } catch { $applyErrors[$Label] = "$($_.Exception.GetType().Name): $($_.Exception.Message)" }
 }
 
 function Write-Result([string]$Label, [scriptblock]$Check, [string]$GoodLine) {
@@ -78,7 +78,7 @@ function Write-Result([string]$Label, [scriptblock]$Check, [string]$GoodLine) {
     $problem = @()
     if ($applyErrors.ContainsKey($Label)) { $problem += $applyErrors[$Label] }
     try { $problem += @(& $Check) } catch { $problem += "could not be read back: $($_.Exception.Message)" }
-    if ($problem) {
+    if ($problem.Count) {
         $text = (($problem -join '; ') -replace '\s+', ' ').Trim()
         "FAILED ${Label}: $text"
         [void]$failed.Add($Label)
@@ -137,7 +137,12 @@ public static class ShopPcSystem {
         services = @(foreach ($name in $serviceNames) {
             # A wildcard with no match is no error, so any error here is a real one
             $service = Get-Service -Name "$name*" | Where-Object { $_.Name -eq $name }
-            @{ name = $name; exists = [bool]$service; startType = "$($service.StartType)"; status = "$($service.Status)" }
+            # Stop-Service -Force also stops the services that depend on it
+            $dependents = @(foreach ($one in $service.DependentServices) {
+                @{ name = $one.Name; status = "$($one.Status)"; startType = "$($one.StartType)" }
+            })
+            @{ name = $name; exists = [bool]$service; startType = "$($service.StartType)"; status = "$($service.Status)"
+               dependents = $dependents }
         })
         tasks = @(foreach ($task in @(Get-OneDriveTasks)) {
             @{ name = $task.TaskName; path = $task.TaskPath; state = "$($task.State)" }

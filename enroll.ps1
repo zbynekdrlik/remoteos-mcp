@@ -91,6 +91,9 @@ function Invoke-RemoteOSEnrolledInstall([string]$InstallerPath, [string]$LogPath
                                         [string]$AuthKey) {
     # The installer as a CHILD powershell (an `exit` in it must not end this script), with the enrollment
     # values (and an explicit key: never an argument) in its environment only while it runs. Its output is shown and kept in $LogPath. -> its exit code.
+    # A retry in the same console must find the caller's ref and ring again (#141)
+    $callerRef = $env:REMOTEOS_MCP_REF
+    $callerRing = $env:REMOTEOS_MCP_RING
     $env:REMOTEOS_ENROLL = $EnrollUrl
     $env:REMOTEOS_ENROLL_SSH_KEY = $EnrollSshKey
     $env:REMOTEOS_MCP_REF = $Ref
@@ -106,8 +109,8 @@ function Invoke-RemoteOSEnrolledInstall([string]$InstallerPath, [string]$LogPath
         $ErrorActionPreference = $previous
         Remove-Item Env:REMOTEOS_ENROLL -ErrorAction SilentlyContinue
         Remove-Item Env:REMOTEOS_ENROLL_SSH_KEY -ErrorAction SilentlyContinue
-        Remove-Item Env:REMOTEOS_MCP_REF -ErrorAction SilentlyContinue
-        Remove-Item Env:REMOTEOS_MCP_RING -ErrorAction SilentlyContinue
+        $env:REMOTEOS_MCP_REF = $callerRef  # $null removes it
+        $env:REMOTEOS_MCP_RING = $callerRing
         Remove-Item Env:REMOTEOS_MCP_AUTH_KEY -ErrorAction SilentlyContinue
     }
 }

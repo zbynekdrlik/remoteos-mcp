@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
+set +xv # an inherited trace (SHELLOPTS) would print the passwords
 set -euo pipefail
 # The password and the automatic sign-in of a shop PC's admin account (autologon.ps1 does the work there).
 # Run it inside `airuleset.py secret exec`, one exec per name. CURRENT and NEW are NAMES of environment
-# variables, never values. The values go to the PC on ssh's stdin only, and only to the host whose key
+# variables, never values, and end in _SUCASNE (current) and _NOVE (new). The values go to the PC on ssh's stdin only, and only to the host whose key
 # is in HOSTKEY: a file with the PC's ssh_host_ed25519_key.pub line, read over MCP.
 #
 #   set-autologon.sh check                IP ACCOUNT HOSTKEY               reads only: the SSH check and the state
@@ -16,12 +17,43 @@ set -euo pipefail
 #
 # Every mode but check needs the owner's OK for that PC; unlock, reset and signin each need their own (SKILL.md).
 # Exit: 0 done and read back; 1 the PC reported REFUSED or FAILED (its STATE lines say what is known);
-# 2 refused here, nothing was sent; 3 no result from the PC, its state is UNKNOWN.
+# 2 refused here, nothing was sent; 3, or anything else: no result from the PC, its state is UNKNOWN.
 LC_ALL=C
+work='' sent=0 planned='' why='the wrapper ended early' ssh_pid=''
+
+# Every end goes through here. Without a planned code, a local error or a signal ended the script: never
+# with 1 (that is the PC's own answer).
+# shellcheck disable=SC2317  # called by the trap
+on_exit() {
+    trap - EXIT
+    trap '' INT TERM HUP
+    if [[ -n $work ]]; then rm -rf -- "$work" || true; fi
+    if [[ -n $planned ]]; then exit "$planned"; fi
+    if [[ $sent -eq 0 ]]; then
+        echo "REFUSED: $why; nothing was sent" >&2 || true
+        exit 2
+    fi
+    echo "state UNKNOWN: no matching result from the PC ($why). Read PasswordLastSet, \"User may change password\"" \
+        "and Winlogon before retrying (check mode, or over MCP), and do not restart the PC." >&2 || true
+    exit 3
+}
+
+# shellcheck disable=SC2317  # called by the trap
+on_signal() {
+    why="a signal stopped the wrapper; the script may still be running on the PC"
+    if [[ -n $ssh_pid ]]; then
+        kill "$ssh_pid" 2> /dev/null || true
+        wait "$ssh_pid" || true
+    fi
+    exit 1 # on_exit turns it into 2 or 3
+}
+trap on_exit EXIT
+trap on_signal INT TERM HUP
+trap '' PIPE # a closed output is an error on_exit reports, not a silent death
 
 die() {
-    echo "REFUSED: $1; nothing was sent" >&2
-    exit 2
+    why=$1
+    exit 1
 }
 
 # VALUE = the variable NAMED $1 in the environment this process was started with. Never ${!1}: a name
@@ -30,11 +62,8 @@ die() {
 initial_value() {
     local entry characters
     VALUE=
-    [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "$2 must be the name of an environment variable"
-    case $1 in
-        _ | PATH | HOME | PWD | OLDPWD | USER | LOGNAME | SHELL | SHLVL | TERM | TMPDIR | LANG | MAIL | HOSTNAME)
-            die "$2 ($1) is a session variable, not a secret" ;;
-    esac
+    # The ending keeps a session variable (PATH, a token) or the old password from being taken for the new one
+    [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*_($3)$ ]] || die "$2 must be the NAME of a variable that ends in _${3/|/ or _}"
     while IFS= read -r -d '' entry; do
         if [[ ${entry%%=*} == "$1" ]]; then
             VALUE=${entry#*=}
@@ -62,11 +91,11 @@ current=- new=- current_value='' new_value=''
 if [[ $mode == reset* ]]; then
     [[ $5 == - ]] || die "a reset takes - as the current password"
 elif [[ $mode != check ]]; then
-    initial_value "$5" "the current password"
+    initial_value "$5" "the current password" "SUCASNE|NOVE"
     current_value=$VALUE
 fi
 if [[ $wanted -eq 6 ]]; then
-    initial_value "$6" "the new password"
+    initial_value "$6" "the new password" "NOVE"
     new_value=$VALUE
 fi
 VALUE=
@@ -92,7 +121,6 @@ if [[ -n $new_value ]]; then new=$(printf '%s' "$new_value" | base64 -w0); fi
 
 umask 077
 work=$(mktemp -d) # the host key and the PC's output, never a password
-trap 'rm -rf -- "$work"' EXIT
 printf 'shop-pc %s\n' "$host_key" > "$work/known_hosts"
 
 # HostKeyAlias + an own known_hosts = only the given key counts. No shared connection (it would skip the
@@ -100,16 +128,23 @@ printf 'shop-pc %s\n' "$host_key" > "$work/known_hosts"
 ssh_env=("PATH=$PATH")
 if [[ -n ${HOME:-} ]]; then ssh_env+=("HOME=$HOME"); fi
 if [[ -n ${SSH_AUTH_SOCK:-} ]]; then ssh_env+=("SSH_AUTH_SOCK=$SSH_AUTH_SOCK"); fi
+# In the background + wait: a signal is handled at once, and ssh is stopped before the wrapper ends
 rc=0
-printf '%s\n' "$script" "$account" "$mode" "$current" "$new" END |
-    env -i "${ssh_env[@]}" timeout 90 ssh -T \
-        -o BatchMode=yes -o ConnectTimeout=8 -o LogLevel=INFO \
-        -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$work/known_hosts" -o GlobalKnownHostsFile=/dev/null \
-        -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no \
-        -o HostKeyAlias=shop-pc -o HostKeyAlgorithms=ssh-ed25519 \
-        -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ClearAllForwardings=yes \
-        "$account@$ip" "powershell -NoProfile -EncodedCommand $encoded" \
-        > "$work/out" 2> "$work/err" || rc=$?
+sent=1
+env -i "${ssh_env[@]}" timeout 90 ssh -T \
+    -o BatchMode=yes -o ConnectTimeout=8 -o LogLevel=INFO \
+    -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$work/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+    -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no \
+    -o HostKeyAlias=shop-pc -o HostKeyAlgorithms=ssh-ed25519 \
+    -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ClearAllForwardings=yes \
+    "$account@$ip" "powershell -NoProfile -EncodedCommand $encoded" \
+    < <(printf '%s\n' "$script" "$account" "$mode" "$current" "$new" END) \
+    > "$work/out" 2> "$work/err" &
+ssh_pid=$!
+wait "$ssh_pid" || rc=$?
+ssh_pid=''
+why="exit code $rc"
+if [[ $rc -eq 124 ]]; then why="the 90 s time limit; the script may still be running on the PC"; fi
 
 tr -d '\r' < "$work/out" > "$work/lines"
 cat "$work/lines"
@@ -120,10 +155,6 @@ if grep -q 'S="Error"' "$work/err"; then
 fi
 
 last=$(sed '/^[[:space:]]*$/d' "$work/lines" | tail -n 1)
-if [[ $rc -eq 0 && $last == "RESULT: OK $mode" ]]; then exit 0; fi
-if [[ $rc -eq 1 && ($last == "RESULT: REFUSED" || $last == "RESULT: FAILED") ]]; then exit 1; fi
-why="exit code $rc"
-if [[ $rc -eq 124 ]]; then why="the 90 s time limit (the script may still be running on the PC)"; fi
-echo "state UNKNOWN: no matching result from the PC ($why). Read PasswordLastSet, \"User may change password\"" \
-    "and Winlogon before retrying (check mode, or over MCP), and do not restart the PC." >&2
-exit 3
+if [[ $rc -eq 0 && $last == "RESULT: OK $mode" ]]; then planned=0; fi
+if [[ $rc -eq 1 && ($last == "RESULT: REFUSED" || $last == "RESULT: FAILED") ]]; then planned=1; fi
+exit 1 # on_exit: the planned code, else UNKNOWN

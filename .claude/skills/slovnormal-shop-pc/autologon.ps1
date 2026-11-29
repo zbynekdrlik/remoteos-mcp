@@ -17,7 +17,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $W = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $S = @{ Stage = 'reading the input'; Kind = ''; Account = $null; Mode = ''; Cur = $null; New = $null
-        Password = 'not changed'; Secret = 'not changed'; Before = $null
+        Password = 'not changed by this run'; Secret = 'not changed by this run'; Before = $null
+        Unfinished = $false; SignInBroken = $false
         FlagTouched = $false; FlagProblem = $null; FlagTolerated = $false }
 
 function Say([string]$Text) {
@@ -46,13 +47,23 @@ function Get-Reason($ErrorRecord) {
 }
 
 function Test-LastAdministrator($ErrorRecord) {
-    # 1322 (ERROR_LAST_ADMIN). Set-LocalUser throws a plain InvalidOperationException for STATUS_LAST_ADMIN,
-    # with a localized text and no number.
+    # 1322 (ERROR_LAST_ADMIN). Set-LocalUser throws a plain InvalidOperationException for STATUS_LAST_ADMIN, with
+    # a localized text and no number, and for other refusals too. Without the number in its own field, it
+    # counts only when there really is no other enabled local administrator.
+    $possible = $false
     for ($x = $ErrorRecord.Exception; $x; $x = $x.InnerException) {
-        if ($x.GetType() -eq [InvalidOperationException] -or $x.Message -match '\b1322\b') { return $true }
         if ($x.PSObject.Properties['NativeErrorCode'] -and $x.NativeErrorCode -eq 1322) { return $true }
+        if ($x.GetType() -eq [InvalidOperationException] -or $x.Message -match '\b1322\b') { $possible = $true }
     }
-    return $false
+    if (-not $possible) { return $false }
+    try {
+        $admins = [ShopPcAccount]::AdministratorSids()
+        $others = @(Get-LocalUser | Where-Object { $_.Enabled -and $_.Name -ine $S.Account -and $admins -contains "$($_.SID)" })
+        return ($others.Count -eq 0)
+    } catch {
+        Say "The administrators could not be listed: $(Get-Reason $_)"
+        return $false
+    }
 }
 
 function Get-Winlogon {
@@ -63,8 +74,9 @@ function Get-Winlogon {
 }
 
 function Test-SignInOn($Winlogon) {
-    return ($Winlogon.Auto -eq '1' -and $Winlogon.User -ieq $S.Account -and
-            @('', '.', $env:COMPUTERNAME) -contains $Winlogon.Domain)
+    $user = $Winlogon.User; $domain = $Winlogon.Domain
+    if ($user -match '^([^\\]*)\\(.+)$') { $domain = $Matches[1]; $user = $Matches[2] }
+    return ($Winlogon.Auto -eq '1' -and $user -ieq $S.Account -and @('', '.', $env:COMPUTERNAME) -contains $domain)
 }
 
 function Format-Time($Time) {
@@ -106,15 +118,31 @@ function Write-State {
         Say "STATE policy, maximum password age: could not be read ($(Get-Reason $_))"
     }
     Say "STATE sign-in secret (LSA): $($S.Secret)"
-    $stale = ($S.Password -ne 'not changed' -or $S.Secret -ne 'not changed') -and $S.Secret -ne 'stored and read back'
     try {
         $now = Get-Winlogon
         Say ("STATE Winlogon: AutoAdminLogon=$($now.Auto) DefaultUserName=$($now.User) DefaultDomainName=$($now.Domain) " +
              "readable DefaultPassword=$($now.Readable) AutoLogonCount=$($now.Count)")
-        if ($stale -and (Test-SignInOn $now)) {
-            $which = 'the OLD secret'
-            if ($S.Secret -ne 'not changed') { $which = 'a secret whose state is UNKNOWN' }
-            Say "WARNING: the automatic sign-in is still ON, with $which. Run signin with the valid password; do not restart the PC before that."
+        if ($S.Unfinished) {
+            # Whichever account Winlogon names: the one secret may be another account's, or Winlogon half written
+            Say 'WARNING: the automatic sign-in was not finished. Run signin until it ends with OK; do not restart the PC before that.'
+        }
+        if ($now.Auto -eq '1' -and $now.Readable) {
+            Say 'WARNING: the sign-in is ON and the registry holds a readable DefaultPassword, which may be used instead of the secret. Run signin; do not restart the PC before that.'
+        }
+        if ((Test-SignInOn $now) -and $S.Secret -ne 'stored and read back') {
+            # What an earlier run did is not known here, so Windows is asked, once: a wrong one counts as a bad sign-in
+            $r = -1000000
+            if ('ShopPcAccount' -as [type]) { $r = [ShopPcAccount]::CheckStored($S.Account, 'DefaultPassword') }
+            if ($r -eq 0) {
+                Say 'STATE stored sign-in secret: Windows accepts the stored sign-in secret'
+            } else {
+                $S.SignInBroken = $true
+                $why = "Windows does not accept it, error $r"
+                if ($r -eq -1) { $why = 'there is none' } elseif ($r -lt 0) { $why = "UNKNOWN, it could not be read ($r)" }
+                $which = 'its stored secret'
+                if ($S.Password -notlike 'not changed*' -and $S.Secret -like 'not changed*') { $which = 'the OLD secret' }
+                Say "WARNING: the automatic sign-in is still ON, with $which ($why). Run signin with the valid password; do not restart the PC before that."
+            }
         }
     } catch {
         $complete = $false
@@ -169,6 +197,7 @@ public static class ShopPcAccount {
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [DllImport("netapi32.dll", CharSet=CharSet.Unicode)] static extern int NetUserChangePassword(string dom, string user, string oldp, string newp);
   [DllImport("netapi32.dll", CharSet=CharSet.Unicode)] static extern int NetUserModalsGet(string server, int level, out IntPtr buf);
+  [DllImport("netapi32.dll", CharSet=CharSet.Unicode)] static extern int NetLocalGroupGetMembers(string server, string group, int level, out IntPtr buf, int max, out int read, out int total, ref IntPtr resume);
   [DllImport("netapi32.dll")] static extern int NetApiBufferFree(IntPtr buf);
   static US Make(string s) { US u = new US(); u.Buffer = Marshal.StringToHGlobalUni(s); u.Length = (ushort)(s.Length*2); u.Max = (ushort)(s.Length*2+2); return u; }
   static uint Open(uint access, out IntPtr h) { OA oa = new OA(); oa.Length = Marshal.SizeOf(typeof(OA)); return LsaOpenPolicy(IntPtr.Zero, ref oa, access, out h); }
@@ -195,6 +224,33 @@ public static class ShopPcAccount {
       Marshal.WriteInt16(d.Buffer, i * 2, 0); }
     LsaFreeMemory(p);
     return same ? 0 : -1; }
+  // Does Windows accept the stored secret as the user's password? 0 = yes, above 0 = LogonUser's error,
+  // -1 = there is no secret, below that = minus the LSA error. The value never leaves this method.
+  public static int CheckStored(string user, string key) {
+    IntPtr h, p = IntPtr.Zero; uint s = Open(0x4, out h); if (s != 0) return -LsaNtStatusToWinError(s);
+    US k = Make(key);
+    try { s = LsaRetrievePrivateData(h, ref k, out p); }
+    finally { LsaClose(h); Marshal.FreeHGlobal(k.Buffer); }
+    if (s == 0xC0000034 || (s == 0 && p == IntPtr.Zero)) return -1;
+    if (s != 0) return -LsaNtStatusToWinError(s);
+    US d = (US)Marshal.PtrToStructure(p, typeof(US));
+    string value = d.Length == 0 ? "" : Marshal.PtrToStringUni(d.Buffer, d.Length / 2);
+    for (int i = 0; i < d.Length / 2; i++) Marshal.WriteInt16(d.Buffer, i * 2, 0);
+    LsaFreeMemory(p);
+    return Check(user, value); }
+  // The SIDs in the local Administrators group, an orphaned one too (Get-LocalGroupMember fails on it)
+  public static string[] AdministratorSids() {
+    string group = ((System.Security.Principal.NTAccount)new System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+      .Translate(typeof(System.Security.Principal.NTAccount))).Value;
+    group = group.Substring(group.LastIndexOf('\\') + 1);
+    IntPtr buf, resume = IntPtr.Zero; int read, total;
+    int r = NetLocalGroupGetMembers(null, group, 0, out buf, -1, out read, out total, ref resume);
+    if (r != 0) throw new System.ComponentModel.Win32Exception(r);
+    string[] sids = new string[read];
+    for (int i = 0; i < read; i++)
+      sids[i] = new System.Security.Principal.SecurityIdentifier(Marshal.ReadIntPtr(buf, i * IntPtr.Size)).Value;
+    NetApiBufferFree(buf);
+    return sids; }
   // 4294967295 = no limit, below 0 = minus the error
   public static long MaxPasswordAgeSeconds() {
     IntPtr p; int r = NetUserModalsGet(null, 0, out p); if (r != 0) return -(long)r;
@@ -268,7 +324,7 @@ public static class ShopPcAccount {
         if ($r -ne 0) {
             # The error alone does not prove that nothing changed: ask Windows
             $S.Stage = 'checking which password is valid'
-            if ([ShopPcAccount]::Check($S.Account, $S.Cur) -eq 0) { $S.Password = 'not changed' }
+            if ([ShopPcAccount]::Check($S.Account, $S.Cur) -eq 0) { $S.Password = 'not changed by this run (Windows still accepts the current one)' }
             Stop-Failed "Windows did not confirm the password change (error $r)"
         }
         $S.Stage = 'checking the new password with Windows'
@@ -279,6 +335,7 @@ public static class ShopPcAccount {
     if ($signin) {
         $key = 'DefaultPassword'
         $S.Stage = 'storing the sign-in secret'
+        $S.Unfinished = $true
         $S.Secret = 'UNKNOWN (the store may have taken effect)'
         if ($S.New) { $r = [ShopPcAccount]::Store($key, $S.New) } else { $r = [ShopPcAccount]::Store($key, $S.Cur) }
         if ($r -ne 0) { Stop-Failed "the sign-in secret was not confirmed as stored (error $r)" }
@@ -310,6 +367,7 @@ public static class ShopPcAccount {
         if ($now.Readable) { $wrong += 'DefaultPassword (readable)' }
         if ($now.Count) { $wrong += 'AutoLogonCount' }
         if ($wrong) { Stop-Failed "not as set: $($wrong -join ', ')" }
+        $S.Unfinished = $false
     }
     $ok = $true
 } catch {
@@ -319,6 +377,10 @@ public static class ShopPcAccount {
 
 $complete = Write-State
 if ($ok -and -not $complete) { $ok = $false; $S.Kind = 'FAILED'; Say 'FAILED, stage: reading the final state' }
+if ($ok -and $S.SignInBroken) {
+    $ok = $false; $S.Kind = 'FAILED'
+    Say 'FAILED, stage: checking the stored sign-in secret (see the WARNING); nothing else failed'
+}
 if ($ok -and $S.FlagProblem) {
     $ok = $false; $S.Kind = 'FAILED'
     Say "FAILED, stage: putting `"User may not change password`" back: $($S.FlagProblem)"
