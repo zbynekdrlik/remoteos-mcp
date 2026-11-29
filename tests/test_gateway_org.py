@@ -61,28 +61,29 @@ def test_an_entry_without_org_still_loads_so_the_gateway_keeps_serving():
 
 
 def test_set_org_sets_only_the_org_and_keeps_url_key_and_repair(tmp_path):
-    keys = {name: fresh_secret("k") for name in ("win-pz-server", "win-spisska-pc", "linux-cam1")}
+    keys = {name: fresh_secret("k") for name in ("win-office-server", "win-stock-pc", "linux-cam1")}
     recipe = {"ssh": "root@pz.lan", "key_file": "/etc/remoteos-mcp/config.json", "sudo": True}
     _store(
         tmp_path,
         {
-            "win-pz-server": {"url": "http://pz.lan:8092/mcp", "key": keys["win-pz-server"], "repair": recipe},
-            "win-spisska-pc": {"url": "http://sp.lan:8092/mcp", "key": keys["win-spisska-pc"]},
+            "win-office-server": {"url": "http://office.lan:8092/mcp", "key": keys["win-office-server"],
+                                  "repair": recipe},
+            "win-stock-pc": {"url": "http://stock.lan:8092/mcp", "key": keys["win-stock-pc"]},
             "linux-cam1": {"url": "http://cam1.lan:8092/mcp", "key": keys["linux-cam1"]},
         },
     )
 
-    first = _cli(tmp_path, "machine", "set-org", "slovnormal", "win-pz-server", "win-spisska-pc")
-    again = _cli(tmp_path, "machine", "set-org", "slovnormal", "win-pz-server")
+    first = _cli(tmp_path, "machine", "set-org", "slovnormal", "win-office-server", "win-stock-pc")
+    again = _cli(tmp_path, "machine", "set-org", "slovnormal", "win-office-server")
 
     assert first.exit_code == 0, first.output
-    assert "org slovnormal: win-pz-server, win-spisska-pc" in first.output
-    assert again.exit_code == 0 and "already slovnormal: win-pz-server" in again.output
+    assert "org slovnormal: win-office-server, win-stock-pc" in first.output
+    assert again.exit_code == 0 and "already slovnormal: win-office-server" in again.output
     stored = _stored(tmp_path)
-    assert stored["win-pz-server"] == {
-        "url": "http://pz.lan:8092/mcp", "key": keys["win-pz-server"], "org": "slovnormal", "repair": recipe
+    assert stored["win-office-server"] == {
+        "url": "http://office.lan:8092/mcp", "key": keys["win-office-server"], "org": "slovnormal", "repair": recipe
     }
-    assert stored["win-spisska-pc"]["org"] == "slovnormal"
+    assert stored["win-stock-pc"]["org"] == "slovnormal"
     assert "org" not in stored["linux-cam1"]
     for key in keys.values():
         assert key not in first.output and key not in again.output
@@ -105,7 +106,7 @@ def test_machine_list_shows_the_org_counts_and_warns_about_a_missing_one(tmp_pat
     _store(
         tmp_path,
         {
-            "win-pz-server": {"url": "http://pz.lan:8092/mcp", "key": key, "org": "slovnormal"},
+            "win-office-server": {"url": "http://office.lan:8092/mcp", "key": key, "org": "slovnormal"},
             "linux-cam1": {"url": "http://cam1.lan:8092/mcp", "key": key, "org": "nlmedia"},
             "linux-cam2": {"url": "http://cam2.lan:8092/mcp", "key": key},
         },
@@ -114,7 +115,7 @@ def test_machine_list_shows_the_org_counts_and_warns_about_a_missing_one(tmp_pat
     listing = _cli(tmp_path, "machine", "list")
 
     assert listing.exit_code == 0
-    assert "win-pz-server  org slovnormal  sleep off  http://pz.lan:8092/mcp" in listing.output
+    assert "win-office-server  org slovnormal  sleep off  http://office.lan:8092/mcp" in listing.output
     assert "linux-cam2  org MISSING  sleep off  http://cam2.lan:8092/mcp" in listing.output
     assert "orgs: nlmedia 1, slovnormal 1" in listing.output
     assert "WARNING: 1 machine(s) have NO org: linux-cam2" in listing.output
@@ -297,7 +298,7 @@ def test_check_records_each_machines_org_in_the_status(tmp_path, monkeypatch):
     check = Check(tmp_path, monkeypatch)
     check.store(
         {
-            "win-pz-server": {"url": closed_port_url(), "key": fresh_secret("k"), "org": "slovnormal"},
+            "win-office-server": {"url": closed_port_url(), "key": fresh_secret("k"), "org": "slovnormal"},
             "linux-cam4": {"url": closed_port_url(), "key": fresh_secret("k")},
         }
     )
@@ -305,7 +306,7 @@ def test_check_records_each_machines_org_in_the_status(tmp_path, monkeypatch):
         assert check.run(gateway.base_url).exit_code == 0
 
     machines = check.state()["machines"]
-    assert machines["win-pz-server"]["org"] == "slovnormal"
+    assert machines["win-office-server"]["org"] == "slovnormal"
     assert "org" not in machines["linux-cam4"]
 
 
@@ -319,8 +320,8 @@ def _record(state: str, org: str | None) -> dict:
 def test_fleet_down_is_one_text_grouped_slovnormal_then_nlmedia_then_none():
     machines = {
         "linux-cam1": _record("unreachable", "nlmedia"),
-        "win-pz-server": _record("unreachable", "slovnormal"),
-        "win-holla-pc": _record("unreachable", "slovnormal"),
+        "win-office-server": _record("unreachable", "slovnormal"),
+        "win-desk-pc": _record("unreachable", "slovnormal"),
         "linux-odd": _record("unreachable", None),
         "linux-ok": _record("ok", "nlmedia"),
     }
@@ -330,9 +331,9 @@ def test_fleet_down_is_one_text_grouped_slovnormal_then_nlmedia_then_none():
     lines = notice.text.splitlines()
     assert lines[0] == "MCP brána (dev1): nefunkčné stroje (4)"
     order = [line.split(":")[0].lstrip("• ") for line in lines[1:]]
-    assert order == ["Slovnormal", "win-holla-pc", "win-pz-server", "nlmedia", "linux-cam1", "bez organizácie",
+    assert order == ["Slovnormal", "win-desk-pc", "win-office-server", "nlmedia", "linux-cam1", "bez organizácie",
                      "linux-odd"]
-    assert notice.fingerprint[0] == ["win-holla-pc", "unreachable", "slovnormal"]
+    assert notice.fingerprint[0] == ["win-desk-pc", "unreachable", "slovnormal"]
 
 
 def test_a_machine_changing_org_changes_the_fleet_down_fingerprint():

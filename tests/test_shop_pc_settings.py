@@ -1,0 +1,265 @@
+"""The shop PC skill's run-settings.sh (#141), with a fake remoteos-call on PATH: which script text reaches
+the Shell tool, and that nothing a caller passes can become PowerShell code."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from remoteos.platform import command as shell_command
+
+SKILL = Path(__file__).resolve().parent.parent / ".claude" / "skills" / "slovnormal-shop-pc"
+SCRIPT = SKILL / "run-settings.sh"
+MACHINE = "win-test-pokladna"
+
+OK = "ok something\r\nRESULT: OK, 8 settings read back\r\n"
+FAILED = "FAILED x: y\nRESULT: FAILED (1): x\n"
+
+FAKE_CALL = """#!{python}
+import json, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+(here / "call.json").write_text(json.dumps(sys.argv[1:]))
+sys.stdout.write((here / "out").read_text())
+sys.stdout.flush()
+sys.exit(int((here / "rc").read_text()))
+"""
+
+
+@pytest.fixture
+def run(tmp_path):
+    call = tmp_path / "remoteos-call"
+    call.write_text(FAKE_CALL.format(python=sys.executable))
+    call.chmod(0o755)
+
+    def runner(*args: str, rc: int = 0, out: str = OK, script: Path = SCRIPT, shell: str = ""):
+        (tmp_path / "rc").write_text(str(rc))
+        (tmp_path / "out").write_text(out)
+        argv = ["bash", "-c", f'"$0" "$@" {shell}', str(script)] if shell else ["bash", str(script)]
+        result = subprocess.run([*argv, *args], capture_output=True, text=True, timeout=30,
+                                env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, stdin=subprocess.DEVNULL)
+        sent = tmp_path / "call.json"
+        return result, json.loads(sent.read_text()) if sent.exists() else None
+
+    return runner
+
+
+@pytest.mark.parametrize(("args", "script", "mode", "text"), [
+    (("optimize",), "optimize.ps1", "optimize", ""), (("keyboard",), "keyboard.ps1", "keyboard", ""),
+    (("background",), "background.ps1", "background", ""),
+    (("background", "shop1"), "background.ps1", "background", "shop1"),
+])
+def test_the_shell_gets_the_choice_the_library_and_the_script(run, args, script, mode, text):
+    result, sent = run(MACHINE, *args)
+    assert result.returncode == 0, result.stderr
+    machine, tool, command, *options = sent
+    assert (machine, tool) == (MACHINE, "Shell") and options == ["--timeout", "180"]
+    first, rest = command.split("\n", 1)
+    assert first == f"$ShopMode = '{mode}'; $ShopText = '{text}'"
+    library = (SKILL / "settings-lib.ps1").read_text()
+    assert rest == (library + (SKILL / script).read_text()).rstrip("\n")
+    # One Windows command line: 32 767 characters, with every quote escaped
+    assert command.isascii() and len(command) + command.count('"') < 30000
+
+
+def test_a_result_line_that_matches_the_exit_code_is_the_result(run):
+    result, _ = run(MACHINE, "keyboard")
+    assert result.returncode == 0 and "RESULT: OK, 8 settings read back" in result.stdout
+    result, _ = run(MACHINE, "keyboard", rc=1, out=FAILED)
+    assert result.returncode == 1 and "FAILED x: y" in result.stdout and "UNKNOWN" not in result.stderr
+
+
+@pytest.mark.parametrize(("rc", "out"), [
+    (0, ""), (0, "ok something\n"), (0, FAILED), (0, OK + "more\n"), (0, "RESULT: OK\n"), (1, OK), (1, ""),
+    (1, "x RESULT: FAILED (1): x\n"), (2, FAILED), (125, ""), (126, ""), (141, OK), (255, FAILED),
+])
+def test_anything_else_is_unknown_with_its_own_code(run, rc, out):
+    result, _ = run(MACHINE, "keyboard", rc=rc, out=out)
+    assert result.returncode == 3 and "state UNKNOWN" in result.stderr and f"exit code {rc}" in result.stderr
+
+
+@pytest.mark.parametrize("shell", ["> /dev/full", ">&-"])
+@pytest.mark.parametrize(("rc", "out"), [(0, OK), (1, FAILED)])
+def test_a_lost_output_is_unknown(run, shell, rc, out):
+    result, sent = run(MACHINE, "keyboard", shell=shell, rc=rc, out=out)
+    assert sent and result.returncode == 3 and "state UNKNOWN" in result.stderr
+
+
+@pytest.mark.parametrize("name", ["run-settings.sh", "set-autologon.sh"])
+def test_the_scripts_start_bash_directly(name):
+    # The env of ubuntu-26.04 (uutils) reopens a closed stdout as /dev/null: every write then "works" (#141)
+    assert (SKILL / name).read_text().splitlines()[0] == "#!/bin/bash"
+
+
+@pytest.mark.parametrize("args", [("optimize",), ("keyboard",), ("background", "x" * 15)])
+def test_the_whole_windows_command_fits_with_a_clear_margin(run, monkeypatch, args):
+    # What Windows gets: the Shell tool's own argv, with the longest python.exe path that Windows supports
+    folder = "C:\\Program Files\\"
+    python = folder + "p" * (259 - len(folder) - len("\\python.exe")) + "\\python.exe"
+    assert len(python) == 259
+    monkeypatch.setattr(shell_command, "_console_python", lambda: python)
+    _, sent = run(MACHINE, *args)
+    line = subprocess.list2cmdline(shell_command.powershell_argv(sent[2]))
+    assert python in line and len(line) < 32767 - 3000
+
+
+@pytest.mark.parametrize("missing", ["settings-lib.ps1", "keyboard.ps1"])
+def test_a_missing_file_is_refused_before_a_call(run, tmp_path, missing):
+    copy = tmp_path / "skill"
+    shutil.copytree(SKILL, copy)
+    (copy / missing).unlink()
+    result, sent = run(MACHINE, "keyboard", script=copy / "run-settings.sh")
+    assert result.returncode == 2 and sent is None and "REFUSED" in result.stderr and missing in result.stderr
+
+
+def test_a_missing_remoteos_call_is_refused(tmp_path):
+    result = subprocess.run(["bash", str(SCRIPT), MACHINE, "keyboard"], capture_output=True, text=True, timeout=30,
+                            env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL)
+    assert result.returncode == 2 and "remoteos-call" in result.stderr and "nothing was sent" in result.stderr
+
+
+def _start(tmp_path: Path, tool: str, text: str) -> subprocess.Popen:
+    path = tmp_path / tool
+    path.write_text(text)
+    path.chmod(0o755)
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    return subprocess.Popen(
+        ["bash", str(SCRIPT), MACHINE, "keyboard"], text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env={"PATH": f"{tmp_path}:/usr/bin:/bin", "TMPDIR": str(tmp_path / "tmp")})
+
+
+def _signal_after(process: subprocess.Popen, started: Path, number: int) -> tuple[str, str, float]:
+    try:
+        deadline = time.monotonic() + 20
+        while not (started.exists() and started.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        at = time.monotonic()
+        process.send_signal(number)
+        out, err = process.communicate(timeout=20)
+    finally:
+        process.kill()
+    return out, err, time.monotonic() - at
+
+
+SIGNALS = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
+
+
+@pytest.mark.parametrize("number", SIGNALS)
+def test_a_signal_stops_the_call_at_once_and_keeps_its_output(tmp_path, number):
+    started = tmp_path / "started"
+    process = _start(tmp_path, "remoteos-call", f"""#!{sys.executable}
+import os, sys, time
+print("ok the first setting", flush=True)
+open({str(started)!r}, "w").write(str(os.getpid()))
+time.sleep(60)
+""")
+    out, err, seconds = _signal_after(process, started, number)
+    assert process.returncode == 3 and "state UNKNOWN" in err and "signal" in err, err
+    assert "ok the first setting" in out and seconds < 10
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(started.read_text()), 0)
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize("number", SIGNALS)
+def test_a_signal_before_the_call_says_that_nothing_was_sent(tmp_path, number):
+    started, called = tmp_path / "started", tmp_path / "called"
+    (tmp_path / "remoteos-call").write_text(f"#!/bin/sh\ntouch {called}\n")
+    (tmp_path / "remoteos-call").chmod(0o755)
+    process = _start(tmp_path, "cat", f"#!/bin/sh\necho x > {started}\nsleep 1\nexec /usr/bin/cat \"$@\"\n")
+    _, err, _ = _signal_after(process, started, number)
+    assert process.returncode == 2 and "signal" in err and "nothing was sent" in err, err
+    assert "UNKNOWN" not in err and not called.exists()
+
+
+def test_the_work_directory_is_removed_after_a_result(tmp_path):
+    process = _start(tmp_path, "remoteos-call", f"#!/bin/sh\nls {tmp_path / 'tmp'} > {tmp_path / 'seen'}\n"
+                     "echo 'RESULT: OK, 1 settings read back'\n")
+    process.communicate(timeout=20)
+    assert process.returncode == 0
+    assert (tmp_path / "seen").read_text().strip() and list((tmp_path / "tmp").iterdir()) == []
+
+
+def test_no_script_uses_the_folders_of_the_older_scripts():
+    # Any account could have made those, and the first desktop.ps1 took an existing one over
+    for script in SKILL.glob("*.ps1"):
+        assert not re.search(r"'remoteos-shop-(pc|background)'", script.read_text()), script.name
+
+
+def test_only_the_shared_function_makes_folders_and_files():
+    for script in (SKILL / "keyboard.ps1", SKILL / "background.ps1", SKILL / "optimize.ps1"):
+        assert not re.search(r"CreateDirectory|Set-Acl|SetAccessControl|IO\.FileStream|WriteAll", script.read_text())
+    library = (SKILL / "settings-lib.ps1").read_text()
+    assert "Set-Acl" not in library
+    # A delete only for the files of this run, before any change
+    assert library.count("[IO.File]::Delete") == 1
+    assert "[IO.File]::Delete" in library.split("function Exit-Unchanged", 1)[1].split("\n}\n", 1)[0]
+
+
+def test_the_skill_says_what_was_measured_about_spotlight():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    step = text.split("14. **Background**", 1)[1].split("## The password commands", 1)[0]
+    for word in ("Spotlight", "two Windows 10 PCs", "`BackgroundType` was absent", "not measured", "Windows 11",
+                 "cause is unknown", "may not be restorable", "`HKCU\\Control Panel\\Desktop` `WallPaper`",
+                 "`SPI_GETDESKWALLPAPER`", "recognised by its folder", "links are not resolved", "a solid colour",
+                 "could not be copied"):
+        assert word in step, word
+    assert "Windows' own copy is enough" not in step
+
+
+@pytest.mark.parametrize("args", [
+    (), (MACHINE,), (MACHINE, "all"), (MACHINE, ""), (MACHINE, "keyboard", "x"), (MACHINE, "optimize", "x"),
+    (MACHINE, "background", "'; calc; '"), (MACHINE, "background", "a b"), (MACHINE, "background", ""),
+    (MACHINE, "background", "x" * 16), (MACHINE, "background", "a", "b"), (MACHINE, "background", "\u2019"),
+    ("--config", "background"), ("linux-box", "keyboard"), ("win-x;y", "keyboard"),
+])
+def test_anything_else_is_refused_before_a_call(run, args):
+    result, sent = run(*args)
+    assert result.returncode == 2 and sent is None and "REFUSED" in result.stderr
+
+
+def test_the_background_is_never_part_of_another_choice():
+    for name in ("optimize.ps1", "keyboard.ps1", "settings-lib.ps1"):
+        source = (SKILL / name).read_text()
+        assert "SetWallpaper" not in source and "DesktopSpotlight" not in source, name
+    assert "$ShopMode -cne 'background'" in (SKILL / "background.ps1").read_text()
+    assert "$ShopMode -cne 'keyboard'" in (SKILL / "keyboard.ps1").read_text()
+    assert not (SKILL / "desktop.ps1").exists()
+
+
+def test_the_browser_policies_are_the_supported_ones_and_no_browser_is_closed():
+    source = (SKILL / "optimize.ps1").read_text()
+    for browser, names in {
+        r"Google\Chrome": {"TranslateEnabled": 0, "DefaultBrowserSettingEnabled": 0, "PromotionsEnabled": 0,
+                           "FeedbackSurveysEnabled": 0},
+        r"Microsoft\Edge": {"TranslateEnabled": 0, "DefaultBrowserSettingEnabled": 0, "HideFirstRunExperience": 1,
+                            "ShowRecommendationsEnabled": 0},
+    }.items():
+        for name, value in names.items():
+            assert f"@('HKLM:\\SOFTWARE\\Policies\\{browser}', '{name}', {value})" in source
+    assert "PrivacySandbox" not in source  # Chromium marks these four policies as deprecated
+    for script in SKILL.glob("*.ps1"):
+        for line in script.read_text().splitlines():
+            assert not re.search(r"(Stop-Process|taskkill|\.Kill\(|CloseMainWindow).*(chrome|edge)", line, re.I)
+
+
+def test_each_step_is_in_the_checklist_and_checked_after_the_restart():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    checklist = text.split("## Checklist", 1)[1].split("## Steps", 1)[0]
+    after = text.split("13. **After the restart.**", 1)[1].split("## The password commands", 1)[0]
+    for word in ("remote access", "eyboard", "ackground", "pop-ups"):
+        assert word in checklist, word
+    for word in ("Slovak", "background", "remote access", "Managed by your organization"):
+        assert word in after + text.split("## Steps", 1)[1].split("13. **After", 1)[0], word
+    assert "Slovak" in after and "background" in after
+    for command in ("optimize", "keyboard", "background"):
+        assert re.search(rf"run-settings\.sh <machine> {command}\b", text), command

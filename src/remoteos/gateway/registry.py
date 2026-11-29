@@ -6,9 +6,9 @@ Two files feed the gateway, both on dev1, neither in git:
   project, edited only through the ``remoteos-gateway`` CLI::
 
       {
-        "exposed": ["win-pjsnvs-pokladna"],
+        "exposed": ["win-shop1-pokladna"],
         "consumers": {
-          "david3@subdev": {"sha256": ["<64 hex>"], "machines": ["win-pjsnvs-pokladna"],
+          "david3@subdev": {"sha256": ["<64 hex>"], "machines": ["win-shop1-pokladna"],
                             "added": "2026-10-14"},
           "camera-box@dev1": {"sha256": ["<64 hex>"], "machines": ["linux-cam1"],
                               "added": "2026-10-21", "managed_by": "sync-configs"}

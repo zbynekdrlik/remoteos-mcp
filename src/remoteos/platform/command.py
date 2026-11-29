@@ -85,7 +85,7 @@ def own_console(windows: Optional[bool] = None) -> dict:
 
     - A child writes the CURRENT page of the console it is attached to. When every child
       shared the server's console, one ``chcp 65001`` in a Shell call garbled every later
-      reply for every client (live on win-pz-server).
+      reply for every client (seen live on a Windows PC).
     - With its own console, a child can switch THAT console to UTF-8 (the console trampoline,
       ``powershell_argv``) and never touch the server's.
     - Elsewhere nothing: POSIX rejects ``creationflags``.

@@ -2,11 +2,11 @@
 
     remoteos-gateway serve                                   # bind 100.104.8.125:8796
     remoteos-gateway consumer add david3@subdev --sha256 <64-hex>
-    remoteos-gateway expose win-pjsnvs-pokladna
-    remoteos-gateway allow david3@subdev win-pjsnvs-pokladna
+    remoteos-gateway expose win-shop1-pokladna
+    remoteos-gateway allow david3@subdev win-shop1-pokladna
     remoteos-gateway list
     remoteos-gateway log --consumer david3@subdev --tail 50
-    remoteos-gateway deny david3@subdev win-pjsnvs-pokladna
+    remoteos-gateway deny david3@subdev win-shop1-pokladna
     remoteos-gateway consumer revoke david3@subdev [--sha256 <64-hex>]
 
 Every edit is written atomically to the registry; a running gateway picks it up on its next

@@ -65,7 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck --version
-      - run: shellcheck install-linux.sh install.sh enroll-linux.sh enroll.sh uninstall*.sh scripts/*.sh
+      - run: shellcheck install-linux.sh install.sh enroll-linux.sh enroll.sh uninstall*.sh scripts/*.sh .claude/skills/*/*.sh
       - name: macOS installer tests under bash 3.2
         run: >-
           docker run --rm -v "$PWD":/w:ro bash:3.2 sh -c '

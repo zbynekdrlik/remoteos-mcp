@@ -127,7 +127,7 @@ paths:
   - `@_display_tool` = DisplayInventory, CursorPosition (`"windows"`: both are readable on a locked desktop), ElementTree.
   - WaitFor calls it itself: `"capture"` for text, `"windows"` for a window.
   - Snapshot calls it itself: `"capture"` for the screenshot (`use_vision`), else `"windows"`.
-    The window list works on a disconnected or locked session (live on win-pz-server), but
+    The window list works on a disconnected or locked session (seen live), but
     outside the user's desktop it would be a hollow empty success.
   - `@_input_tool` = Click, ClickElement, Move, Type, TypeElement, Scroll, Shortcut, HoldKey, MinimizeAll.
   - The clipboard, notification, LockScreen, FocusWindow and App tools have NO preflight. The
@@ -152,7 +152,7 @@ paths:
   - The replies and the retry's log/error are worded from that status, so they never claim
     a reconnect that did not happen.
   - Never parse `query session`. A disconnected session's line has a blank SESSIONNAME
-    (`>   drlikzbynek   2  Disc`, live on win-pz-server), which the old parser skipped. The
+    (`>   someuser   2  Disc`, seen live), which the old parser skipped. The
     tool then answered "connected" while nothing happened.
 - **Windows probe order** (all read-only ctypes):
   1. `ProcessIdToSessionId` → 0 = session 0.

@@ -46,17 +46,17 @@ def test_occasional_is_an_optional_bool_next_to_may_sleep_written_only_when_on()
     entries = parse_keystore(
         {
             "mac-david-nb": {"url": URL, "key": "k1", "may_sleep": True, "occasional": True},
-            "win-pjzav-pokladna": {"url": URL, "key": "k2", "may_sleep": True, "occasional": False},
+            "win-shop2-pokladna": {"url": URL, "key": "k2", "may_sleep": True, "occasional": False},
             "linux-cam2": {"url": URL, "key": "k3"},
         }
     )
     assert entries["mac-david-nb"].occasional is True and entries["mac-david-nb"].sleep == "occasional"
-    assert entries["win-pjzav-pokladna"].occasional is False and entries["win-pjzav-pokladna"].sleep == "on"
+    assert entries["win-shop2-pokladna"].occasional is False and entries["win-shop2-pokladna"].sleep == "on"
     assert entries["linux-cam2"].occasional is False and entries["linux-cam2"].sleep == "off"
     assert entries["mac-david-nb"].to_json()["occasional"] is True
     assert entries["mac-david-nb"].to_json()["may_sleep"] is True
     # off = the key's absence: a key store that never used it is written exactly as before
-    assert "occasional" not in entries["win-pjzav-pokladna"].to_json()
+    assert "occasional" not in entries["win-shop2-pokladna"].to_json()
     assert "occasional" not in entries["linux-cam2"].to_json()
 
 
@@ -109,14 +109,14 @@ def test_machine_list_shows_sleep_occasional(tmp_path):
         tmp_path / "cfg" / "machines.json",
         {
             "mac-david-nb": {"url": URL, "key": "k1", "org": "nlmedia", "may_sleep": True, "occasional": True},
-            "win-pjzav-pokladna": {"url": URL, "key": "k2", "org": "slovnormal", "may_sleep": True},
+            "win-shop2-pokladna": {"url": URL, "key": "k2", "org": "slovnormal", "may_sleep": True},
         },
     )
     listing = _cli(tmp_path, "machine", "list", "--status-file", str(tmp_path / "status.json"))
     assert listing.exit_code == 0, listing.output
     lines = {line.split()[0]: line for line in listing.output.splitlines() if line.startswith("  ")}
     assert "sleep occasional" in lines["mac-david-nb"]
-    assert "sleep on" in lines["win-pjzav-pokladna"]
+    assert "sleep on" in lines["win-shop2-pokladna"]
 
 
 # -- the rule (pure) -----------------------------------------------------------------------------

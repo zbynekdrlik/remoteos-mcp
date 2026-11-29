@@ -47,8 +47,10 @@ No more SSH quoting hell or headless session limitations.
 ## What the installer does
 
 The line above downloads and runs the OS's installer (`install.ps1`, `install-linux.sh`, `install.sh`).
-On its own an installer does not register the computer with dev1. On Windows, the
-installer needs an admin PowerShell and checks it before it changes anything. From a normal window it relaunches itself elevated (one UAC prompt). It stops with
+On its own an installer does not register the computer with dev1. On Windows, both the enroll line and
+the installer need an admin PowerShell, and each makes the same checks before it changes anything. From a
+normal window it relaunches itself elevated (one UAC prompt); `REMOTEOS_MCP_REF` and `REMOTEOS_MCP_RING`
+(`stable` or `canary`, anything else is refused) go with it. It stops with
 `nothing was changed on this box` instead when it runs as a non-admin account over SSH, from a
 program with no console input (e.g. an agent's Shell tool), with an explicit
 `REMOTEOS_MCP_AUTH_KEY` (it never crosses the elevation), or when even the relaunch is not
@@ -569,7 +571,7 @@ install does none of this.
 
 The machines are reachable only from boxes with a LAN route to them. `remoteos-gateway`
 runs on dev1, which has that route, and lets a **remote fleet consumer** reach a machine's
-MCP. Example consumer: `david3@subdev` → `win-pjsnvs-pokladna`. The machine key never
+MCP. Example consumer: `david3@subdev` → `win-shop1-pokladna`. The machine key never
 leaves dev1.
 
 - **Listens on dev1's tailscale address only:** `100.104.8.125:8796`. It refuses
@@ -630,25 +632,25 @@ re-fetch a git URL whose version is already installed. Then run
 
    ```bash
    remoteos-gateway consumer add david3@subdev --sha256 <64-hex>
-   remoteos-gateway expose win-pjsnvs-pokladna          # once per machine
-   remoteos-gateway allow david3@subdev win-pjsnvs-pokladna
+   remoteos-gateway expose win-shop1-pokladna          # once per machine
+   remoteos-gateway allow david3@subdev win-shop1-pokladna
    ```
 
 3. **The consumer's** `.mcp.json`:
 
    ```json
-   "win-pjsnvs-pokladna": {"type": "http",
-     "url": "http://100.104.8.125:8796/win-pjsnvs-pokladna/mcp",
+   "win-shop1-pokladna": {"type": "http",
+     "url": "http://100.104.8.125:8796/win-shop1-pokladna/mcp",
      "headers": {"Authorization": "Bearer <its own token>"}}
    ```
 
 ### Revoke, inspect
 
 ```bash
-remoteos-gateway deny david3@subdev win-pjsnvs-pokladna    # take one machine away
+remoteos-gateway deny david3@subdev win-shop1-pokladna    # take one machine away
 remoteos-gateway consumer revoke david3@subdev             # remove the consumer entirely
 remoteos-gateway consumer revoke david3@subdev --sha256 <hex>   # retire one token (rotation)
-remoteos-gateway unexpose win-pjsnvs-pokladna              # kill switch for everyone
+remoteos-gateway unexpose win-shop1-pokladna              # kill switch for everyone
 remoteos-gateway list                                      # machines, consumers, hash prefixes
 remoteos-gateway log --consumer david3@subdev --tail 50    # who called what, when
 ```
@@ -698,7 +700,7 @@ owner reconnected it. Now:
 | See the machines | `remoteos-gateway machine list` (keys masked, org and `sleep on/off/occasional` per machine, counts per org) and `~/.local/state/remoteos-gateway/machines-status.json`. |
 
 **One company per project (#105).** Every machine belongs to one company: `org` in the key store,
-`nlmedia` or `slovnormal` (Slovnormal / Pekárova žena); `machine list` shows which box is which.
+`nlmedia` or `slovnormal`; `machine list` shows which box is which.
 Any other value is refused.
 
 - `sync-configs` refuses the whole run, changing nothing, when a project's machines belong to two

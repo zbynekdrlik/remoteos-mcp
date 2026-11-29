@@ -266,7 +266,7 @@ $rollback = Invoke-RemoteOSRollback -Point {self._point(old, '1.0')} -Python {_q
             "rollback order: stop, reinstall, stop again, start, prove")
 
     def test_a_second_copy_of_the_old_fastmcp_is_removed_before_the_install(self, tmp_path: Path, venv: Path) -> None:
-        """win-pz-server and win-pjsnvs-pokladna, 2026-11-02 (#87): the first run on a box whose old
+        """Seen live (#87): the first run on a Windows PC whose old
         monolithic fastmcp sat in TWO places (the user site, from a `pip install --user` era, and
         site-packages) ended `cannot import name 'FastMCP' from 'fastmcp'`. One `pip uninstall`
         removes only the first copy on the path. The install then wrote fastmcp-slim's

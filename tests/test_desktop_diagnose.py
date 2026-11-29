@@ -472,7 +472,7 @@ def test_snapshot_without_vision_outside_the_users_desktop_is_an_error(windows_t
 
 def test_snapshot_without_vision_still_lists_windows_on_a_disconnected_session(windows_tools, monkeypatch):
     # review round 2: use_vision=False captures nothing, so the capture preflight must not refuse it
-    # (live on win-pz-server: a disconnected session still answers EnumWindows and GetSystemMetrics)
+    # (seen live: a disconnected session still answers EnumWindows and GetSystemMetrics)
     session, _, commands = windows_tools
     session.connect_state = WTS_DISCONNECTED
     monkeypatch.setattr(sys.modules["win32gui"], "EnumWindows", lambda cb, extra: cb(0x10, None))

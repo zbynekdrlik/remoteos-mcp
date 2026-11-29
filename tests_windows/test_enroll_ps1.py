@@ -177,3 +177,78 @@ def test_the_elevated_window_exits_with_the_run_s_code_and_1_when_the_download_f
         server.shutdown()
         server.server_close()
     assert result.returncode == code, result.stdout + result.stderr
+
+
+# --- The checks before anything else (#141): install.ps1's, because the relaunch happens before install.ps1 runs
+
+_GATE = """
+$EnrollRaw = 'https://raw.example/r'
+$EnrollUrl = 'https://enroll.example/enroll/'
+$script:started = @()
+function Test-RemoteOSEnrollAdmin { return $false }
+function Test-RemoteOSInteractiveSession { return $script:interactive }
+function Invoke-WebRequest { throw 'no download may happen' }
+function Start-Process { param($FilePath, $Verb, [switch]$PassThru, $ArgumentList)
+    $script:started += [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($ArgumentList[-1]))
+    $process = [pscustomobject]@{ ExitCode = 5; Handle = 1 }
+    $process | Add-Member ScriptMethod WaitForExit { }
+    $process }
+"""
+
+
+def _gate(tmp_path, *, interactive=True, relaunched=False, ring="", key="") -> dict:
+    flags = {True: "$true", False: "$false"}
+    return _ps(tmp_path, _GATE + f"""
+$script:interactive = {flags[interactive]}
+$code = Invoke-RemoteOSEnroll -Ref 'dev' -Ring {_q(ring)} -AuthKey {_q(key)} -Relaunched {flags[relaunched]}
+@{{ code = $code; started = @($script:started) }} | ConvertTo-Json -Compress
+""")
+
+
+@pytest.mark.parametrize("ring", ["", "stable", "canary"])
+def test_a_person_at_the_desktop_is_relaunched_once_with_the_ring(tmp_path, ring):
+    got = _gate(tmp_path, ring=ring)
+    assert got["code"] == 5
+    [command] = got["started"]
+    assert "$env:REMOTEOS_MCP_REF = 'dev'" in command
+    assert f"$env:REMOTEOS_MCP_RING = '{ring}'" in command
+    assert "$env:REMOTEOS_MCP_RELAUNCHED = '1'" in command
+
+
+@pytest.mark.parametrize("case", [
+    {"relaunched": True}, {"interactive": False}, {"key": "k" * 8}, {"ring": "nightly"}, {"ring": "stable'; calc; '"},
+    {"ring": "Stable"},
+])
+def test_it_stops_with_nothing_changed_instead_of_a_useless_or_endless_relaunch(tmp_path, case):
+    got = _gate(tmp_path, **case)
+    assert got["code"] == 1 and got["started"] == []
+
+
+def test_an_elevated_run_hands_the_key_and_the_ring_to_the_installer_only(tmp_path):
+    installer = tmp_path / "install.ps1"
+    installer.write_text('Write-Host "key=$env:REMOTEOS_MCP_AUTH_KEY ring=$env:REMOTEOS_MCP_RING"', encoding="ascii")
+    log = tmp_path / "install.log"
+    got = _ps(tmp_path, f"""
+$EnrollUrl = 'https://enroll.example/enroll/'
+$env:REMOTEOS_MCP_REF = 'dev'; $env:REMOTEOS_MCP_RING = 'canary'
+$code = Invoke-RemoteOSEnrolledInstall -InstallerPath {_q(installer)} -LogPath {_q(log)} -Ref 'dev' `
+    -Ring 'canary' -AuthKey 'dummykey1'
+@{{ code = $code; left = [bool]($env:REMOTEOS_MCP_AUTH_KEY -or $env:REMOTEOS_ENROLL)
+   retry = "$env:REMOTEOS_MCP_REF $env:REMOTEOS_MCP_RING"
+   log = [string](Get-Content -LiteralPath {_q(log)} -Raw) }} | ConvertTo-Json -Compress
+""")
+    assert got["code"] == 0 and got["left"] is False
+    assert got["retry"] == "dev canary"  # pasting the line again after a failure keeps the caller's choice
+    assert "key=dummykey1 ring=canary" in got["log"]
+
+
+def test_the_piped_run_reads_its_inputs_and_drops_the_key_and_the_mark(tmp_path):
+    source = SCRIPT.read_text(encoding="ascii")
+    flow = source[source.index("# The flow, last"):].replace("exit $enrollExit", "")
+    got = _ps(tmp_path, "function Invoke-RemoteOSEnroll { param($Ref, $Ring, $AuthKey, $Relaunched)\n"
+              "    $script:got = \"$Ref $Ring $AuthKey $Relaunched\"; return 0 }\n"
+              "$env:REMOTEOS_MCP_REF = 'dev'; $env:REMOTEOS_MCP_RING = 'canary'\n"
+              "$env:REMOTEOS_MCP_AUTH_KEY = 'dummykey1'; $env:REMOTEOS_MCP_RELAUNCHED = '1'\n" + flow +
+              "\n@{ got = $script:got; left = [bool]($env:REMOTEOS_MCP_AUTH_KEY -or $env:REMOTEOS_MCP_RELAUNCHED) }"
+              " | ConvertTo-Json -Compress")
+    assert got == {"got": "dev canary dummykey1 True", "left": False}

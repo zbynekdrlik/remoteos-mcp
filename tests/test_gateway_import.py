@@ -98,7 +98,7 @@ def test_import_takes_only_fleet_machines_never_other_servers_or_gateway_entries
         config = _config(
             tmp_path / "configs" / "codex-bridge.mcp.json",
             {
-                "win-pz-server": _entry(box.url, key),
+                "win-office-server": _entry(box.url, key),
                 # another MCP server with a bearer header: not a fleet machine name
                 "n8n-mcp": _entry("https://n8n.example.test/mcp", other_secret),
                 # Cloudflare Access secrets under other header names
@@ -117,7 +117,7 @@ def test_import_takes_only_fleet_machines_never_other_servers_or_gateway_entries
 
     assert result.exit_code == 0, result.output
     store = json.loads((tmp_path / "cfg" / "machines.json").read_text(encoding="utf-8"))
-    assert store == {"win-pz-server": {"url": box.url, "key": key}}
+    assert store == {"win-office-server": {"url": box.url, "key": key}}
     for secret in (key, other_secret, token):
         assert secret not in result.output
 
@@ -266,15 +266,15 @@ def test_an_unreadable_from_file_or_no_machine_at_all_never_creates_a_key_store(
 def test_a_first_import_never_opens_a_machine_whose_kill_switch_was_engaged(tmp_path):
     key, other = fresh_secret("key"), fresh_secret("other")
     with FakeFleetMachine(accept_keys=(key, other)) as box:
-        # before #51: win-pz-server was unexposed (the kill switch), david3 still lists it
+        # before #51: win-office-server was unexposed (the kill switch), david3 still lists it
         registry = {
             "exposed": [],
-            "consumers": {"david3@subdev": {"sha256": ["0" * 64], "machines": ["win-pz-server"], "added": "x"}},
+            "consumers": {"david3@subdev": {"sha256": ["0" * 64], "machines": ["win-office-server"], "added": "x"}},
         }
         write_private_json(tmp_path / "cfg" / "registry.json", registry)
         config = _config(
             tmp_path / "configs" / "devbridge.mcp.json",
-            {"win-pz-server": _entry(box.url, key), "linux-cam1": _entry(box.url, other)},
+            {"win-office-server": _entry(box.url, key), "linux-cam1": _entry(box.url, other)},
         )
 
         dry = _import(tmp_path, "--from", str(config), "--dry-run")
@@ -283,7 +283,7 @@ def test_a_first_import_never_opens_a_machine_whose_kill_switch_was_engaged(tmp_
     assert "would expose: linux-cam1" in dry.output
     assert real.exit_code == 0, real.output
     assert load_registry(tmp_path / "cfg" / "registry.json").exposed == ["linux-cam1"]
-    assert "win-pz-server" in real.output and "left unexposed" in real.output
+    assert "win-office-server" in real.output and "left unexposed" in real.output
 
 
 # -- review round 4 -------------------------------------------------------------------------------

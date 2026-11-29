@@ -11,12 +11,14 @@ function Get-RemoteOSEnrollHostName([string]$Name) {
     return 'unknown'
 }
 
-function Get-RemoteOSEnrollRelaunchCommand([string]$Raw, [string]$Ref) {
+function Get-RemoteOSEnrollRelaunchCommand([string]$Raw, [string]$Ref, [string]$Ring) {
     # What the elevated window runs: this script again at the same ref, then it waits for Enter so the
     # person reads the result, and exits with the run's code (the piped run leaves it in $LASTEXITCODE).
-    # $Ref passed Test-RemoteOSEnrollRef: no quote can be in it.
+    # $Ref passed Test-RemoteOSEnrollRef and $Ring Test-RemoteOSRing: no quote can be in them. An empty ring
+    # keeps the box's. The RELAUNCHED mark makes a window that is still not elevated stop, not relaunch again.
     # A failed download leaves no code: 1, never a silent 0.
-    return "`$env:REMOTEOS_MCP_REF = '$Ref'; `$enrollCode = 1; " +
+    return "`$env:REMOTEOS_MCP_REF = '$Ref'; `$env:REMOTEOS_MCP_RING = '$Ring'; " +
+        "`$env:REMOTEOS_MCP_RELAUNCHED = '1'; `$enrollCode = 1; " +
         "try { irm '$Raw/$Ref/enroll.ps1' | iex; if (`$null -ne `$LASTEXITCODE) { `$enrollCode = `$LASTEXITCODE } } " +
         "catch { Write-Host `"  [X] `$_`" -ForegroundColor Red }; " +
         "try { Read-Host '  Press Enter to close' | Out-Null } catch {}; exit `$enrollCode"
@@ -45,12 +47,18 @@ function Send-RemoteOSInstallLog([string]$Url, [string]$Text, [string]$HostName,
     }
 }
 
-function Invoke-RemoteOSEnrolledInstall([string]$InstallerPath, [string]$LogPath, [string]$Ref) {
+function Invoke-RemoteOSEnrolledInstall([string]$InstallerPath, [string]$LogPath, [string]$Ref, [string]$Ring,
+                                        [string]$AuthKey) {
     # The installer as a CHILD powershell (an `exit` in it must not end this script), with the enrollment
-    # values in its environment only for its start. Its output is shown and kept in $LogPath. -> its exit code.
+    # values (and an explicit key: never an argument) in its environment only while it runs. Its output is shown and kept in $LogPath. -> its exit code.
+    # A retry in the same console must find the caller's ref and ring again (#141)
+    $callerRef = $env:REMOTEOS_MCP_REF
+    $callerRing = $env:REMOTEOS_MCP_RING
     $env:REMOTEOS_ENROLL = $EnrollUrl
     $env:REMOTEOS_ENROLL_SSH_KEY = $EnrollSshKey
     $env:REMOTEOS_MCP_REF = $Ref
+    $env:REMOTEOS_MCP_RING = $Ring
+    $env:REMOTEOS_MCP_AUTH_KEY = $AuthKey
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'  # 5.1 turns a native stderr line under 2>&1 into an error with Stop
     try {
@@ -61,11 +69,13 @@ function Invoke-RemoteOSEnrolledInstall([string]$InstallerPath, [string]$LogPath
         $ErrorActionPreference = $previous
         Remove-Item Env:REMOTEOS_ENROLL -ErrorAction SilentlyContinue
         Remove-Item Env:REMOTEOS_ENROLL_SSH_KEY -ErrorAction SilentlyContinue
-        Remove-Item Env:REMOTEOS_MCP_REF -ErrorAction SilentlyContinue
+        $env:REMOTEOS_MCP_REF = $callerRef  # $null removes it
+        $env:REMOTEOS_MCP_RING = $callerRing
+        Remove-Item Env:REMOTEOS_MCP_AUTH_KEY -ErrorAction SilentlyContinue
     }
 }
 
-function Invoke-RemoteOSEnroll([string]$Ref) {
+function Invoke-RemoteOSEnroll([string]$Ref, [string]$Ring, [string]$AuthKey, [bool]$Relaunched) {
     # The whole run. -> the exit code; the caller decides whether to exit (an irm | iex console stays open).
     Write-Host ""
     Write-Host "  RemoteOS MCP - enrolling this box with dev1" -ForegroundColor Cyan
@@ -74,13 +84,33 @@ function Invoke-RemoteOSEnroll([string]$Ref) {
         Write-Host "  [X] REMOTEOS_MCP_REF is not a plain branch, tag or commit name -- nothing was changed on this box" -ForegroundColor Red
         return 1
     }
+    if (-not (Test-RemoteOSRing $Ring)) {
+        Write-Host "  [X] REMOTEOS_MCP_RING must be stable or canary -- nothing was changed on this box" -ForegroundColor Red
+        return 1
+    }
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $isAdmin) {
+    $interactive = Test-RemoteOSInteractiveSession -SshConnection $env:SSH_CONNECTION -SshClient $env:SSH_CLIENT `
+        -SessionId (Get-Process -Id $PID).SessionId -InputRedirected ([Console]::IsInputRedirected)
+    $elevation = Get-RemoteOSElevationAction -IsAdmin (Test-RemoteOSEnrollAdmin) -Interactive $interactive `
+        -ExplicitKey ([bool]$AuthKey) -Relaunched $Relaunched
+    if ($elevation -eq 'fail') {
+        Write-Host "  [X] The enrollment needs an elevated (Administrator) PowerShell -- nothing was changed on this box" -ForegroundColor Red
+        if ($Relaunched) {
+            Write-Host "      The elevated relaunch is still not elevated (is UAC turned off for a standard user?):" -ForegroundColor Yellow
+            Write-Host "      run the line from an administrator account." -ForegroundColor Yellow
+        } elseif ($interactive) {
+            Write-Host "      REMOTEOS_MCP_AUTH_KEY cannot cross the UAC elevation: open PowerShell as Administrator," -ForegroundColor Yellow
+            Write-Host "      set REMOTEOS_MCP_AUTH_KEY there and run the line again." -ForegroundColor Yellow
+        } else {
+            Write-Host "      This run is not at a desktop (SSH, session 0, or no console input), so it cannot answer" -ForegroundColor Yellow
+            Write-Host "      a UAC prompt: run it as an account with administrator rights." -ForegroundColor Yellow
+        }
+        return 1
+    }
+    if ($elevation -eq 'relaunch') {
         # Nothing secret here, so the elevated window simply runs this script again
         Write-Host "  Not elevated: the enrollment continues in an elevated PowerShell window - confirm the UAC prompt." -ForegroundColor Yellow
-        $command = Get-RemoteOSEnrollRelaunchCommand -Raw $EnrollRaw -Ref $Ref
+        $command = Get-RemoteOSEnrollRelaunchCommand -Raw $EnrollRaw -Ref $Ref -Ring $Ring
         $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($command))
         try {
             $process = Start-Process -FilePath powershell.exe -Verb RunAs -PassThru `
@@ -108,7 +138,7 @@ function Invoke-RemoteOSEnroll([string]$Ref) {
             }
             return 1
         }
-        $code = Invoke-RemoteOSEnrolledInstall -InstallerPath $installer -LogPath $log -Ref $Ref
+        $code = Invoke-RemoteOSEnrolledInstall -InstallerPath $installer -LogPath $log -Ref $Ref -Ring $Ring -AuthKey $AuthKey
         if ($code -ne 0) {
             Write-Host "  [X] The install failed (exit $code)." -ForegroundColor Red
             $text = ''

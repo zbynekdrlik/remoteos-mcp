@@ -493,10 +493,14 @@ paths:
   URL, so the installers' enrollment code (#26) is unchanged: the URL must keep passing `enroll_url_ok` /
   `Test-RemoteOSEnrollUrl` (one path segment + `/`: `/enroll/`) and the listener must answer exactly `ok`.
 - The values are PUBLIC constants (the endpoint only queues), so enroll.ps1 relaunches itself for UAC
-  (`-EncodedCommand`, the ref inside) — unlike #26's one-time URL, which never crosses the elevation.
+  (`-EncodedCommand`, the ref and the checked ring inside) — unlike #26's one-time URL, which never crosses the elevation.
   The installer runs as a CHILD powershell (`-File`: no pause, its `exit` cannot end the wrapper); a
   piped wrapper never `exit`s (it would close the person's console). The bash child gets `</dev/null`:
   the rest of the piped script must not reach it.
+- **enroll.ps1 makes install.ps1's checks itself (#141)**: it relaunches before install.ps1 runs, so without them
+  it dropped the key and the ring, and with UAC off a standard user got window after window. `05-gate.ps1` holds exact
+  copies of three functions (one file is downloaded; `test_enroll_wrappers.py` compares them). An explicit key means
+  no relaunch. `REMOTEOS_MCP_RELAUNCHED` ends the chain. The key leaves the environment first, and only the installer child gets it.
 - **A failed install posts its log tail** (`POST /enroll/log`, text, `X-Remoteos-Host/Os/Exit` headers,
   no JSON escaping in bash/PS); the server validates the headers (`log_meta`) and keeps the newest
   `MAX_LOGS`. `enroll-log` reads them. PowerShell: a reply with no text content type is `byte[]`.
