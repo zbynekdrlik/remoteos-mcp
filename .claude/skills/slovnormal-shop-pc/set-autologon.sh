@@ -1,27 +1,129 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Usage, inside `airuleset.py secret exec`: set-autologon.sh <ip> <env var: current> [<env var: new> [unlock|reset]]
-# unlock: lift "User may not change password" for the change. It may stay lifted: only with the owner's OK.
-# reset (<env var: current> = -): set the new password without the current one. Saved Chrome/Edge passwords and
-# sign-ins may be lost: only with the owner's OK for that PC, after the check in SKILL.md step 9.
-# With a new password it changes it first (old->new). Values go to the PC on ssh's stdin only, never in an argv.
-ip=$1; cur=$2; new=${3:-} unlock=${4:--}
-[[ $unlock == - || $unlock == unlock || $unlock == reset ]] || { echo "the 4th argument is 'unlock', 'reset' or nothing" >&2; exit 1; }
-here=$(cd "$(dirname "$0")" && pwd)
-if [[ $cur == - ]]; then
-    [[ $unlock == reset && -n $new ]] || { echo "- as the current password needs a new one and reset" >&2; exit 1; }
-else
-    [[ $unlock != reset ]] || { echo "reset takes - as the current password" >&2; exit 1; }
-    [[ -n ${!cur:-} ]] || { echo "the current password ($cur) is missing" >&2; exit 1; }
+# The password and the automatic sign-in of a shop PC's admin account (autologon.ps1 does the work there).
+# Run it inside `airuleset.py secret exec`, one exec per name. CURRENT and NEW are NAMES of environment
+# variables, never values. The values go to the PC on ssh's stdin only, and only to the host whose key
+# is in HOSTKEY: a file with the PC's ssh_host_ed25519_key.pub line, read over MCP.
+#
+#   set-autologon.sh check                IP ACCOUNT HOSTKEY               reads only: the SSH check and the state
+#   set-autologon.sh signin               IP ACCOUNT HOSTKEY CURRENT       automatic sign-in only
+#   set-autologon.sh change               IP ACCOUNT HOSTKEY CURRENT NEW   the user's own old->new change only
+#   set-autologon.sh change-signin        IP ACCOUNT HOSTKEY CURRENT NEW   the change, then the sign-in
+#   set-autologon.sh change-unlock        IP ACCOUNT HOSTKEY CURRENT NEW   also lifts "User may not change password"
+#   set-autologon.sh change-unlock-signin IP ACCOUNT HOSTKEY CURRENT NEW
+#   set-autologon.sh reset                IP ACCOUNT HOSTKEY - NEW         admin reset without the current password
+#   set-autologon.sh reset-signin         IP ACCOUNT HOSTKEY - NEW
+#
+# Every mode but check needs the owner's OK for that PC; unlock, reset and signin each need their own (SKILL.md).
+# Exit: 0 done and read back; 1 the PC reported REFUSED or FAILED (its STATE lines say what is known);
+# 2 refused here, nothing was sent; 3 no result from the PC, its state is UNKNOWN.
+LC_ALL=C
+
+die() {
+    echo "REFUSED: $1; nothing was sent" >&2
+    exit 2
+}
+
+# VALUE = the variable NAMED $1 in the environment this process was started with. Never ${!1}: a name
+# would also reach bash's own parameters ($-, $1, RANDOM) and this script's variables ("unlock", "new").
+# /proc holds the environment from before the script set anything.
+initial_value() {
+    local entry characters
+    VALUE=
+    [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "$2 must be the name of an environment variable"
+    case $1 in
+        _ | PATH | HOME | PWD | OLDPWD | USER | LOGNAME | SHELL | SHLVL | TERM | TMPDIR | LANG | MAIL | HOSTNAME)
+            die "$2 ($1) is a session variable, not a secret" ;;
+    esac
+    while IFS= read -r -d '' entry; do
+        if [[ ${entry%%=*} == "$1" ]]; then
+            VALUE=${entry#*=}
+            break
+        fi
+    done < "/proc/$$/environ"
+    [[ -n $VALUE ]] || die "$2 ($1) is missing or empty"
+    characters=${VALUE//[$'\x80'-$'\xbf']/} # without UTF-8's continuation bytes: one byte per character
+    [[ $VALUE != *[[:cntrl:]]* && ${#characters} -le 127 ]] || die "$2 ($1) is not usable as a password"
+}
+
+mode=${1:-}
+case $mode in
+    check) wanted=4 ;;
+    signin) wanted=5 ;;
+    change | change-signin | change-unlock | change-unlock-signin | reset | reset-signin) wanted=6 ;;
+    *) die "the mode must be check, signin, change[-unlock][-signin] or reset[-signin]" ;;
+esac
+[[ $# -eq $wanted ]] || die "$mode takes $((wanted - 1)) arguments after the mode's name, see the top of this script"
+ip=$2 account=$3 key_file=$4
+[[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "the address must be an IPv4 address"
+[[ $account =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,19}$ ]] || die "the account name is not valid"
+
+current=- new=- current_value='' new_value=''
+if [[ $mode == reset* ]]; then
+    [[ $5 == - ]] || die "a reset takes - as the current password"
+elif [[ $mode != check ]]; then
+    initial_value "$5" "the current password"
+    current_value=$VALUE
 fi
-[[ -z $new || -n ${!new:-} ]] || { echo "the new password ($new) is missing" >&2; exit 1; }
-# The script itself comes as stdin line 1: as -EncodedCommand it would pass cmd.exe's 8191 characters.
+if [[ $wanted -eq 6 ]]; then
+    initial_value "$6" "the new password"
+    new_value=$VALUE
+fi
+VALUE=
+if [[ -n $new_value && $new_value == "$current_value" ]]; then
+    die "the current and the new password are the same"
+fi
+
+[[ -f $key_file && -r $key_file ]] || die "the host key file cannot be read"
+key_line=$(tr -d '\r' < "$key_file")
+[[ $key_line =~ ^(ssh-ed25519\ AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})(\ [[:print:]]*)?$ ]] ||
+    die "the host key file must hold exactly one ssh-ed25519 public key line"
+host_key=${BASH_REMATCH[1]}
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+[[ -r $here/autologon.ps1 ]] || die "autologon.ps1 is missing"
+script=$(base64 -w0 < "$here/autologon.ps1")
+# The script itself is stdin line 1: as -EncodedCommand it would pass cmd.exe's 8191 characters
+# shellcheck disable=SC2016  # PowerShell's variables
 boot='$l=[Console]::In.ReadLine(); & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l))))'
-enc=$(printf '%s' "$boot" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
-{
-    base64 -w0 "$here/autologon.ps1"; echo
-    if [[ $cur != - ]]; then printf '%s' "${!cur}" | base64 -w0; echo; else echo -; fi
-    if [[ -n $new ]]; then printf '%s' "${!new}" | base64 -w0; echo; else echo -; fi
-    echo "$unlock"
-} | timeout 90 ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new "adminusr@$ip" \
-    "powershell -NoProfile -EncodedCommand $enc" 2>/dev/null
+encoded=$(printf '%s' "$boot" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
+if [[ -n $current_value ]]; then current=$(printf '%s' "$current_value" | base64 -w0); fi
+if [[ -n $new_value ]]; then new=$(printf '%s' "$new_value" | base64 -w0); fi
+
+umask 077
+work=$(mktemp -d) # the host key and the PC's output, never a password
+trap 'rm -rf -- "$work"' EXIT
+printf 'shop-pc %s\n' "$host_key" > "$work/known_hosts"
+
+# HostKeyAlias + an own known_hosts = only the given key counts. No shared connection (it would skip the
+# key check), and a clean environment: the secrets never reach ssh, its config's SendEnv or a proxy.
+ssh_env=("PATH=$PATH")
+if [[ -n ${HOME:-} ]]; then ssh_env+=("HOME=$HOME"); fi
+if [[ -n ${SSH_AUTH_SOCK:-} ]]; then ssh_env+=("SSH_AUTH_SOCK=$SSH_AUTH_SOCK"); fi
+rc=0
+printf '%s\n' "$script" "$account" "$mode" "$current" "$new" END |
+    env -i "${ssh_env[@]}" timeout 90 ssh -T \
+        -o BatchMode=yes -o ConnectTimeout=8 -o LogLevel=INFO \
+        -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$work/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+        -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no \
+        -o HostKeyAlias=shop-pc -o HostKeyAlgorithms=ssh-ed25519 \
+        -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ClearAllForwardings=yes \
+        "$account@$ip" "powershell -NoProfile -EncodedCommand $encoded" \
+        > "$work/out" 2> "$work/err" || rc=$?
+
+tr -d '\r' < "$work/out" > "$work/lines"
+cat "$work/lines"
+# PowerShell writes its own error stream as CLIXML. Only that is left out; ssh's messages stay.
+tr -d '\r' < "$work/err" | sed -e 's/^#< CLIXML$//' -e 's/<Objs [^>]*>.*<\/Objs>//' -e '/^$/d' >&2
+if grep -q 'S="Error"' "$work/err"; then
+    echo "(a PowerShell error record was left out: it can quote its input)" >&2
+fi
+
+last=$(sed '/^[[:space:]]*$/d' "$work/lines" | tail -n 1)
+if [[ $rc -eq 0 && $last == "RESULT: OK $mode" ]]; then exit 0; fi
+if [[ $rc -eq 1 && ($last == "RESULT: REFUSED" || $last == "RESULT: FAILED") ]]; then exit 1; fi
+why="exit code $rc"
+if [[ $rc -eq 124 ]]; then why="the 90 s time limit (the script may still be running on the PC)"; fi
+echo "state UNKNOWN: no matching result from the PC ($why). Read PasswordLastSet, \"User may change password\"" \
+    "and Winlogon before retrying (check mode, or over MCP), and do not restart the PC." >&2
+exit 3

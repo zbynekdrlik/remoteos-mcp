@@ -1,83 +1,329 @@
-# Automatic sign-in as adminusr, with an optional password change first. Sent over SSH by set-autologon.sh.
-# stdin line 1 was this script (the bootstrap read it); then line 2 = the current password and line 3 = the
-# new one or "-" for no change, both base64 (UTF-8); line 4 = "unlock", "reset" or "-".
-# "reset" (line 2 = "-") sets the new password without the current one. The current password is checked with Windows first: a
-# wrong one changes nothing. The change is the user's own old->new change, not an admin reset, so data
-# protected by the password (saved Chrome/Edge passwords) survives. The password is stored as the LSA
-# secret DefaultPassword, never as readable text in the registry.
-$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
-$line = [Console]::In.ReadLine().Trim()
-$cur = $null
-if ($line -ne '-') { $cur = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)) }
-$line = [Console]::In.ReadLine().Trim()
-$new = $null
-if ($line -ne '-') { $new = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)) }
-$mode = [Console]::In.ReadLine().Trim()
-$unlock = $mode -eq 'unlock'
-$reset = $mode -eq 'reset'
-Add-Type -TypeDefinition @'
+# The password and the automatic sign-in of a shop PC's admin account. Sent over SSH by set-autologon.sh.
+# stdin: line 1 was this script (the bootstrap read it), then the account, the mode, the current and the new
+# password (base64 UTF-8, "-" = none) and END. Without END nothing runs: a cut transfer must never set half
+# a password. ASCII only (Windows PowerShell 5.1).
+#
+# Modes: check (reads only), signin, change[-unlock][-signin], reset[-signin]
+#   change  the user's own old->new change, so data protected by the password survives
+#   unlock  lifts "User may not change password" for the change; Windows may refuse to put it back (1322)
+#   reset   an administrator reset without the current password: saved browser passwords may be lost
+#   signin  stores the password as the LSA secret DefaultPassword, never as readable text in the registry
+#
+# The contract: $S holds the stage and what is known. It is set to UNKNOWN BEFORE a call that changes
+# something. Every end prints the state, then "RESULT: OK <mode>" (exit 0), "RESULT: REFUSED" (nothing was
+# changed) or "RESULT: FAILED" (both exit 1) as the last line. The wrapper accepts nothing else.
+# A password never goes to a cmdlet or function as text: module logging would record it.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$W = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+$S = @{ Stage = 'reading the input'; Kind = ''; Account = $null; Mode = ''; Cur = $null; New = $null
+        Password = 'not changed'; Secret = 'not changed'; Before = $null
+        FlagTouched = $false; FlagProblem = $null; FlagTolerated = $false }
+
+function Say([string]$Text) {
+    # Straight to the console and flushed: what has happened is out before the next call can fail
+    [Console]::Out.WriteLine($Text)
+    [Console]::Out.Flush()
+}
+
+function Stop-Refused([string]$Text) {
+    # Only before the first change
+    $S.Kind = 'REFUSED'
+    throw (New-Object ApplicationException "$Text; nothing was changed")
+}
+
+function Stop-Failed([string]$Text) {
+    $S.Kind = 'FAILED'
+    throw (New-Object ApplicationException $Text)
+}
+
+function Get-Reason($ErrorRecord) {
+    $x = $ErrorRecord.Exception
+    while ($x -is [System.Management.Automation.MethodInvocationException] -and $x.InnerException) { $x = $x.InnerException }
+    $text = "$($x.GetType().Name): $($x.Message)"
+    foreach ($secret in @($S.Cur, $S.New)) { if ($secret) { $text = $text.Replace($secret, '***') } }
+    return $text
+}
+
+function Test-LastAdministrator($ErrorRecord) {
+    # 1322 (ERROR_LAST_ADMIN). Set-LocalUser throws a plain InvalidOperationException for STATUS_LAST_ADMIN,
+    # with a localized text and no number.
+    for ($x = $ErrorRecord.Exception; $x; $x = $x.InnerException) {
+        if ($x.GetType() -eq [InvalidOperationException] -or $x.Message -match '\b1322\b') { return $true }
+        if ($x.PSObject.Properties['NativeErrorCode'] -and $x.NativeErrorCode -eq 1322) { return $true }
+    }
+    return $false
+}
+
+function Get-Winlogon {
+    $p = Get-ItemProperty -LiteralPath $W
+    $names = @($p.PSObject.Properties | ForEach-Object { $_.Name })
+    return @{ Auto = "$($p.AutoAdminLogon)"; User = "$($p.DefaultUserName)"; Domain = "$($p.DefaultDomainName)"
+              Readable = ($names -contains 'DefaultPassword'); Count = ($names -contains 'AutoLogonCount') }
+}
+
+function Test-SignInOn($Winlogon) {
+    return ($Winlogon.Auto -eq '1' -and $Winlogon.User -ieq $S.Account -and
+            @('', '.', $env:COMPUTERNAME) -contains $Winlogon.Domain)
+}
+
+function Format-Time($Time) {
+    if ($null -eq $Time) { return 'never' }
+    return $Time.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Write-State {
+    # -> $true when all of it could be read
+    $complete = $true
+    Say "STATE password: $($S.Password)"
+    if (-not $S.Account) { Say 'STATE account, Winlogon: not read'; return $false }
+    try {
+        $u = Get-LocalUser -Name $S.Account
+        $before = 'not read'; $flagBefore = 'not read'
+        if ($S.Before) { $before = Format-Time $S.Before.PasswordLastSet; $flagBefore = $S.Before.UserMayChangePassword }
+        Say "STATE PasswordLastSet: now $(Format-Time $u.PasswordLastSet) (before: $before)"
+        Say "STATE user may change password: now $($u.UserMayChangePassword) (before: $flagBefore)"
+        Say "STATE password expires: $(Format-Time $u.PasswordExpires)"
+        if ($u.PasswordExpires) {
+            Say 'WARNING: the password expires, and the automatic sign-in stops working then. Tell the owner; change it only with the OK.'
+        }
+        if ($S.FlagTouched -and $u.UserMayChangePassword -and -not $S.FlagTolerated -and -not $S.FlagProblem) {
+            $S.FlagProblem = 'it still reads as on'
+        }
+    } catch {
+        $complete = $false
+        Say "STATE account: UNKNOWN, could not be read ($(Get-Reason $_))"
+    }
+    try {
+        if ('ShopPcAccount' -as [type]) {
+            $age = [ShopPcAccount]::MaxPasswordAgeSeconds()
+            if ($age -lt 0) { throw "error $(-$age)" }
+            if ($age -eq 4294967295) { Say 'STATE policy, maximum password age: no limit' }
+            else { Say "STATE policy, maximum password age: $([math]::Round($age / 86400, 1)) days" }
+        }
+    } catch {
+        $complete = $false
+        Say "STATE policy, maximum password age: could not be read ($(Get-Reason $_))"
+    }
+    Say "STATE sign-in secret (LSA): $($S.Secret)"
+    $stale = ($S.Password -ne 'not changed' -or $S.Secret -ne 'not changed') -and $S.Secret -ne 'stored and read back'
+    try {
+        $now = Get-Winlogon
+        Say ("STATE Winlogon: AutoAdminLogon=$($now.Auto) DefaultUserName=$($now.User) DefaultDomainName=$($now.Domain) " +
+             "readable DefaultPassword=$($now.Readable) AutoLogonCount=$($now.Count)")
+        if ($stale -and (Test-SignInOn $now)) {
+            $which = 'the OLD secret'
+            if ($S.Secret -ne 'not changed') { $which = 'a secret whose state is UNKNOWN' }
+            Say "WARNING: the automatic sign-in is still ON, with $which. Run signin with the valid password; do not restart the PC before that."
+        }
+    } catch {
+        $complete = $false
+        Say "STATE Winlogon: UNKNOWN, could not be read ($(Get-Reason $_)); do not restart the PC"
+    }
+    return $complete
+}
+
+$ok = $false
+try {
+    $S.Account = "$([Console]::In.ReadLine())".Trim()
+    $S.Mode = "$([Console]::In.ReadLine())".Trim()
+    $S.Cur = "$([Console]::In.ReadLine())".Trim()
+    $S.New = "$([Console]::In.ReadLine())".Trim()
+    if ("$([Console]::In.ReadLine())".Trim() -cne 'END') { $S.Account = $null; Stop-Refused 'the input is incomplete' }
+    if ($S.Account -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9._-]{0,19}\z') { $S.Account = $null; Stop-Refused 'the account name is not valid' }
+    $modes = @('check', 'signin', 'change', 'change-signin', 'change-unlock', 'change-unlock-signin', 'reset', 'reset-signin')
+    if ($modes -cnotcontains $S.Mode) { Stop-Refused 'the mode is not valid' }
+    $change = $S.Mode -clike 'change*'
+    $reset = $S.Mode -clike 'reset*'
+    $signin = $S.Mode -clike '*signin'
+    $strict = New-Object Text.UTF8Encoding($false, $true)
+    foreach ($which in 'Cur', 'New') {
+        if ($S[$which] -ceq '-') { $S[$which] = $null; continue }
+        $value = $null
+        try { $value = $strict.GetString([Convert]::FromBase64String($S[$which])) }
+        catch { $S[$which] = $null; Stop-Refused 'a password did not arrive intact' }
+        $S[$which] = $value
+        if (-not $value -or $value.Length -gt 127 -or $value -match '[\x00-\x1f\x7f]') { Stop-Refused 'a password is not usable' }
+        $value = $null
+    }
+    $needsCur = $change -or $S.Mode -ceq 'signin'
+    if ([bool]$S.Cur -ne $needsCur -or [bool]$S.New -ne ($change -or $reset)) {
+        Stop-Refused 'the passwords do not fit the mode'
+    }
+
+    $S.Stage = 'loading the Windows functions'
+    if (-not ('ShopPcAccount' -as [type])) {
+        Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
-public static class AL {
+public static class ShopPcAccount {
   [StructLayout(LayoutKind.Sequential)] struct US { public ushort Length; public ushort Max; public IntPtr Buffer; }
   [StructLayout(LayoutKind.Sequential)] struct OA { public int Length; public IntPtr Root; public IntPtr Name; public uint Attr; public IntPtr SD; public IntPtr QoS; }
+  [StructLayout(LayoutKind.Sequential)] struct Modals0 { public uint MinLen; public uint MaxAge; public uint MinAge; public uint ForceLogoff; public uint History; }
   [DllImport("advapi32.dll")] static extern uint LsaOpenPolicy(IntPtr sys, ref OA oa, uint access, out IntPtr h);
   [DllImport("advapi32.dll")] static extern uint LsaStorePrivateData(IntPtr h, ref US key, ref US data);
+  [DllImport("advapi32.dll")] static extern uint LsaRetrievePrivateData(IntPtr h, ref US key, out IntPtr data);
+  [DllImport("advapi32.dll")] static extern uint LsaFreeMemory(IntPtr p);
   [DllImport("advapi32.dll")] static extern uint LsaClose(IntPtr h);
   [DllImport("advapi32.dll")] static extern int LsaNtStatusToWinError(uint s);
   [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool LogonUserW(string u, string d, string p, int t, int prov, out IntPtr tok);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [DllImport("netapi32.dll", CharSet=CharSet.Unicode)] static extern int NetUserChangePassword(string dom, string user, string oldp, string newp);
+  [DllImport("netapi32.dll", CharSet=CharSet.Unicode)] static extern int NetUserModalsGet(string server, int level, out IntPtr buf);
+  [DllImport("netapi32.dll")] static extern int NetApiBufferFree(IntPtr buf);
   static US Make(string s) { US u = new US(); u.Buffer = Marshal.StringToHGlobalUni(s); u.Length = (ushort)(s.Length*2); u.Max = (ushort)(s.Length*2+2); return u; }
+  static uint Open(uint access, out IntPtr h) { OA oa = new OA(); oa.Length = Marshal.SizeOf(typeof(OA)); return LsaOpenPolicy(IntPtr.Zero, ref oa, access, out h); }
   public static int Check(string u, string p) { IntPtr t; if (LogonUserW(u, ".", p, 2, 0, out t)) { CloseHandle(t); return 0; } return Marshal.GetLastWin32Error(); }
   public static int Change(string u, string o, string n) { return NetUserChangePassword(Environment.MachineName, u, o, n); }
   public static int Store(string key, string val) {
-    OA oa = new OA(); oa.Length = Marshal.SizeOf(typeof(OA)); IntPtr h;
-    uint s = LsaOpenPolicy(IntPtr.Zero, ref oa, 0x00000020, out h); if (s != 0) return LsaNtStatusToWinError(s);
-    US k = Make(key), d = Make(val); s = LsaStorePrivateData(h, ref k, ref d); LsaClose(h);
-    Marshal.ZeroFreeGlobalAllocUnicode(d.Buffer); Marshal.FreeHGlobal(k.Buffer);
+    IntPtr h; uint s = Open(0x20, out h); if (s != 0) return LsaNtStatusToWinError(s);
+    US k = Make(key), d = Make(val);
+    try { s = LsaStorePrivateData(h, ref k, ref d); }
+    finally { LsaClose(h); Marshal.ZeroFreeGlobalAllocUnicode(d.Buffer); Marshal.FreeHGlobal(k.Buffer); }
     return s == 0 ? 0 : LsaNtStatusToWinError(s); }
+  // 0 = the stored secret is val, -1 = it is another value, else the error
+  public static int Matches(string key, string val) {
+    IntPtr h, p = IntPtr.Zero; uint s = Open(0x4, out h); if (s != 0) return LsaNtStatusToWinError(s);
+    US k = Make(key);
+    try { s = LsaRetrievePrivateData(h, ref k, out p); }
+    finally { LsaClose(h); Marshal.FreeHGlobal(k.Buffer); }
+    if (s != 0) return LsaNtStatusToWinError(s);
+    if (p == IntPtr.Zero) return -1;
+    US d = (US)Marshal.PtrToStructure(p, typeof(US));
+    bool same = d.Length == val.Length * 2;
+    for (int i = 0; i < d.Length / 2; i++) {
+      if (same && (char)Marshal.ReadInt16(d.Buffer, i * 2) != val[i]) same = false;
+      Marshal.WriteInt16(d.Buffer, i * 2, 0); }
+    LsaFreeMemory(p);
+    return same ? 0 : -1; }
+  // 4294967295 = no limit, below 0 = minus the error
+  public static long MaxPasswordAgeSeconds() {
+    IntPtr p; int r = NetUserModalsGet(null, 0, out p); if (r != 0) return -(long)r;
+    Modals0 m = (Modals0)Marshal.PtrToStructure(p, typeof(Modals0)); NetApiBufferFree(p);
+    return m.MaxAge; }
 }
 '@
-if ($reset -and ($cur -or -not $new)) { 'REFUSED: reset takes only a new password; nothing was changed'; exit 1 }
-if (-not $reset -and -not $cur) { 'REFUSED: no current password; nothing was changed'; exit 1 }
-if ($reset) {
-    # Administrator reset: the owner's OK for that PC. Saved Chrome/Edge passwords and sign-ins may be lost.
-    Set-LocalUser adminusr -Password (ConvertTo-SecureString $new -AsPlainText -Force)
-    'password reset'
-    $c = [AL]::Check('adminusr', $new)
-    if ($c -ne 0) { "FAILED: the password was reset, but Windows does not accept the new one (error $c); automatic sign-in was not set"; exit 1 }
-    $cur = $new; $new = $null
-}
-$c = [AL]::Check('adminusr', $cur)
-if ($c -ne 0) { "REFUSED: Windows did not accept the current password of adminusr (error $c); nothing was changed"; exit 1 }
-$pw = $cur
-if ($new) {
-    # "User may not change password" (set on these PCs) makes the change fail with error 5. Windows refuses to
-    # turn it back on while adminusr is the only enabled administrator (error 1322), so lifting it can be
-    # permanent: it is lifted only with "unlock" (stdin line 4), the owner's OK for that PC.
-    $locked = -not (Get-LocalUser adminusr).UserMayChangePassword
-    if ($locked -and -not $unlock) { 'REFUSED: "User may not change password" is on and "unlock" was not given; nothing was changed'; exit 1 }
-    if ($locked) { Set-LocalUser adminusr -UserMayChangePassword $true }
-    $r = [AL]::Change('adminusr', $cur, $new)
-    if ($locked) {
-        try { Set-LocalUser adminusr -UserMayChangePassword $false } catch { "NOTE: the setting could not be put back: $_" }
-        "user may change password: $((Get-LocalUser adminusr).UserMayChangePassword) (before: False)"
     }
-    if ($r -ne 0) { "REFUSED: Windows did not change the password (error $r); the password is the old one"; exit 1 }
-    'password changed'
-    $c = [AL]::Check('adminusr', $new)
-    if ($c -ne 0) { "FAILED: the password was changed, but Windows does not accept the new one (error $c); automatic sign-in was not set"; exit 1 }
-    $pw = $new
+
+    $S.Stage = 'reading the account and Winlogon'
+    $S.Before = Get-LocalUser -Name $S.Account
+    $signInOn = Test-SignInOn (Get-Winlogon)
+    if (($change -or $reset) -and -not $signin -and $signInOn) {
+        Stop-Refused "the automatic sign-in of this account is on and would keep the old password: use $($S.Mode)-signin"
+    }
+
+    if ($needsCur) {
+        $S.Stage = 'checking the current password with Windows'
+        $r = [ShopPcAccount]::Check($S.Account, $S.Cur)
+        if ($r -ne 0) { Stop-Refused "Windows did not accept the current password (error $r)" }
+    }
+
+    if ($reset) {
+        $S.Stage = 'preparing the new password'
+        $secure = New-Object Security.SecureString
+        foreach ($c in $S.New.ToCharArray()) { $secure.AppendChar($c) }
+        $S.Stage = 'resetting the password'
+        $S.Password = 'UNKNOWN (the reset may have taken effect)'
+        Set-LocalUser -Name $S.Account -Password $secure
+        $S.Password = 'RESET to the new one'
+        Say 'password reset'
+        $S.Stage = 'checking the new password with Windows'
+        $r = [ShopPcAccount]::Check($S.Account, $S.New)
+        if ($r -ne 0) { Stop-Failed "the password was reset, but Windows does not accept the new one (error $r)" }
+    }
+
+    if ($change) {
+        $locked = -not $S.Before.UserMayChangePassword
+        if ($locked -and $S.Mode -cnotlike '*-unlock*') {
+            Stop-Refused '"User may not change password" is on: change-unlock lifts it, only with the owner''s OK'
+        }
+        $r = $null
+        try {
+            if ($locked) {
+                $S.Stage = 'lifting "User may not change password"'
+                $S.FlagTouched = $true
+                Set-LocalUser -Name $S.Account -UserMayChangePassword $true
+            }
+            $S.Stage = 'changing the password'
+            $S.Password = 'UNKNOWN (the change may have taken effect)'
+            $r = [ShopPcAccount]::Change($S.Account, $S.Cur, $S.New)
+            if ($r -eq 0) {
+                $S.Password = 'CHANGED to the new one'
+                Say 'password changed'
+            }
+        } finally {
+            if ($S.FlagTouched) {
+                try {
+                    Set-LocalUser -Name $S.Account -UserMayChangePassword $false
+                } catch {
+                    if (Test-LastAdministrator $_) {
+                        $S.FlagTolerated = $true
+                        Say "NOTE: Windows did not put `"User may not change password`" back: it refuses for the only enabled administrator (1322). $(Get-Reason $_)"
+                    } else {
+                        $S.FlagProblem = Get-Reason $_
+                        Say "`"User may not change password`" could not be put back: $($S.FlagProblem)"
+                    }
+                }
+            }
+        }
+        if ($r -ne 0) {
+            # The error alone does not prove that nothing changed: ask Windows
+            $S.Stage = 'checking which password is valid'
+            if ([ShopPcAccount]::Check($S.Account, $S.Cur) -eq 0) { $S.Password = 'not changed' }
+            Stop-Failed "Windows did not confirm the password change (error $r)"
+        }
+        $S.Stage = 'checking the new password with Windows'
+        $r = [ShopPcAccount]::Check($S.Account, $S.New)
+        if ($r -ne 0) { Stop-Failed "the password was changed, but Windows does not accept the new one (error $r)" }
+    }
+
+    if ($signin) {
+        $key = 'DefaultPassword'
+        $S.Stage = 'storing the sign-in secret'
+        $S.Secret = 'UNKNOWN (the store may have taken effect)'
+        if ($S.New) { $r = [ShopPcAccount]::Store($key, $S.New) } else { $r = [ShopPcAccount]::Store($key, $S.Cur) }
+        if ($r -ne 0) { Stop-Failed "the sign-in secret was not confirmed as stored (error $r)" }
+        $S.Stage = 'reading the sign-in secret back'
+        $S.Secret = 'UNKNOWN (stored, not read back)'
+        if ($S.New) { $r = [ShopPcAccount]::Matches($key, $S.New) } else { $r = [ShopPcAccount]::Matches($key, $S.Cur) }
+        if ($r -ne 0) { Stop-Failed "the stored sign-in secret could not be confirmed (result $r)" }
+        $S.Secret = 'stored and read back'
+
+        $S.Stage = 'writing Winlogon'
+        foreach ($name in 'DefaultPassword', 'AutoLogonCount') {
+            # Only "it is not there" is fine; any error of the removal ends the run
+            if (@((Get-Item -LiteralPath $W).Property) -contains $name) {
+                $S.Stage = "writing Winlogon (removing $name)"
+                Remove-ItemProperty -LiteralPath $W -Name $name
+            }
+        }
+        $S.Stage = 'writing Winlogon'
+        New-ItemProperty -LiteralPath $W -Name DefaultUserName -Value $S.Account -PropertyType String -Force | Out-Null
+        New-ItemProperty -LiteralPath $W -Name DefaultDomainName -Value '.' -PropertyType String -Force | Out-Null
+        New-ItemProperty -LiteralPath $W -Name AutoAdminLogon -Value '1' -PropertyType String -Force | Out-Null
+
+        $S.Stage = 'reading Winlogon back'
+        $now = Get-Winlogon
+        $wrong = @()
+        if ($now.Auto -cne '1') { $wrong += 'AutoAdminLogon' }
+        if ($now.User -cne $S.Account) { $wrong += 'DefaultUserName' }
+        if ($now.Domain -cne '.') { $wrong += 'DefaultDomainName' }
+        if ($now.Readable) { $wrong += 'DefaultPassword (readable)' }
+        if ($now.Count) { $wrong += 'AutoLogonCount' }
+        if ($wrong) { Stop-Failed "not as set: $($wrong -join ', ')" }
+    }
+    $ok = $true
+} catch {
+    if ($S.Kind) { $text = $_.Exception.Message } else { $S.Kind = 'FAILED'; $text = Get-Reason $_ }
+    Say "$($S.Kind), stage: $($S.Stage): $text"
 }
-$r = [AL]::Store('DefaultPassword', $pw)
-$cur = $null; $new = $null; $pw = $null
-if ($r -ne 0) { "FAILED: storing the secret, error $r; automatic sign-in was not set"; exit 1 }
-$w = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-Remove-ItemProperty $w -Name DefaultPassword -ErrorAction SilentlyContinue
-Remove-ItemProperty $w -Name AutoLogonCount -ErrorAction SilentlyContinue
-New-ItemProperty $w -Name DefaultUserName -Value adminusr -PropertyType String -Force | Out-Null
-New-ItemProperty $w -Name DefaultDomainName -Value '.' -PropertyType String -Force | Out-Null
-New-ItemProperty $w -Name AutoAdminLogon -Value '1' -PropertyType String -Force | Out-Null
-$p = Get-ItemProperty $w
-"autologon=$($p.AutoAdminLogon) user=$($p.DefaultUserName) domain=$($p.DefaultDomainName) readable password in registry=$([bool]$p.DefaultPassword)"
-"password last set: $((Get-LocalUser adminusr).PasswordLastSet)"
+
+$complete = Write-State
+if ($ok -and -not $complete) { $ok = $false; $S.Kind = 'FAILED'; Say 'FAILED, stage: reading the final state' }
+if ($ok -and $S.FlagProblem) {
+    $ok = $false; $S.Kind = 'FAILED'
+    Say "FAILED, stage: putting `"User may not change password`" back: $($S.FlagProblem)"
+}
+$S.Cur = $null; $S.New = $null
+if ($ok) { Say "RESULT: OK $($S.Mode)"; exit 0 }
+Say "RESULT: $($S.Kind)"
+exit 1
