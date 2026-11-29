@@ -1,0 +1,364 @@
+"""The shop PC skill's autologon.ps1 (#141) in Windows PowerShell 5.1.
+
+Every mode runs for real on a disposable account that the test removes, with the runner's own
+Winlogon values and LSA secret put back and compared. Each failing step runs against fakes of the
+account calls and a registry key of the test's own, so nothing of the runner changes there.
+"""
+
+from __future__ import annotations
+
+import secrets
+import winreg
+
+import pytest
+from shop_pc_harness import (
+    SKILL,
+    WINLOGON,
+    Account,
+    LsaSecret,
+    b64,
+    new_password,
+    powershell,
+    read_values,
+    run_piped,
+    write_values,
+)
+
+SCRIPT = (SKILL / "autologon.ps1").read_text(encoding="utf-8")
+VALUES = ("AutoAdminLogon", "DefaultUserName", "DefaultDomainName", "DefaultPassword", "AutoLogonCount")
+
+
+def _run(account: str, mode: str, current: str | None = None, new: str | None = None, **kwargs):
+    lines = [account, mode, b64(current) if current else "-", b64(new) if new else "-", "END"]
+    code, out, err = run_piped(kwargs.pop("script", SCRIPT), lines, **kwargs)
+    for secret in (current, new):
+        if secret:
+            assert secret not in out + err and b64(secret) not in out + err
+    return code, out
+
+
+# --- every mode, on a real disposable account ---------------------------------------------------
+
+
+@pytest.fixture
+def account():
+    user = Account()
+    try:
+        yield user
+    finally:
+        user.remove()
+
+
+@pytest.fixture
+def machine():
+    """The runner's Winlogon values and LSA secret: cleared for the test, then put back and compared."""
+    lsa = LsaSecret()
+    before, secret = read_values(winreg.HKEY_LOCAL_MACHINE, WINLOGON, VALUES), lsa.read()
+    try:
+        write_values(winreg.HKEY_LOCAL_MACHINE, WINLOGON, dict.fromkeys(VALUES))
+        lsa.write(None)
+        yield lsa
+    finally:
+        write_values(winreg.HKEY_LOCAL_MACHINE, WINLOGON, before)
+        lsa.write(secret)
+    assert read_values(winreg.HKEY_LOCAL_MACHINE, WINLOGON, VALUES) == before and lsa.read() == secret
+
+
+def _winlogon() -> dict:
+    found = read_values(winreg.HKEY_LOCAL_MACHINE, WINLOGON, VALUES)
+    return {name: value[0] if value else None for name, value in found.items()}
+
+
+def _signin_is_on(account: Account, lsa: LsaSecret, password: str) -> None:
+    assert _winlogon() == {"AutoAdminLogon": "1", "DefaultUserName": account.name, "DefaultDomainName": ".",
+                           "DefaultPassword": None, "AutoLogonCount": None}
+    assert lsa.read() == password.encode("utf-16-le")
+
+
+def test_check_changes_nothing_and_reports_the_state(account, machine):
+    code, out = _run(account.name, "check")
+    assert code == 0 and out.rstrip().endswith("RESULT: OK check"), out
+    for part in ("PasswordLastSet", "user may change password", "password expires", "maximum password age", "Winlogon"):
+        assert part in out
+    assert account.accepts(account.password) and machine.read() is None
+    assert all(value is None for value in _winlogon().values())
+
+
+def test_signin_stores_the_secret_and_no_readable_password(account, machine):
+    write_values(winreg.HKEY_LOCAL_MACHINE, WINLOGON, {
+        "DefaultPassword": ("stale", winreg.REG_SZ), "AutoLogonCount": (3, winreg.REG_DWORD)})
+    code, out = _run(account.name, "signin", account.password)
+    assert code == 0 and out.rstrip().endswith("RESULT: OK signin"), out
+    _signin_is_on(account, machine, account.password)
+
+
+@pytest.mark.parametrize("signin", [False, True])
+def test_change(account, machine, signin):
+    mode, new = "change-signin" if signin else "change", new_password()
+    code, out = _run(account.name, mode, account.password, new)
+    assert code == 0 and out.rstrip().endswith(f"RESULT: OK {mode}"), out
+    assert "password changed" in out
+    assert account.accepts(new) and not account.accepts(account.password)
+    if signin:
+        _signin_is_on(account, machine, new)
+    else:
+        assert machine.read() is None and _winlogon()["AutoAdminLogon"] is None
+
+
+@pytest.mark.parametrize("signin", [False, True])
+def test_change_unlock_puts_the_setting_back(account, machine, signin):
+    account.lock_flag()
+    mode, new = "change-unlock-signin" if signin else "change-unlock", new_password()
+    code, out = _run(account.name, mode, account.password, new)
+    assert code == 0, out
+    assert account.accepts(new) and not account.may_change()
+    if signin:
+        _signin_is_on(account, machine, new)
+
+
+@pytest.mark.parametrize("signin", [False, True])
+def test_reset_needs_no_current_password_and_no_unlock(account, machine, signin):
+    account.lock_flag()
+    mode, new = "reset-signin" if signin else "reset", new_password()
+    code, out = _run(account.name, mode, None, new)
+    assert code == 0 and out.rstrip().endswith(f"RESULT: OK {mode}"), out
+    assert account.accepts(new) and not account.may_change()
+    if signin:
+        _signin_is_on(account, machine, new)
+
+
+def test_a_wrong_current_password_changes_nothing(account, machine):
+    code, out = _run(account.name, "change-signin", new_password(), new_password())
+    assert code == 1 and "REFUSED" in out and "nothing was changed" in out
+    assert out.rstrip().endswith("RESULT: REFUSED")
+    assert account.accepts(account.password) and machine.read() is None
+
+
+def test_a_locked_account_is_not_unlocked_without_the_mode(account, machine):
+    account.lock_flag()
+    code, out = _run(account.name, "change", account.password, new_password())
+    assert code == 1 and "change-unlock" in out and out.rstrip().endswith("RESULT: REFUSED")
+    assert account.accepts(account.password) and not account.may_change()
+
+
+@pytest.mark.parametrize("mode", ["change", "reset"])
+def test_a_password_alone_is_not_changed_under_an_automatic_sign_in(account, machine, mode):
+    assert _run(account.name, "signin", account.password)[0] == 0
+    current = account.password if mode == "change" else None
+    code, out = _run(account.name, mode, current, new_password())
+    assert code == 1 and f"{mode}-signin" in out and out.rstrip().endswith("RESULT: REFUSED")
+    _signin_is_on(account, machine, account.password)
+
+
+def test_no_password_reaches_the_powershell_event_log(account, machine):
+    """Module and script block logging on: the reset must not leave the password in events 4103/4104.
+    The control shows that ConvertTo-SecureString does."""
+    policies = r"SOFTWARE\Policies\Microsoft\Windows\PowerShell"
+    existed = powershell(f"Test-Path 'HKLM:\\{policies}'") == "True"
+    assert not existed, "the runner already has a PowerShell policy: this test would overwrite it"
+    new, control = new_password(), "Cc3!" + secrets.token_hex(8)
+    try:
+        powershell(f"""$ErrorActionPreference='Stop'; $p = 'HKLM:\\{policies}'
+New-Item "$p\\ModuleLogging\\ModuleNames" -Force | Out-Null; New-Item "$p\\ScriptBlockLogging" -Force | Out-Null
+New-ItemProperty "$p\\ModuleLogging" EnableModuleLogging -Value 1 -PropertyType DWord | Out-Null
+New-ItemProperty "$p\\ModuleLogging\\ModuleNames" '*' -Value '*' -PropertyType String | Out-Null
+New-ItemProperty "$p\\ScriptBlockLogging" EnableScriptBlockLogging -Value 1 -PropertyType DWord | Out-Null""")
+        powershell("ConvertTo-SecureString $env:CONTROL -AsPlainText -Force | Out-Null", CONTROL=control)
+        code, out = _run(account.name, "reset", None, new)
+        assert code == 0, out
+    finally:
+        powershell(f"$ErrorActionPreference='Stop'; Remove-Item 'HKLM:\\{policies}' -Recurse")
+    found = powershell("""$ErrorActionPreference='Stop'
+$filter = @{ LogName='Microsoft-Windows-PowerShell/Operational'; Id=4103,4104; StartTime=(Get-Date).AddMinutes(-10) }
+$text = (Get-WinEvent -FilterHashtable $filter | ForEach-Object { $_.Message }) -join ' '
+"$($text.Contains($env:CONTROL)) $($text.Contains($env:NEWPW)) $($text.Contains($env:NEWB64))"
+""", CONTROL=control, NEWPW=new, NEWB64=b64(new))
+    assert found == "True False False"
+
+
+# --- a failure at each step, against fakes -------------------------------------------------------
+
+FAKES = """
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic;
+public static class ShopPcAccount {
+  public static Queue<int> Checks = new Queue<int>();
+  public static int ChangeResult = 0, StoreResult = 0, MatchResult = 0;
+  public static bool ChangeThrows = false, StoreThrows = false;
+  public static int Check(string u, string p) { return Checks.Count > 0 ? Checks.Dequeue() : 0; }
+  public static int Change(string u, string o, string n) {
+    if (ChangeThrows) throw new InvalidOperationException("change broke for " + n); return ChangeResult; }
+  public static int Store(string k, string v) {
+    if (StoreThrows) throw new InvalidOperationException("store broke"); return StoreResult; }
+  public static int Matches(string k, string v) { return MatchResult; }
+  public static long MaxPasswordAgeSeconds() { return 0xFFFFFFFFL; }
+}
+'@
+$global:MayChange = $true
+$global:Reads = 0
+function Get-LocalUser { param($Name)
+    $global:Reads++
+    [pscustomobject]@{ Name = $Name; UserMayChangePassword = $global:MayChange
+                       PasswordLastSet = [datetime]'2020-01-02 03:04:05'; PasswordExpires = $null } }
+function Set-LocalUser { param($Name, $Password, $UserMayChangePassword)
+    if ($null -ne $UserMayChangePassword) { $global:MayChange = $UserMayChangePassword } }
+"""
+
+
+class Faked:
+    def __init__(self, tmp_path) -> None:
+        self.tmp = tmp_path
+        self.key = r"Software\remoteos-test-" + secrets.token_hex(6)
+        winreg.CloseKey(winreg.CreateKey(winreg.HKEY_CURRENT_USER, self.key))
+        original = "HKLM:\\" + WINLOGON
+        assert original in SCRIPT
+        self.script = SCRIPT.replace(original, "HKCU:\\" + self.key)
+        self.current, self.new = new_password(), new_password()
+
+    def signin_on(self, user: str = "someone") -> None:
+        write_values(winreg.HKEY_CURRENT_USER, self.key, {
+            "AutoAdminLogon": ("1", winreg.REG_SZ), "DefaultUserName": (user, winreg.REG_SZ),
+            "DefaultDomainName": (".", winreg.REG_SZ)})
+
+    def run(self, mode: str, prelude: str = "") -> tuple[int, str]:
+        current = None if mode.startswith("reset") else self.current
+        new = None if mode == "signin" else self.new
+        return _run("someone", mode, current, new, script=self.script, tmp_path=self.tmp, prelude=FAKES + prelude)
+
+    def values(self) -> dict:
+        return read_values(winreg.HKEY_CURRENT_USER, self.key, VALUES)
+
+
+@pytest.fixture
+def faked(tmp_path):
+    case = Faked(tmp_path)
+    try:
+        yield case
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, case.key)
+
+
+LOCKED = "$global:MayChange = $false\n"
+THROW_ON_PASSWORD = "function Set-LocalUser { param($Name, $Password) throw 'policy said no' }\n"
+THROW_ON_LIFT = ("function Set-LocalUser { param($Name, $Password, $UserMayChangePassword) "
+                 "if ($UserMayChangePassword) { throw 'lift broke' } }\n")
+
+
+def _put_back(error: str) -> str:
+    return LOCKED + ("function Set-LocalUser { param($Name, $Password, $UserMayChangePassword) "
+                     f"if ($UserMayChangePassword) {{ $global:MayChange = $true }} else {{ throw {error} }} }}\n")
+
+
+# (mode, what breaks, then what the output must say)
+FAILURES = [
+    ("reset", THROW_ON_PASSWORD, ["stage: resetting the password", "password: UNKNOWN"]),
+    ("reset-signin", "[ShopPcAccount]::Checks.Enqueue(1327)\n", ["was reset", "1327", "password: RESET"]),
+    ("change-unlock", LOCKED + THROW_ON_LIFT, ["stage: lifting", "password: not changed"]),
+    ("change", "[ShopPcAccount]::ChangeThrows = $true\n", ["stage: changing the password", "password: UNKNOWN"]),
+    ("change", "[ShopPcAccount]::ChangeResult = 2245\n", ["2245", "password: not changed"]),
+    ("change", "[ShopPcAccount]::ChangeResult = 1726\n0, 1326 | % { [ShopPcAccount]::Checks.Enqueue($_) }\n",
+     ["1726", "password: UNKNOWN"]),
+    ("change", "0, 1326 | % { [ShopPcAccount]::Checks.Enqueue($_) }\n",
+     ["password changed", "1326", "password: CHANGED"]),
+    ("signin", "[ShopPcAccount]::StoreThrows = $true\n", ["stage: storing the sign-in secret", "(LSA): UNKNOWN"]),
+    ("signin", "[ShopPcAccount]::StoreResult = 5\n", ["error 5", "(LSA): UNKNOWN"]),
+    ("signin", "[ShopPcAccount]::MatchResult = -1\n", ["stage: reading the sign-in secret back"]),
+    ("signin", "function New-ItemProperty { throw 'registry broke' }\n",
+     ["stage: writing Winlogon", "(LSA): stored and read back"]),
+    ("change-signin", "[ShopPcAccount]::StoreResult = 5\n", ["password changed", "password: CHANGED"]),
+    ("change-unlock", _put_back("'something else'"), ["password changed", "could not be put back", "now True"]),
+    ("change", "function Get-LocalUser { if ($global:Reads++ -gt 0) { throw 'read broke' } "
+               "[pscustomobject]@{ UserMayChangePassword = $true } }\n",
+     ["password changed", "password: CHANGED", "could not be read"]),
+]
+
+
+@pytest.mark.parametrize(("mode", "breaks", "says"), FAILURES)
+def test_a_failing_step_names_its_stage_and_the_state(faked, mode, breaks, says):
+    code, out = faked.run(mode, breaks)
+    assert code == 1 and out.rstrip().endswith("RESULT: FAILED"), out
+    for text in says:
+        assert text in out, out
+    assert "nothing was changed" not in out
+
+
+def test_add_type_failing_changes_nothing(faked):
+    code, out = _run("someone", "signin", faked.current, script=faked.script, tmp_path=faked.tmp,
+                     prelude="function Add-Type { throw 'no compiler' }\n")
+    assert code == 1 and "stage: loading the Windows functions" in out and "password: not changed" in out
+    assert all(value is None for value in faked.values().values())
+
+
+@pytest.mark.parametrize("error", [
+    "(New-Object ComponentModel.Win32Exception 1322)", "(New-Object InvalidOperationException 'last administrator')"])
+def test_the_last_administrator_error_is_tolerated_with_a_note(faked, error):
+    code, out = faked.run("change-unlock", _put_back(error))
+    assert code == 0 and out.rstrip().endswith("RESULT: OK change-unlock"), out
+    assert "NOTE" in out and "1322" in out and "now True" in out
+
+
+def test_the_setting_is_put_back_when_the_change_throws(faked):
+    code, out = faked.run("change-unlock", LOCKED + "[ShopPcAccount]::ChangeThrows = $true\n")
+    assert code == 1 and "stage: changing the password" in out and "now False" in out
+
+
+def test_a_failure_after_the_change_warns_about_the_old_secret(faked):
+    faked.signin_on()
+    code, out = faked.run("change-signin", "0, 1327 | % { [ShopPcAccount]::Checks.Enqueue($_) }\n")
+    assert code == 1 and "still ON" in out and "OLD secret" in out and "do not restart" in out
+    assert "was not set" not in out
+
+
+def test_another_account_s_sign_in_is_not_called_stale(faked):
+    faked.signin_on("other")
+    code, out = faked.run("change")
+    assert code == 0 and "OLD secret" not in out, out
+
+
+@pytest.mark.parametrize("name", ["DefaultPassword", "AutoLogonCount"])
+def test_a_value_that_cannot_be_removed_is_a_failure(faked, name):
+    write_values(winreg.HKEY_CURRENT_USER, faked.key, {name: ("1", winreg.REG_SZ)})
+    for remove in ("throw 'denied'", ""):  # an error, then a removal that silently does nothing
+        code, out = faked.run("signin", f"function Remove-ItemProperty {{ {remove} }}\n")
+        assert code == 1 and out.rstrip().endswith("RESULT: FAILED") and name in out, out
+
+
+def test_a_winlogon_value_that_did_not_stick_is_a_failure(faked):
+    code, out = faked.run("signin", """function New-ItemProperty { param([Parameter(Position=0)]$LiteralPath, $Name,
+    $Value, $PropertyType, [switch]$Force)
+    if ($Name -ne 'DefaultUserName') {
+        Microsoft.PowerShell.Management\\New-ItemProperty $LiteralPath -Name $Name -Value $Value `
+            -PropertyType $PropertyType -Force } }
+""")
+    assert code == 1 and "DefaultUserName" in out and out.rstrip().endswith("RESULT: FAILED"), out
+
+
+@pytest.mark.parametrize("lines", [
+    ["someone", "change", "QQ==", "Qg=="],  # no END: a cut transfer must never set half a password
+    ["someone", "change", "QQ==", "Qg"], ["someone", "change", "not base64!", "Qg==", "END"],
+    ["someone", "change", "QQ==", "-", "END"], ["someone", "change", "-", "Qg==", "END"],
+    ["someone", "reset", "QQ==", "Qg==", "END"], ["someone", "signin", "QQ==", "Qg==", "END"],
+    ["someone", "check", "QQ==", "-", "END"], ["someone", "unlock", "QQ==", "Qg==", "END"],
+    ["some'one", "check", "-", "-", "END"], ["someone", "change", "QQ==", "/w==", "END"],
+    ["someone", "reset", "-", "QQo=", "END"], [],
+])
+def test_bad_input_is_refused_with_nothing_changed(faked, lines):
+    code, out, _ = run_piped(faked.script, lines, faked.tmp, FAKES)
+    assert code == 1 and "nothing was changed" in out and out.rstrip().endswith("RESULT: REFUSED"), out
+    assert all(value is None for value in faked.values().values())
+
+
+def test_an_error_text_never_shows_a_password(faked):
+    code, out = faked.run("change", "[ShopPcAccount]::ChangeThrows = $true\n")  # its message holds the new password
+    assert code == 1 and "change broke" in out and faked.new not in out
+
+
+def test_the_expiry_is_reported_as_a_warning(faked):
+    code, out = faked.run("signin", """function Get-LocalUser { [pscustomobject]@{ UserMayChangePassword = $true
+    PasswordLastSet = Get-Date; PasswordExpires = (Get-Date).AddDays(42) } }
+""")
+    assert code == 0 and "WARNING" in out and "expires" in out, out
+
+
+def test_the_script_is_ascii():
+    assert SCRIPT.isascii()  # Windows PowerShell 5.1 reads a BOM-less file in the ANSI page
