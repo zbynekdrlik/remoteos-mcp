@@ -47,8 +47,10 @@ No more SSH quoting hell or headless session limitations.
 ## What the installer does
 
 The line above downloads and runs the OS's installer (`install.ps1`, `install-linux.sh`, `install.sh`).
-On its own an installer does not register the computer with dev1. On Windows, the
-installer needs an admin PowerShell and checks it before it changes anything. From a normal window it relaunches itself elevated (one UAC prompt). It stops with
+On its own an installer does not register the computer with dev1. On Windows, both the enroll line and
+the installer need an admin PowerShell, and each makes the same checks before it changes anything. From a
+normal window it relaunches itself elevated (one UAC prompt); `REMOTEOS_MCP_REF` and `REMOTEOS_MCP_RING`
+(`stable` or `canary`, anything else is refused) go with it. It stops with
 `nothing was changed on this box` instead when it runs as a non-admin account over SSH, from a
 program with no console input (e.g. an agent's Shell tool), with an explicit
 `REMOTEOS_MCP_AUTH_KEY` (it never crosses the elevation), or when even the relaunch is not
@@ -698,7 +700,7 @@ owner reconnected it. Now:
 | See the machines | `remoteos-gateway machine list` (keys masked, org and `sleep on/off/occasional` per machine, counts per org) and `~/.local/state/remoteos-gateway/machines-status.json`. |
 
 **One company per project (#105).** Every machine belongs to one company: `org` in the key store,
-`nlmedia` or `slovnormal` (Slovnormal / Pekárova žena); `machine list` shows which box is which.
+`nlmedia` or `slovnormal`; `machine list` shows which box is which.
 Any other value is refused.
 
 - `sync-configs` refuses the whole run, changing nothing, when a project's machines belong to two

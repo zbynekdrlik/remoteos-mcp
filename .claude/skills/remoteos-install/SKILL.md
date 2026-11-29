@@ -1,8 +1,8 @@
 ---
 name: remoteos-install
 description: >
-  How to install, upgrade, or redeploy remoteos-mcp on any managed machine
-  (Windows, macOS, Linux). Use when: installing on a new machine, upgrading
+  How to add, upgrade, reinstall or recover remoteos-mcp on any managed machine
+  (Windows, macOS, Linux). Use when: adding a new machine (the enroll line), upgrading
   after a source push, diagnosing a service that won't start, or fixing a
   Windows firewall/network issue.
 triggers:
@@ -17,6 +17,14 @@ triggers:
 
 # RemoteOS Install / Upgrade Procedures
 
+## A NEW gateway machine: the enroll line, never a plain installer
+
+Use the README's enroll line for its OS (`README.md`, "One-command onboarding"): `enroll.ps1`, `enroll-linux.sh` or
+`enroll.sh`. It runs the same installer AND registers the box with dev1; then `remoteos-gateway enroll-list` and
+`enroll-accept` finish it. **A plain install line never registers the box**, so on a new one dev1 waits for a
+registration that cannot come. The plain lines below are only for reinstalling or recovering a box that is
+already in the gateway. A Slovnormal shop PC: the `slovnormal-shop-pc` skill.
+
 ## The golden rule — always use the one-liner installer
 
 NEVER run ad-hoc `pip install` or other manual commands. The installer is the single source of truth.
@@ -29,9 +37,9 @@ NEVER run ad-hoc `pip install` or other manual commands. The installer is the si
 - `SelfUpgrade did not start`: the box was installed before 0.7.0.dev39 (no drop-in, no task). Run its installer once.
 - camera-box cams (read-only root) stay on camera-box's provisioning.
 
-**SSH is break-glass:** the one-liners below over SSH, only for a first install or a box whose server is down. Never through the agent's own MCP Shell: on Linux that run is inside `remoteos-mcp.service`, whose restart would kill it half-way, so the installer (and the uninstaller) refuses with "nothing was changed".
+**SSH is break-glass:** the one-liners below over SSH, only to reinstall or recover a box whose server is down. Never through the agent's own MCP Shell: on Linux that run is inside `remoteos-mcp.service`, whose restart would kill it half-way, so the installer (and the uninstaller) refuses with "nothing was changed".
 
-## Windows
+## Windows (reinstall or recovery only)
 
 ```powershell
 irm https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/install.ps1 | iex
@@ -65,7 +73,7 @@ The installer's firewall rule allows TCP 8092 on **all** profiles (`-Profile Any
 Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private
 ```
 
-## macOS
+## macOS (reinstall or recovery only)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/install.sh | bash
@@ -73,7 +81,7 @@ curl -fsSL https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/insta
 
 Service runs as a LaunchAgent (`com.remoteos-mcp`). Since 0.7.0.dev32 (#12) the plist hands the server the key in `EnvironmentVariables` (`REMOTEOS_AUTH_KEY`), never in `ProgramArguments`; the plist and `~/.remoteos-mcp/config.json` are mode 600. The key precedence is the Linux one (explicit `REMOTEOS_MCP_AUTH_KEY`, else the running plist's, else `config.json`, else new). The installer never prints the key.
 
-## Linux
+## Linux (reinstall or recovery only)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/install-linux.sh | sudo bash

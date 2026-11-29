@@ -1,106 +1,210 @@
 ---
 name: slovnormal-shop-pc
-description: The full setup of a Slovnormal shop PC (pokladňa, Pekárova žena or Farmárske fajnoty), from the enroll line to the checks after the restart. Use when the owner adds a new predajňa/pokladňa PC ("pridaj počítač", "link na github pre pc predajna ...") or asks whether such a PC is fully set up (RustDesk, optimization, rename, password, automatic sign-in).
+description: The full setup of a Slovnormal shop PC (pokladňa), from the enroll line to the checks after the restart. Use when the owner adds a new predajňa/pokladňa PC ("pridaj počítač", "link na github pre pc predajna ...") or asks whether such a PC is fully set up (RustDesk, optimization, rename, password, automatic sign-in).
 ---
 
-# Slovnormal shop PC: the full setup
+# Shop PC: the full setup
 
-Owner, 29.11.2026: this list is written down so he never has to name the steps again. **Do every step
-without being asked.** Start the PC's ticket with the checklist below and tick each line with its
-evidence. "Added" means every line is done, not just the gateway entry. Examples: #137 (pjpoff), #138 (pjborzikff).
+The owner asked for this list so he never has to name the steps. **Do every step without being asked**, and
+ask for each OK it names. Start the PC's ticket with the checklist and tick each line with its evidence.
+"Added" means every line is done, not just the gateway entry.
+
+**This repo and its tickets are PUBLIC.** Never put these in a ticket, a commit, a PR, this skill or a script:
+shop, PC or account names, addresses, RustDesk IDs, shares, or what is weak on a PC. In public, write "done,
+read back". Facts go only to the owner, or into a private file on dev1 (`~/.claude/work-products/`, 0600).
+Passwords never go in chat, files, tickets or arguments: only `airuleset.py secret request` / `secret exec`.
+
+Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), `<shop>` (the shop code),
+`<SHOP>` (the same for secret names, letters, digits and `_` only).
 
 ## Checklist (copy it into the PC's ticket)
 
 - [ ] 1. Enroll line at the top of the ticket, URL sent to the owner
-- [ ] 2. Grants confirmed with the owner
-- [ ] 3. LAN address from mikrotik-pz
-- [ ] 4. enroll-accept, Shell checked as every granted project
+- [ ] 2. Grants and OKs confirmed with the owner (the automatic sign-in OK too)
+- [ ] 3. Final address confirmed
+- [ ] 4. enroll-accept with the approved grants, then `allow` for manual consumers, Shell checked for each
 - [ ] 5. Health: disk, RAM, antivirus
-- [ ] 6. Optimization + clean taskbar
-- [ ] 6a. Sleep and hibernation off, read back
+- [ ] 6. Optimization + clean taskbar, `RESULT: OK`
+- [ ] 6a. Idle sleep and hibernation off, read back
 - [ ] 7. Copilot removed
-- [ ] 8. RustDesk 1.3.8 + its own password
-- [ ] 9. Windows password of `adminusr` changed
+- [ ] 8. RustDesk 1.3.8 (hash checked) + its own password
+- [ ] 8a. SSH host key pinned, `check` mode OK
+- [ ] 9. Windows password of the admin account changed
 - [ ] 10. Old accounts checked
-- [ ] 11. Automatic sign-in
+- [ ] 11. Password expiry read, automatic sign-in set
 - [ ] 12. Renamed to the shop code, restarted
-- [ ] 13. Checked after the restart
+- [ ] 13. Checked after the restart, password expiry read again
 
 ## Steps
 
-1. **Enroll line.** Put the README's `enroll.ps1` line in the ticket body, at the top, and send the owner the
+1. **Enroll line.** Put the README's `enroll.ps1` line at the top of the ticket body and send the owner the
    ticket URL (he copies it in that PC's browser). Never the `install.ps1` line: it does not register the box.
    Wait in the background on `remoteos-gateway enroll-list`.
-2. **Grants.** Ask the owner in one question. pjpoff and pjborzikff got devbridge, david3 and remoteos-mcp.
-   gk gets a PC only if the owner says so. david3 is a manual consumer:
-   `remoteos-gateway allow david3@subdev <machine>`, then ask airuleset for the subdev config entry (airuleset
-   confirms with the owner itself) and check david3's `initialize` 200 in the access log (`grep -a`).
-3. **Address.** Ask mikrotik-pz; never scan the LAN. The shop standard is `10.78.<shop>.10` (static lease). The PC
-   may register on a temporary lease: use the final address (`--url http://<ip>:8092/mcp`).
-4. **Accept.** `remoteos-gateway enroll-accept <ref> --name win-<shop>-pokladna --org slovnormal --projects
-   devbridge,remoteos-mcp`. Then run a Shell `hostname` as each granted project (devbridge from its own account).
-5. **Health.** Disk model, `HealthStatus`, `disk` event 7 (bad block) count for 7 days, RAM, free space, the
-   antivirus that really runs (an ESET entry can be a leftover). Bad blocks: tell the owner, no chkdsk or
-   defrag, back up first, replace the SSD.
-6. **Optimization + taskbar.** Read the old values and put them on the ticket. Check that OneDrive is not signed
-   in (signed in = ask first, it may be the backup). Then run `optimize.ps1` through Shell (timeout 115 s):
-   High performance, no sleep or hibernation, WSearch/SysMain/DiagTrack off, no OneDrive or Edge autostart,
-   Edge background off, no animations or transparency; no weather/news, search box, Task View, Cortana,
-   People or Meet Now. It restarts explorer. OCR the screen: no weather or news. Leave PORTOS eKasa alone.
-   Other Store apps (Solitaire, Xbox...) are removed only if the owner says so. Farmárske fajnoty (FF) shops
-   get NO wallpaper.
-   **6a. Sleep off (owner, 29.11.2026).** A sleeping pokladňa cannot be reached. `optimize.ps1` turns sleep and
-   hibernation off; read them back afterwards (`powercfg /q SCHEME_CURRENT SUB_SLEEP`): sleep and hibernate are 0
-   for both AC and DC, and there is no `C:\hiberfil.sys`. The screen may still turn off.
+2. **Grants and OKs, in one question.** Which projects and manual consumers may reach the PC: only what the
+   owner names, never the grants of an earlier PC. Ask for the **automatic sign-in OK now**, before any
+   password work, and say that anyone at the PC then has an administrator session. Step 9 depends on it.
+3. **Address.** Ask mikrotik-pz; never scan the LAN. The PC may register on a temporary lease: use the final
+   address (`--url http://<ip>:8092/mcp`).
+4. **Accept, then allow.** `remoteos-gateway enroll-accept <ref> --name win-<shop>-pokladna --org slovnormal
+   --projects <the approved projects>`. Only AFTER it, for each approved manual consumer:
+   `remoteos-gateway allow <consumer> <machine>` (before it, the machine is unknown and `allow` refuses it).
+   Then ask airuleset for the consumer's config entry and check its `initialize` 200 in the access log
+   (`grep -a`). Run a Shell `hostname` as each granted project, from its own account.
+5. **Health.** Disk model, `HealthStatus`, `disk` event 7 (bad block) count for 7 days, RAM, free space, and
+   the antivirus that really runs (an installed entry can be a leftover). Bad blocks: tell the owner, no
+   chkdsk or defrag, back up first, replace the disk.
+6. **Optimization + taskbar.** Check that OneDrive is not signed in (signed in = ask first, it may be the
+   backup). Then, from the repo folder:
+
+   ```bash
+   remoteos-call <machine> Shell "$(cat .claude/skills/slovnormal-shop-pc/optimize.ps1)" --timeout 180
+   ```
+
+   It saves the old values, and which ones were absent, to a new file in `%ProgramData%\remoteos-shop-pc\` (it
+   stays on the PC; if saving fails, nothing is changed). It applies everything and restarts explorer, then
+   prints each line only after reading the setting back. Success = exit code 0 and `RESULT: OK, N settings read
+   back`. `RESULT: FAILED (n): ...` (exit 1) lists what did not stick: fix the cause, do not tick the line.
+   It sets: High performance, no idle sleep or hibernation, WSearch/SysMain/DiagTrack off, no OneDrive or Edge
+   autostart, Edge background off, no animations or transparency (`VisualFXSetting` alone changes only the
+   dialog's choice, so the effects themselves are set and read back), and no weather/news, search box,
+   Task View, Cortana, People or Meet Now. OCR the screen: no weather or news. Leave the cash register
+   software alone. Other Store apps and the wallpaper change only if the owner says so.
+   **6a. Sleep.** A sleeping PC cannot be reached. The script sets the standby AND hibernate timeouts to 0 for
+   AC and DC, then turns hibernation off, and reads all of it back. **Manual sleep is left as it is, on
+   purpose:** someone who picks Sleep in the menu or presses the sleep button still puts the PC to sleep, and
+   it stays unreachable until somebody wakes it. Tell the owner; hide that option only if he asks. The screen
+   may still turn off.
 7. **Copilot.** Read the `Microsoft Copilot` uninstall key (HKLM WOW6432Node): run its `copilot_setup.exe` with
    the key's arguments + `--force-uninstall` (exit 19 = removed; check that the key is gone), then set
    `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot` `TurnOffWindowsCopilot`=1. Check that Edge,
-   WebView2, Chrome and PORTOS are still installed.
-8. **RustDesk.** The official 1.3.8 release exe from GitHub: check the size against the release and the signer
-   (`CN=PURSLANE`; the status reads `UnknownError` on these PCs, refuse `HashMismatch` and `NotSigned`), run
-   `--silent-install`. Check: service Running/Automatic, `rs-ny.rustdesk.com:21116` reachable, `--get-id`. Its
-   own password per PC: `airuleset.py secret request RUSTDESK_<SHOP>_PW --ttl 3600 --persist
-   ~/.config/remoteos-gateway/rustdesk-<shop>.pw`, then `rustdesk.exe --password` through `secret exec`
-   (`Done!`). Put the ID on the ticket and in the report. Delete the downloaded exe.
-9. **Windows password of `adminusr` is always changed** (owner, 29.11.2026). The PC comes with the old
-   technician's password; a `PasswordLastSet` from the onboarding day does NOT prove it was changed. First check
-   what depends on it: services and tasks with their own account, IIS pools, COM `RunAs`, EFS files, and how
-   PORTOS runs. Say which password each form field wants: ask for the CURRENT and the NEW one in ONE form
-   (`secret request --ttl 3600 <SHOP>_SUCASNE <SHOP>_NOVE`, no `--persist`). The owner's own sheet may hold the
-   current one (mikrotik-pz keeps it): never read it and never ask a peer for the value. Change it old->new
-   with the step 11 command, which also sets the automatic sign-in. Run it BEFORE removing other
-   administrators in step 10. An admin reset is only the last resort below.
-   `adminusr` has "User may not change password" on (`net user adminusr`), so the change fails with error 5. Windows
-   refuses to turn it back on while `adminusr` is the only enabled administrator (error 1322, seen on pjborzikff
-   after `agrobranisko` was removed). Tell the owner BEFORE the change that it may stay off, and pass `unlock` only
-   with his OK. Never enable another administrator just to get around it.
-   If nobody knows the current password (pjpoff): stop after a refused value, do not try more. Check what a
-   reset could lose (Credential Manager, certificates with private keys, EFS, PIN, the Chrome/Edge `Login Data`
-   size, services and tasks; counts and sizes only), tell the owner that saved browser passwords and sign-ins
-   may go, and only with his OK for that PC run `set-autologon.sh <ip> - <SHOP>_NOVE reset`. The reset does not
-   need "User may not change password" lifted.
+   WebView2, the other browsers and the cash register software are still installed.
+8. **RustDesk 1.3.8.** Download the official release exe into a NEW, EMPTY folder and compare its SHA-256
+   BEFORE running it. Run this as one script through Shell:
+
+   ```powershell
+   $ErrorActionPreference = 'Stop'
+   $ProgressPreference = 'SilentlyContinue'
+   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+   $dir = Join-Path $env:ProgramData ('rustdesk-' + [Guid]::NewGuid().ToString('N'))
+   New-Item -ItemType Directory -Path $dir | Out-Null
+   icacls $dir /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+   if ($LASTEXITCODE -ne 0) { throw "icacls: $LASTEXITCODE" }
+   $exe = Join-Path $dir 'rustdesk-1.3.8-x86_64.exe'
+   Invoke-WebRequest -UseBasicParsing -OutFile $exe -Uri 'https://github.com/rustdesk/rustdesk/releases/download/1.3.8/rustdesk-1.3.8-x86_64.exe'
+   $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+   if ($hash -ne '283557E80EE96139C66400B5302B33ACAD09CB00F88333660DB3E1D977ABF9AB') { throw "REFUSED: SHA-256 $hash, the file was not run" }
+   $signature = Get-AuthenticodeSignature -LiteralPath $exe
+   "SHA-256 ok; signature: $($signature.Status), $($signature.SignerCertificate.Subject)"
+   if ('HashMismatch', 'NotSigned' -contains "$($signature.Status)") { throw 'REFUSED: signature, the file was not run' }
+   Start-Process -FilePath $exe -ArgumentList '--silent-install'
+   ```
+
+   **What the hash proves.** It was computed on dev1 on 29.11.2026 from that GitHub release URL (22,251,648
+   bytes). GitHub publishes no digest for this asset and the release has no checksum file. So a match proves
+   that this PC got the same bytes GitHub served us that day. It does not prove that RustDesk's own build or
+   release account was sound, or that the file had not been replaced between February 2025 and that day. The
+   size, the signer's name or an `UnknownError` signature status prove less, so none of them replaces the hash.
+
+   Check: the service is Running and Automatic, `rs-ny.rustdesk.com:21116` is reachable, and `--get-id` answers
+   (give the ID to the owner privately). Then delete the download folder.
+
+   **Its password: a known limitation, so stop here without an exception.** RustDesk 1.3.8 documents one
+   way to set a permanent password from a script, `rustdesk.exe --password <value>`. While it runs, the password
+   is in that process's command line. Process auditing or security software on the PC can record it. Its
+   source (`core_main.rs`) reads no password from stdin, a file or the environment. The internal named pipe and
+   `--import-config` are undocumented, so do not use them. This step needs the **owner's explicit exception**
+   to the rule "no password in an argument". Without it, the owner sets the password himself in RustDesk
+   (Settings, Security). Each PC gets its own password; it goes through `secret request`, never chat.
+
+   **8a. SSH host key (before any password).** Read the PC's public host key over MCP, the channel that is
+   already trusted (never with `ssh-keyscan`: that trusts whoever answers), and keep it in its own file:
+
+   ```bash
+   mkdir -p ~/.config/remoteos-shop-pc
+   remoteos-call <machine> Shell 'Get-Content -Raw "$env:ProgramData\ssh\ssh_host_ed25519_key.pub"' \
+       > ~/.config/remoteos-shop-pc/<shop>.pub
+   S=.claude/skills/slovnormal-shop-pc/set-autologon.sh
+   K=~/.config/remoteos-shop-pc/<shop>.pub
+   $S check <ip> <account> "$K"
+   ```
+
+   `set-autologon.sh` accepts only that key (its own known_hosts, `StrictHostKeyChecking=yes`). `check` changes
+   nothing: it proves the SSH login and prints the password dates, the expiry, the policy's maximum password
+   age, "User may change password" and Winlogon. It must end with `RESULT: OK check`. If the host key does not
+   match later, stop and find out why: never read it again just to get past the error.
+9. **The admin account's Windows password is always changed.** A `PasswordLastSet` from the onboarding day does
+   NOT prove that it was. First check what depends on it: services and tasks with their own account, IIS pools, COM
+   `RunAs`, EFS files, and how the cash register software runs. Ask for the CURRENT and the NEW password in ONE
+   form that says which is which (`secret request --ttl 3600 <SHOP>_SUCASNE <SHOP>_NOVE`, no `--persist`). Never
+   read the owner's own password list, and never ask a peer for a value. Run the change BEFORE step 10. Use the
+   mode table below: a mode ending in `-signin` **only with the sign-in OK from step 2**, else the plain one.
+   - **The current password is known:** `change-signin` (or `change`).
+   - **"User may not change password" is on:** `check` shows it, and the plain change refuses with nothing
+     changed. Windows can refuse to put that setting back while this is the only enabled administrator
+     (error 1322). Tell the owner BEFORE the change that it may stay off; use `change-unlock-signin` (or
+     `change-unlock`) only with his OK. Never enable another administrator to get around it.
+   - **Nobody knows the current one:** stop after one refused value, do not try more. Check what a reset could
+     lose (Credential Manager, certificates with private keys, EFS, PIN, the size of the browsers' `Login Data`,
+     services and tasks; counts and sizes only). Tell the owner that saved browser passwords and sign-ins
+     may be lost. Only with his OK for that PC use `reset-signin` (or `reset`). It needs no unlock.
+   - The automatic sign-in is already on: a password-only mode is refused, because it would leave the old
+     secret. With the sign-in OK use the `-signin` mode.
 10. **Old accounts.** List the enabled local accounts, the administrators (`net localgroup Administrators`:
     `Get-LocalGroupMember` fails on an orphaned SID), and what runs as each account (services, tasks). Show the
-    owner each account that is not `adminusr`, and remove it only after he says yes to that account. Refuse if
-    it has a profile or anything still runs as it (disabled OneDrive tasks do not count). Old profile folders
-    (`C:\Users\<name>`) are data: never delete them without his OK. Check shares too (pjpoff had `C:\Users`
-    shared to Everyone): report them, do not change them.
-11. **Automatic sign-in.** The MCP server starts only when `adminusr` signs in, so without this a restarted PC
-    stays unreachable. The owner approved it on pjborzikff and pjpoff knowing that anyone at the PC then has
-    an administrator account; for another PC, ask. Only ONE form can be open at a time. With the values from
-    step 9, run (one `secret exec` per name, nested; `A` = `~/devel/airuleset/airuleset.py`):
-    `python3 $A secret exec <SHOP>_SUCASNE -- python3 $A secret exec <SHOP>_NOVE --
-    .claude/skills/slovnormal-shop-pc/set-autologon.sh <ip> <SHOP>_SUCASNE <SHOP>_NOVE`.
-    Without the last argument it only sets the sign-in, with the current password. Expect `password changed`
-    and `autologon=1 ... readable password in registry=False`. A wrong current password prints `REFUSED ...
-    nothing was changed`. Do not put the password in an argument or in the registry, and do not use
-    Sysinternals Autologon (it takes the password as an argument). After a later change, run it again.
-12. **Rename + restart.** First check SSH with dev1's key (`ssh -o BatchMode=yes adminusr@<ip> hostname`), domain
-    membership, shares and SMB sessions, and services under a local account. `Rename-Computer -NewName <shop>`
-    (e.g. `pjborzikff`). The restart needs the owner's OK for that PC each time; with a failing disk, back up the
-    data first. Set up automatic sign-in (step 11) before the restart, so the same restart proves it.
+    owner privately each account that is not `<account>`, and remove it only after he says yes to that account.
+    Refuse if it has a profile or anything still runs as it (disabled OneDrive tasks do not count). Old profile
+    folders are data: never delete them without his OK. Check the shares too: report them to the owner
+    privately, do not change them.
+11. **Automatic sign-in** (only with the OK from step 2). The MCP server starts only when `<account>` signs in,
+    so without this a restarted PC stays unreachable. First **read the expiry** with `check`: `STATE password
+    expires` and the policy's maximum age. An expired password stops the automatic sign-in. If there is a date,
+    tell the owner; change the expiry or the policy only with his OK. If step 9 used a `-signin` mode, this is
+    already done: read it back with `check`. Otherwise run `signin` with the valid password. Never put the
+    password in an argument or in the registry, and do not use Sysinternals Autologon (it takes the password
+    as an argument). After any later password change, run a `-signin` mode again.
+12. **Rename + restart.** Check domain membership, shares and SMB sessions, and services under a local account.
+    `Rename-Computer -NewName <shop>`. The restart needs the owner's OK for that PC each time; with a failing
+    disk, back up the data first. Never restart while any `STATE` line says UNKNOWN or a `WARNING` says not to.
+    Set up step 11 before the restart, so the same restart proves it.
 13. **After the restart.** The new hostname, MCP `/health` back WITHOUT anyone signing in (this proves step 11),
-    RustDesk running with the same ID, devbridge Shell, PORTOS installed, the settings from step 6 kept, and
-    Copilot not back.
+    RustDesk running with the same ID, a Shell as each granted project, the cash register software installed,
+    the settings from step 6 kept, and Copilot not back. Run `check` again and report `password expires` and the
+    maximum password age, even when there is no limit.
 
-Passwords never go in chat, tickets, this repo or arguments: only `airuleset.py secret request` / `secret exec`.
+## The password commands, one per mode
+
+One `secret exec` per name, nested. The names are arguments, the values never are. Run these from the repo
+folder, with `S` and `K` from step 8a:
+
+```bash
+A=~/devel/airuleset/airuleset.py
+
+# change: the password only
+python3 "$A" secret exec <SHOP>_SUCASNE -- python3 "$A" secret exec <SHOP>_NOVE -- "$S" change <ip> <account> "$K" <SHOP>_SUCASNE <SHOP>_NOVE
+
+# change-signin: the password, then the automatic sign-in
+python3 "$A" secret exec <SHOP>_SUCASNE -- python3 "$A" secret exec <SHOP>_NOVE -- "$S" change-signin <ip> <account> "$K" <SHOP>_SUCASNE <SHOP>_NOVE
+
+# change-unlock: the password only, lifting "User may not change password" (its own OK)
+python3 "$A" secret exec <SHOP>_SUCASNE -- python3 "$A" secret exec <SHOP>_NOVE -- "$S" change-unlock <ip> <account> "$K" <SHOP>_SUCASNE <SHOP>_NOVE
+
+# change-unlock-signin: the same, then the automatic sign-in
+python3 "$A" secret exec <SHOP>_SUCASNE -- python3 "$A" secret exec <SHOP>_NOVE -- "$S" change-unlock-signin <ip> <account> "$K" <SHOP>_SUCASNE <SHOP>_NOVE
+
+# reset: the new password without the current one (its own OK)
+python3 "$A" secret exec <SHOP>_NOVE -- "$S" reset <ip> <account> "$K" - <SHOP>_NOVE
+
+# reset-signin: the same, then the automatic sign-in
+python3 "$A" secret exec <SHOP>_NOVE -- "$S" reset-signin <ip> <account> "$K" - <SHOP>_NOVE
+
+# signin: the automatic sign-in only, with the password that is valid NOW (after a change: <SHOP>_NOVE)
+python3 "$A" secret exec <SHOP>_NOVE -- "$S" signin <ip> <account> "$K" <SHOP>_NOVE
+```
+
+| Exit | Last line | What to do |
+|---|---|---|
+| 0 | `RESULT: OK <mode>` | Done and read back. Read any `WARNING` or `NOTE` line too. |
+| 1 | `RESULT: REFUSED` | Nothing was changed; the line above says why. |
+| 1 | `RESULT: FAILED` | Read the stage and every `STATE` line: some steps may be done. |
+| 2 | (the wrapper refused) | Nothing was sent: fix the arguments, the names or the host key file. |
+| 3 | `state UNKNOWN` | The PC gave no result; the password may have changed. Run `check` (or read `PasswordLastSet`, the flag and Winlogon over MCP) before anything else. Do not retry or restart first. |
