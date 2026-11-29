@@ -82,7 +82,10 @@ class Pc:
         return result.returncode, result.stdout + result.stderr
 
     def files(self) -> list[Path]:
-        return [path for path in self.data.rglob("*") if path.is_file()]
+        # Only Windows' own shell caches are left out: they appeared in this fake ProgramData when a case got as far as
+        # reading a shortcut (CI logs: cversions.2.db, {GUID}.2.ver*.db), so this is not a file of the script
+        caches = self.data / "Microsoft" / "Windows" / "Caches"
+        return [path for path in self.data.rglob("*") if path.is_file() and path.parent != caches]
 
     def snapshot(self) -> dict:
         [path] = self.data.rglob("*.json")
@@ -356,14 +359,23 @@ def test_a_missing_taskbar_record_is_no_error(pc):
 
 @pytest.mark.parametrize("breaks", [
     "function Get-AppxPackage { throw 'cannot read' }\n", "function Get-AppxPackage { }\n",
-    "function ConvertTo-Json { throw 'no json' }\n", "function Get-ChildItem { throw 'cannot list' }\n",
+    "function Get-ChildItem { throw 'cannot list' }\n",
+    # These two fail after the shortcut was copied and its copy was read through the shell
+    "function ConvertTo-Json { throw 'no json' }\n", "function Test-Path { throw 'cannot test' }\n",
 ])
 def test_nothing_changes_when_the_snapshot_fails(pc, breaks):
-    before = shortcut(pc.desktop / NAME, edge())
+    path = pc.desktop / NAME
+    before = shortcut(path, edge())
+    modified = path.stat().st_mtime_ns
     code, out = pc.run(breaks)
     assert code == 1 and "no setting was changed" in out and _removed(out) == [], out
     _failed(out, "snapshot")
-    assert (pc.desktop / NAME).read_bytes() == before and pc.files() == []
+    # The same file before and after, each check on its own: a joined one showed the wrong difference
+    after = path.read_bytes()
+    assert [(at, old, new) for at, (old, new) in enumerate(zip(before, after)) if old != new] == []
+    assert len(after) == len(before)
+    assert path.stat().st_mtime_ns == modified
+    assert pc.files() == []
 
 
 def test_nothing_changes_when_the_snapshot_cannot_be_saved(pc):
