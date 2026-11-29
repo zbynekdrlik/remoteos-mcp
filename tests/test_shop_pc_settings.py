@@ -330,8 +330,19 @@ def test_a_shortcut_that_must_stay_needs_a_recorded_exception():
     step = " ".join(text.split("**6c.", 1)[1].split("**6d.", 1)[0].split())
     after = " ".join(text.split("13. **After the restart.**", 1)[1].split("14. **Background**", 1)[0].split())
     assert "exception" in checklist and "exception" in after
-    for word in ("only `FAILED` line", "still exits with 1", "the owner approves", "record"):
+    for word in ("only `FAILED` lines", "still exits with 1", "the owner approves", "record", "at most two",
+                 "`it is still there`", "`so it was not removed: ask the owner`", "approves a manual fix",
+                 "6c stays open", '"cleanup not run"'):
         assert word in step, word
+    source = (SKILL / "cleanup.ps1").read_text()
+    assert "it is still there" in source and "so it was not removed: ask the owner" in source
+
+
+def test_the_skill_says_which_site_entries_stop_which_runs():
+    text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
+    for word in ("stops **every** run, also one without sites", "A **blocked** entry stops only runs with sites",
+                 "step 6 stays open"):
+        assert word in text, word
 
 
 def test_the_taskbar_pins_are_never_changed_and_never_reported_as_ok():

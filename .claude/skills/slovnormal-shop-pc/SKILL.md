@@ -167,9 +167,12 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    never changes the user's (HKCU) lists or a blocked list.
    **Entries are compared as exact text.** Another format (`https://host`, `[*.]host`, a trailing slash, other
    capital letters) counts as a different entry, and the script does not accept it as a site. Only with the owner's OK
-   for that entry: save it, remove it, then pass the approved `https://<host>:<port>`. An entry that stays
-   (also a blocked one) stops every run with approved sites, so that is the owner's decision. Never remove an
-   entry that somebody else manages.
+   for that entry: save it, remove it, then pass the approved `https://<host>:<port>`. If it stays:
+   - An **allowed** entry that was not given, or has another format, stops **every** run, also one without sites.
+     None of the settings in this step are applied then, not even power and screen.
+   - A **blocked** entry stops only runs with sites.
+   If such an entry must stay, that is the owner's decision, and step 6 stays open. Never remove an entry that
+   somebody else manages.
 
    It saves the old values, and which ones were absent, to a new file in `%ProgramData%\remoteos-shop-pc-snapshots\` (only
    Administrators and SYSTEM can read or write it; it stays on the PC; if saving fails, nothing is changed). It applies everything and restarts explorer, then
@@ -259,6 +262,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    apps. **`Microsoft.ZuneMusic` is Media Player on Windows 11** (newer versions on Windows 10 too; before that, Groove
    Music). It may be the PC's default player, so say that and ask whether the shop plays music or
    video on this PC. If he wants to keep an app on the list, do not run `cleanup`: it has no per-app choice.
+   The Edge shortcuts then stay too. 6c stays open until the owner decides how to finish it: record "cleanup not
+   run" and never call that OK.
    Removing an app can delete its **local data**, and that **cannot be undone** from a snapshot: the app comes back
    only from the Store, its data may not. Then, while the shop's user is signed in, run
    `run-settings.sh <machine> cleanup`.
@@ -274,10 +279,12 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      (a profile choice is fine), and only if it still equals the copy. The comparison and the removal use one file
      handle that blocks writes and renames. Anything else can open the shop's app, and a link is never followed: it
      stays, with a `FAILED` line, so ask the owner. The policy from step 6 has no effect on these shortcuts.
-   - **Exception for a shortcut that must stay.** It applies only when the owner approves it for that PC, and that
-     shortcut is the **only `FAILED` line**, and the line says `so it was not removed: ask the owner`. With any other
-     `FAILED` line there is no exception. The script still exits with 1 (`RESULT: FAILED (1)`). That is not `RESULT: OK`,
-     so never call it OK. Then record the exception: in the ticket only "shortcut kept, owner's exception", and
+   - **Exception for a shortcut that must stay.** It applies only when the owner approves each kept shortcut for that
+     PC. **The only `FAILED` lines** are then the ones for those shortcuts (at most two, one per desktop), and each says
+     both `it is still there` and `so it was not removed: ask the owner`. With any other `FAILED` line there is no
+     exception. The script still exits with 1 (`RESULT: FAILED (1)` or `(2)`). That is not `RESULT: OK`,
+     so never call it OK. A link, or a read-only file that Windows refuses to delete, has no exception: the owner
+     approves a manual fix, then run `cleanup` again. For a kept shortcut, record the exception: in the ticket only "shortcut kept, owner's exception", and
      the details (which desktop, what it opens) in the PC's private file on dev1. Then 6c can be ticked.
 
    Edge, Store and Mail stay installed. The snapshot also has a record of the old taskbar settings. It is
