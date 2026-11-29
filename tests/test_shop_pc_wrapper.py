@@ -148,7 +148,8 @@ def test_only_a_plain_variable_name_is_taken(box, name):
 def test_a_shell_or_session_variable_is_never_sent_as_a_password(box, name):
     exported = {} if name in ("PATH", "HOME", "_") else {name: "exported-value"}
     for names in (("T_SUCASNE", name), (name, "T_NOVE")):
-        result = box.mode("change", *names, **exported)
+        result = box.run("change", IP, ACCOUNT, str(box.key), *names,
+                         **{"T_SUCASNE": CURRENT, "T_NOVE": NEW, **exported})
         assert result.returncode == 2, result.stdout + result.stderr
     assert box.call is None
 
@@ -364,7 +365,8 @@ def test_the_wrapper_is_executable():
 def test_the_account_is_always_a_parameter_and_no_file_holds_an_address():
     source = (SKILL / "autologon.ps1").read_text(encoding="utf-8")
     calls = re.findall(r"(?:Get|Set)-LocalUser[^\n]*", re.sub(r"(?m)^\s*#.*$", "", source))
-    assert calls and all(call.split()[1:3] == ["-Name", "$S.Account"] for call in calls), calls
+    one = [call for call in calls if not call.startswith("Get-LocalUser |")]  # that one lists all accounts
+    assert one and all(call.split()[1:3] == ["-Name", "$S.Account"] for call in one), one
     for path in SKILL.iterdir():
         text = path.read_text(encoding="utf-8")
         assert re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text) == [], path.name
