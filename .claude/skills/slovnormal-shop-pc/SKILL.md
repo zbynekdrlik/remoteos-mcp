@@ -283,8 +283,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      PC. **The only `FAILED` lines** are then the ones for those shortcuts (at most two, one per desktop), and each says
      both `it is still there` and `so it was not removed: ask the owner`. With any other `FAILED` line there is no
      exception. The script still exits with 1 (`RESULT: FAILED (1)` or `(2)`). That is not `RESULT: OK`,
-     so never call it OK. A link, or a read-only file that Windows refuses to delete, has no exception: the owner
-     approves a manual fix, then run `cleanup` again. For a kept shortcut, record the exception: in the ticket only "shortcut kept, owner's exception", and
+     so never call it OK. A shortcut line without both texts has no exception (for example a link to a real Edge
+     shortcut, or a read-only file that Windows refuses to delete): the owner approves a manual fix, then run
+     `cleanup` again. For a kept shortcut, record the exception: in the ticket only "shortcut kept, owner's exception", and
      the details (which desktop, what it opens) in the PC's private file on dev1. Then 6c can be ticked.
 
    Edge, Store and Mail stay installed. The snapshot also has a record of the old taskbar settings. It is
