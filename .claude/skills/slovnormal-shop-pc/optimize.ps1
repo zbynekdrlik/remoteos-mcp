@@ -147,7 +147,8 @@ foreach ($task in $snapshot.tasks) {
     Invoke-Apply "task $($task.name)" { Disable-ScheduledTask -TaskName $task.name -TaskPath $task.path }
 }
 Set-RegValues $values
-foreach ($item in $animations) { Invoke-Apply "animation: $($item[1])" { [ShopPcSystem]::AnimationOff($item[0]) } }Restart-Explorer
+foreach ($item in $animations) { Invoke-Apply "animation: $($item[1])" { [ShopPcSystem]::AnimationOff($item[0]) } }
+Restart-Explorer
 
 # --- 3. Read back, then print ---
 Write-Result 'power plan: High performance' {
