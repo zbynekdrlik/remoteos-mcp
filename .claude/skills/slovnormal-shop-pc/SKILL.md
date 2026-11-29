@@ -70,10 +70,16 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    .claude/skills/slovnormal-shop-pc/run-settings.sh <machine> optimize
    ```
 
-   It saves the old values, and which ones were absent, to a new file in `%ProgramData%\remoteos-shop-pc\` (it
-   stays on the PC; if saving fails, nothing is changed). It applies everything and restarts explorer, then
+   It saves the old values, and which ones were absent, to a new file in `%ProgramData%\remoteos-shop-pc-snapshots\` (only
+   Administrators and SYSTEM can read or write it; it stays on the PC; if saving fails, nothing is changed). It applies everything and restarts explorer, then
    prints each line only after reading the setting back. Success = exit code 0 and `RESULT: OK, N settings read
    back`. `RESULT: FAILED (n): ...` (exit 1) lists what did not stick: fix the cause, do not tick the line.
+   `run-settings.sh` itself checks that line: exit 2 = nothing was sent; **exit 3 or anything else = UNKNOWN**, so
+   look at the PC before running it again.
+   **`... cannot be used (...)`** means that the snapshot or wallpaper folder was already there but is not safely
+   ours (a link, a file, another owner or other rights). Nothing was changed. Do not delete, repair or trust it:
+   show it to the owner. Folders from older scripts (`%ProgramData%\remoteos-shop-pc` and
+   `%ProgramData%\remoteos-shop-background`) are no longer used. Leave them, and never restore values from them.
    It sets: High performance, no idle sleep or hibernation, WSearch/SysMain/DiagTrack off, no OneDrive or Edge
    autostart, Edge background off, no animations or transparency (`VisualFXSetting` alone changes only the
    dialog's choice, so the effects themselves are set and read back), and no weather/news, search box,
@@ -169,16 +175,18 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    mode table below: a mode ending in `-signin` **only with the sign-in OK from step 2**, else the plain one.
    - **The current password is known:** `change-signin` (or `change`).
    - **"User may not change password" is on:** `check` shows it, and the plain change refuses with nothing
-     changed. **Expect the setting to stay off after the change:** Windows refuses to set it on an administrator
-     account, even when another administrator is enabled (1322, "Cannot remove the last Administrator"). Tell
-     the owner BEFORE the change, and use `change-unlock-signin` (or `change-unlock`) only with his OK. A `NOTE`
-     line reports it. Never enable or remove another administrator, or change groups, to get around it.
+     changed. Tell the owner BEFORE asking for his OK that the setting can stay off for good, **even when the
+     password change then fails:** it is lifted first, and Windows may refuse to put it back. Measured only on
+     GitHub's windows-latest (PowerShell 5.1): it refused for an administrator account although another one was
+     enabled (1322, "Cannot remove the last Administrator"). Other Windows versions are not measured. Use
+     `change-unlock-signin` (or `change-unlock`) only with that OK. A `NOTE` or `FAILED` line reports it. Never enable or remove another administrator, or change groups, to get around it.
    - **Nobody knows the current one:** stop after one refused value, do not try more. Check what a reset could
      lose (Credential Manager, certificates with private keys, EFS, PIN, the size of the browsers' `Login Data`,
      services and tasks; counts and sizes only). Tell the owner that saved browser passwords and sign-ins
      may be lost. Only with his OK for that PC use `reset-signin` (or `reset`). It needs no unlock.
-   - The automatic sign-in is already on: a password-only mode is refused, because it would leave the old
-     secret. With the sign-in OK use the `-signin` mode.
+   - The automatic sign-in is already on, **or may be on** (Winlogon names this account with a domain that is not
+     this computer, e.g. its name from before a rename): a password-only mode is refused, because it would leave
+     the old secret, and `check` does not end with OK. Do not restart. With the sign-in OK use the `-signin` mode.
 10. **Old accounts.** List the enabled local accounts, the administrators (`net localgroup Administrators`:
     `Get-LocalGroupMember` fails on an orphaned SID), and what runs as each account (services, tasks). Show the
     owner privately each account that is not `<account>`, and remove it only after he says yes to that account.
@@ -204,8 +212,11 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 14. **Background** (after the rename and its restart, so the default text is the new name). The shop type comes
     from the owner: a type with its own wallpaper keeps it, so skip this step. Any other type gets black with the
     shop code: `run-settings.sh <machine> background`, or with the text as the last argument. Nothing else
-    ever sets it. It draws a PNG at the primary screen's real resolution and saves it in
-    `%ProgramData%\remoteos-shop-background\`, which only Administrators and SYSTEM can write to. Black stays as the
+    ever sets it. First it copies the old picture, and Windows' own copy of it, into the
+    snapshot folder. A slideshow, a different background per monitor, or a picture that is gone stops it with
+    nothing changed: ask the owner. It draws a PNG at the primary screen's real resolution and saves it under a
+    new name (earlier ones stay) in `%ProgramData%\remoteos-shop-pc-wallpaper\`, which only Administrators and
+    SYSTEM can write to. Black stays as the
     desktop color under it, and Windows Spotlight on the desktop is turned off, so it cannot bring a picture
     back. It reads back the path, the file, its rights, the color and the policy. Take a Snapshot to see it.
 
@@ -245,8 +256,10 @@ python3 "$A" secret exec <SHOP>_NOVE -- "$S" signin <ip> <account> "$K" <SHOP>_N
 | Exit | Last line | What to do |
 |---|---|---|
 | 0 | `RESULT: OK <mode>` | Done and read back. Read any `WARNING` or `NOTE` line too. |
-| 1 | `RESULT: REFUSED` | Nothing was changed; the line above says why. |
+| 1 | `RESULT: REFUSED` | This run changed nothing; the line above says why. |
+| 1 | `RESULT: REFUSED`, `another run is active` | **The state is UNKNOWN:** the other run may be changing it. Do not restart. Wait until it ends, then run `check`. |
+| 1 | `RESULT: REFUSED`, `the lock ... cannot be trusted` | Another account may have made the lock. The state is UNKNOWN: do not restart, tell the owner. |
 | 1 | `RESULT: FAILED` | Read the stage and every `STATE` line: some steps may be done. |
 | 2 | (the wrapper refused) | Nothing was sent: fix the arguments, the names or the host key file. |
-| 3 | `state UNKNOWN` | The PC gave no result; the password may have changed. Run `check` (or read `PasswordLastSet`, the flag and Winlogon over MCP) before anything else. Do not retry or restart first. |
+| 3 | `state UNKNOWN` | The PC gave no result: the password may have changed, **or may still change**, because the script can still be running there. Do not retry or restart. **Wait 2 minutes** (a run that is only starting does not have the lock yet), then run `check`. **Only a `check` that got the lock counts:** it prints `STATE PasswordLastSet: now ...`. One that says `another run is active` does not, and neither does reading the values over MCP. A `NOTE` about a lock that was not released means that an earlier run was killed: compare `PasswordLastSet` before doing anything. |
 | anything else | any, or none | Also UNKNOWN: do the same. `secret exec` holds back the output until the end and has its own exit codes 1 and 2, so 1 or 2 **without** a `RESULT:` or `REFUSED` line is UNKNOWN too. |
