@@ -15,10 +15,8 @@ $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $powerKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power'
 $hiberfil = 'C:\hiberfil.sys'
 $v = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
-$allowKeys = @(
-    'HKLM:\SOFTWARE\Policies\Google\Chrome\NotificationsAllowedForUrls',
-    'HKLM:\SOFTWARE\Policies\Microsoft\Edge\NotificationsAllowedForUrls'
-)
+$siteRoots = @(foreach ($hive in 'HKLM:\SOFTWARE\Policies', 'HKCU:\SOFTWARE\Policies') { "$hive\Google\Chrome"; "$hive\Microsoft\Edge" })
+$allowKeys = @($siteRoots[0..1] | ForEach-Object { "$_\NotificationsAllowedForUrls" })  # only HKLM is ever changed
 $sites = @("$ShopText" -split ' ' | Where-Object { $_ } | Select-Object -Unique)
 $values = @(
     # The allowed sites are set before the block below
@@ -69,9 +67,20 @@ $animations = @(
     @(0x0010, 'screensaver')
 )
 
-function Get-AllowedSites([string]$Key) {
-    if (-not (Test-Path -LiteralPath $Key)) { return }
-    foreach ($name in (Get-Item -LiteralPath $Key).GetValueNames()) { Get-RegValue $Key $name }
+function Get-Sites([string]$List) {
+    foreach ($root in $siteRoots) {
+        $key = "$root\Notifications${List}ForUrls"
+        if (Test-Path -LiteralPath $key) {
+            foreach ($name in (Get-Item -LiteralPath $key).GetValueNames()) { Get-RegValue $key $name }
+        }
+    }
+}
+
+function Get-SiteConflicts {
+    # Exact text only: another form is another entry. Which sites a pattern covers is not worked out, so with
+    # approved sites any blocked entry is a conflict.
+    foreach ($one in @(Get-Sites 'Allowed')) { if ($sites -cnotcontains $one.value) { $one } }
+    if ($sites.Count) { Get-Sites 'Blocked' }
 }
 
 function Get-AutostartNames {
@@ -96,11 +105,11 @@ if ($wrong.Count -or $sites.Count -gt 5) { Exit-Unchanged 'sites' 'it takes up t
 
 # --- 1. The snapshot: all of it, or nothing is changed ---
 try {
-    $allowedBefore = @(foreach ($key in $allowKeys) { Get-AllowedSites $key })
-    $notGiven = @($allowedBefore | Where-Object { $sites -cnotcontains $_.value })
     # Never left allowed without an OK, and never removed silently: the shop's app may need it
-    if ($notGiven.Count) {
-        throw "$($notGiven.Count) site(s) are allowed by policy but were not given to this run: tell the owner"
+    $conflicts = @(Get-SiteConflicts)
+    if ($conflicts.Count) {
+        throw ("$($conflicts.Count) site(s) in the policy lists were not given to this run or may be blocked: tell " +
+            "the owner (the skill's check shows them). $(($conflicts | ForEach-Object { $_.path } | Select-Object -Unique) -join ', ')")
     }
     if (-not ('ShopPcSystem' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -159,7 +168,8 @@ public static class ShopPcSystem {
         tasks = @(foreach ($task in @(Get-OneDriveTasks)) {
             @{ name = $task.TaskName; path = $task.TaskPath; state = "$($task.State)" }
         })
-        allowedSites = $allowedBefore
+        allowedSites = @(Get-Sites 'Allowed')
+        blockedSites = @(Get-Sites 'Blocked')
         activeScheme = $active
         power = @(foreach ($scheme in $active, $high) { foreach ($which in $idle.Keys) { foreach ($ac in $true, $false) {
             @{ scheme = $scheme; setting = $which; ac = $ac
@@ -236,9 +246,10 @@ foreach ($task in $snapshot.tasks) {
 }
 Write-RegResults $values
 Write-Result 'allowed notification sites' {
+    if (@(Get-SiteConflicts).Count) { 'a policy list now has another site, or a blocked one' }
+    $all = @(Get-Sites 'Allowed')
     foreach ($key in $allowKeys) {
-        $now = @(Get-AllowedSites $key | ForEach-Object { $_.value })
-        if (@($now | Where-Object { $sites -cnotcontains $_ }).Count) { 'there is one that was not given' }
+        $now = @($all | Where-Object { $_.path -eq $key } | ForEach-Object { $_.value })
         if (@($sites | Where-Object { $now -cnotcontains $_ }).Count) { 'one is missing' }
     }
 } "ok allowed notification sites: $($sites.Count) allowed site(s)"

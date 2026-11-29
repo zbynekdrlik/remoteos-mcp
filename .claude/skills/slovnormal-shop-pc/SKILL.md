@@ -29,9 +29,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
   taskbar extras off, browser pop-ups, site notifications, password saving and Windows tips off, `RESULT: OK`
 - [ ] 6a. Idle sleep and hibernation off, the screen never turns off, no screensaver, read back
 - [ ] 6b. Keyboard: Slovak first, English added, `RESULT: OK`
-- [ ] 6c. The owner's OK for that PC to remove apps, then `cleanup`, `RESULT: OK`:
+- [ ] 6c. The owner's OK for that PC to remove apps, then `cleanup`, `RESULT: OK` (or the recorded exception in step 6c):
   - [ ] Preinstalled apps on the list removed, the kept apps still there
-  - [ ] Edge desktop shortcuts gone, Edge still installed
+  - [ ] Edge desktop shortcuts gone (or the recorded exception), Edge still installed
 - [ ] 6d. Taskbar pins: no Edge, Microsoft Store or Mail, every other pin still there. Unpinned by hand and seen in a
   screenshot of only the taskbar (the script never proves this)
 - [ ] 7. Copilot removed
@@ -74,41 +74,80 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 
    **First, which sites may send notifications now?** The script blocks site notifications, also on sites that a
    user allowed. Run this read-only check through Shell as one script. It prints the allowed sites of the
-   signed-in user's Chrome and Edge, and those in the machine's `NotificationsAllowedForUrls` policies, and nothing
-   else from the profiles. It does not see other Windows users, or a browser started with a
-   custom `--user-data-dir`: look for that in the shortcut that starts the shop's app.
+   signed-in user's Chrome and Edge and nothing else from the profiles. It also prints the policy lists
+   `NotificationsAllowedForUrls` and `NotificationsBlockedForUrls` from both hives (HKLM = machine, HKCU = user).
+   **What it cannot see:** other Windows users, policies that come from the cloud (browser or account management), and
+   a browser started with a custom `--user-data-dir`: look for that in the shortcut that starts the shop's app.
+   `chrome://policy` and `edge://policy` show what a browser really uses. Treat what they show as private too.
 
    <!-- notification sites -->
    ```powershell
    $ErrorActionPreference = 'Stop'
-   # Not ConvertFrom-Json: it stops at large files and at names that differ only in case
-   Add-Type -AssemblyName System.Web.Extensions
-   $json = New-Object Web.Script.Serialization.JavaScriptSerializer
-   $json.MaxJsonLength = [int]::MaxValue
-   $json.RecursionLimit = 1000
-   $local = [Environment]::GetFolderPath('LocalApplicationData')
+   # A .NET JSON error holds the whole file, so only fixed text is printed: no error text and no path
+   $bad = 0
+   try {
+       # Not ConvertFrom-Json: it stops at large files and at names that differ only in case
+       Add-Type -AssemblyName System.Web.Extensions
+       $json = New-Object Web.Script.Serialization.JavaScriptSerializer
+       $json.MaxJsonLength = [int]::MaxValue
+       $json.RecursionLimit = 1000
+       $local = [Environment]::GetFolderPath('LocalApplicationData')
+   } catch { 'NOT COMPLETE: the check could not start'; exit 1 }
    foreach ($browser in 'Google\Chrome', 'Microsoft\Edge') {
-       $data = Join-Path $local "$browser\User Data"
        $files = @()
-       if (Test-Path -LiteralPath $data) {
-           $files = @(Get-ChildItem -LiteralPath $data -Directory | ForEach-Object { Join-Path $_.FullName 'Preferences' } |
-               Where-Object { Test-Path -LiteralPath $_ })
-       }
-       "${browser}: profiles read: $($files.Count)"
-       foreach ($file in $files) {
-           $node = $json.DeserializeObject([IO.File]::ReadAllText($file))
-           foreach ($name in 'profile', 'content_settings', 'exceptions', 'notifications') {
-               if ($node -and $node.ContainsKey($name)) { $node = $node[$name] } else { $node = $null }
+       try {
+           $data = Join-Path $local "$browser\User Data"
+           if (Test-Path -LiteralPath $data) {
+               foreach ($folder in (Get-ChildItem -LiteralPath $data -Directory)) {
+                   $file = Join-Path $folder.FullName 'Preferences'
+                   if (Test-Path -LiteralPath $file) { $files += $file }
+               }
            }
-           if ($node) { foreach ($site in $node.Keys) { if ($node[$site]['setting'] -eq 1) { "${browser}: allowed: $site" } } }
+       } catch { $bad++; "${browser}: the profiles could not be listed" }
+       $read = 0
+       foreach ($file in $files) {
+           try {
+               $sites = @()
+               $node = $json.DeserializeObject([IO.File]::ReadAllText($file))
+               foreach ($name in 'profile', 'content_settings', 'exceptions', 'notifications') {
+                   if ($node -isnot [Collections.IDictionary]) { throw 'shape' }
+                   if (-not $node.ContainsKey($name)) { $node = @{}; break }
+                   $node = $node[$name]
+               }
+               if ($node -isnot [Collections.IDictionary]) { throw 'shape' }
+               foreach ($site in $node.Keys) {
+                   $entry = $node[$site]
+                   if ($entry -isnot [Collections.IDictionary]) { throw 'shape' }
+                   if (-not $entry.ContainsKey('setting')) { continue }
+                   if ($entry['setting'] -isnot [int]) { throw 'shape' }
+                   if ($entry['setting'] -eq 1) { $sites += $site }
+               }
+               $read++
+               foreach ($site in $sites) { "${browser}: allowed: $site" }
+           } catch { $bad++; "${browser}: one profile could not be read" }
        }
-       $policy = "HKLM:\SOFTWARE\Policies\$browser\NotificationsAllowedForUrls"
-       if (Test-Path -LiteralPath $policy) {
-           $key = Get-Item -LiteralPath $policy
-           foreach ($name in $key.GetValueNames()) { "${browser}: allowed by policy: $($key.GetValue($name))" }
+       "${browser}: profiles read: $read"
+       foreach ($where in @('machine', 'HKLM:\SOFTWARE\Policies'), @('user', 'HKCU:\SOFTWARE\Policies')) {
+           foreach ($list in @('allowed', 'NotificationsAllowedForUrls'), @('blocked', 'NotificationsBlockedForUrls')) {
+               try {
+                   $path = "$($where[1])\$browser\$($list[1])"
+                   if (Test-Path -LiteralPath $path) {
+                       $key = Get-Item -LiteralPath $path
+                       foreach ($name in $key.GetValueNames()) {
+                           "${browser}: $($list[0]) by $($where[0]) policy: $($key.GetValue($name))"
+                       }
+                   }
+               } catch { $bad++; "${browser}: a policy list could not be read" }
+           }
        }
    }
+   if ($bad) { "NOT COMPLETE: $bad part(s) could not be read"; exit 1 }
+   'COMPLETE: every part was read'
    ```
+
+   Only exit code 0 with the last line `COMPLETE: ...` is a full answer. After `NOT COMPLETE` or anything else, do not run
+   `optimize`. A browser may just be writing a file, so run the check once more; if it still fails, tell the owner.
+   Never print a profile file or an error about one to find out why: it holds private browser data.
 
    Show the owner privately only those sites and ask which of them the shop's app uses. An empty list does not
    prove that the app needs none, so ask about the app itself too. Never put a site in the repo or a ticket. Give
@@ -121,9 +160,16 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    .claude/skills/slovnormal-shop-pc/run-settings.sh <machine> optimize https://<host>:<port>  # only with his OK
    ```
 
-   **Give the same sites in every later run.** If a site is allowed by policy (Chrome or Edge) but is not given, the
-   script stops before any change, so it never removes one silently. Ask the owner. Only with his OK remove
-   that entry from `NotificationsAllowedForUrls` (save it first), then run the script again.
+   **Give the same sites in every later run.** The script reads the same four kinds of lists (allowed
+   and blocked, in both hives, for Chrome and Edge). It stops before any change if an allowed entry was not given,
+   or if sites were given and **any** blocked entry exists: it does not work out which sites a pattern covers. It
+   names only the registry keys. The check above shows the entries: show them to the owner. The script
+   never changes the user's (HKCU) lists or a blocked list.
+   **Entries are compared as exact text.** Another format (`https://host`, `[*.]host`, a trailing slash, other
+   capital letters) counts as a different entry, and the script does not accept it as a site. Only with the owner's OK
+   for that entry: save it, remove it, then pass the approved `https://<host>:<port>`. An entry that stays
+   (also a blocked one) stops every run with approved sites, so that is the owner's decision. Never remove an
+   entry that somebody else manages.
 
    It saves the old values, and which ones were absent, to a new file in `%ProgramData%\remoteos-shop-pc-snapshots\` (only
    Administrators and SYSTEM can read or write it; it stays on the PC; if saving fails, nothing is changed). It applies everything and restarts explorer, then
@@ -171,19 +217,68 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    language did not change. If Slovak is not the first language, it changes nothing and says so: moving it could
    change the display language, so ask the owner. It only READS the sign-in screen's keyboard: tell the owner
    about a `WARNING` there.
-   **6c. Preinstalled apps and the Edge desktop shortcuts.** First get the **owner's OK for that PC** and show him both
-   lists in `cleanup.ps1` (`$removeNames`, `$keepNames`). Removing an app can delete its **local data**, and that
-   **cannot be undone** from a snapshot: the app comes back only from the Store, its data may not. Then, while the shop's
-   user is signed in, run `run-settings.sh <machine> cleanup`.
+   **6c. Preinstalled apps and the Edge desktop shortcuts.** First run this read-only list through Shell, while the
+   shop's user is signed in. It prints which of the apps to remove this PC has, by their plain names:
+
+   <!-- app list -->
+   ```powershell
+   $ErrorActionPreference = 'Stop'
+   $plain = [ordered]@{
+       'Microsoft.549981C3F5F10' = 'Cortana'
+       'Microsoft.BingWeather' = 'Weather'
+       'Microsoft.GetHelp' = 'Get Help'
+       'Microsoft.Getstarted' = 'Tips'
+       'Microsoft.Microsoft3DViewer' = '3D Viewer'
+       'Microsoft.MicrosoftSolitaireCollection' = 'Solitaire Collection'
+       'Microsoft.MixedReality.Portal' = 'Mixed Reality Portal'
+       'Microsoft.SkypeApp' = 'Skype'
+       'Microsoft.Wallet' = 'Microsoft Pay'
+       'Microsoft.Windows.DevHome' = 'Dev Home'
+       'Microsoft.WindowsFeedbackHub' = 'Feedback Hub'
+       'Microsoft.WindowsMaps' = 'Maps'
+       'Microsoft.Xbox.TCUI' = 'Xbox Live in-game windows'
+       'Microsoft.XboxApp' = 'Xbox Console Companion'
+       'Microsoft.XboxGameOverlay' = 'Xbox Game Bar plugin'
+       'Microsoft.XboxGamingOverlay' = 'Xbox Game Bar'
+       'Microsoft.XboxIdentityProvider' = 'Xbox sign-in'
+       'Microsoft.XboxSpeechToTextOverlay' = 'Xbox speech to text'
+       'Microsoft.YourPhone' = 'Phone Link (Your Phone)'
+       'Microsoft.ZuneMusic' = 'Media Player or Groove Music'
+       'Microsoft.ZuneVideo' = 'Films & TV'
+   }
+   $all = @(Get-AppxPackage)
+   if (-not $all.Count) { throw 'Windows lists no app packages' }
+   $count = 0
+   foreach ($name in $plain.Keys) {
+       if (@($all | Where-Object { $_.Name -eq $name }).Count) { $count++; "$($plain[$name]) ($name)" }
+   }
+   "$count of the listed apps are on this PC"
+   ```
+
+   Then ask for the **owner's OK for that PC**: show him privately the plain names that this list printed, and the kept
+   apps. **`Microsoft.ZuneMusic` is Media Player on Windows 11** (newer versions on Windows 10 too; before that, Groove
+   Music). It may be the PC's default player, so say that and ask whether the shop plays music or
+   video on this PC. If he wants to keep an app on the list, do not run `cleanup`: it has no per-app choice.
+   Removing an app can delete its **local data**, and that **cannot be undone** from a snapshot: the app comes back
+   only from the Store, its data may not. Then, while the shop's user is signed in, run
+   `run-settings.sh <machine> cleanup`.
    - **Apps.** For the signed-in user only, it removes the packages with the exact names on the list, never a
      framework or non-removable one. It saves the full names first. Then it checks each name on the list and that
      each kept app that was there before is still there (Calculator, Photos, Store, Mail, OneNote, Sticky Notes,
-     People). A `FAILED app` line says what is `still installed` and what is `gone`. After 100 seconds it starts no
-     new removal: `not tried` means run it again. Windows can still install these apps for a new Windows user.
+     People). A `FAILED app` line says what is `still installed` and what is `gone`. After 100 seconds,
+     counted from before the first package list, it starts no new removal: `not tried` means run it again. The call
+     has 180 seconds: the rest is a margin for a removal that has started, not proof. One that hangs
+     gives UNKNOWN. Windows can still install these apps for a new Windows user.
    - **Edge desktop shortcuts.** Only `Microsoft Edge.lnk` on the user's and the public desktop. The file is copied
      to the snapshot folder first. It is removed only if that copy opens the real `msedge.exe` without arguments
-     (a profile choice is fine), and only if it has not changed since. Anything else can open the shop's app:
-     it stays, with a `FAILED` line, so ask the owner. The policy from step 6 has no effect on these shortcuts.
+     (a profile choice is fine), and only if it still equals the copy. The comparison and the removal use one file
+     handle that blocks writes and renames. Anything else can open the shop's app, and a link is never followed: it
+     stays, with a `FAILED` line, so ask the owner. The policy from step 6 has no effect on these shortcuts.
+   - **Exception for a shortcut that must stay.** It applies only when the owner approves it for that PC, and that
+     shortcut is the **only `FAILED` line**, and the line says `so it was not removed: ask the owner`. With any other
+     `FAILED` line there is no exception. The script still exits with 1 (`RESULT: FAILED (1)`). That is not `RESULT: OK`,
+     so never call it OK. Then record the exception: in the ticket only "shortcut kept, owner's exception", and
+     the details (which desktop, what it opens) in the PC's private file on dev1. Then 6c can be ticked.
 
    Edge, Store and Mail stay installed. The snapshot also has a record of the old taskbar settings. It is
    not a tested way to restore pins.
@@ -309,7 +404,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 13. **After the restart.** The new hostname, MCP `/health` back WITHOUT anyone signing in (this proves step 11),
     RustDesk running with the same ID, a Shell as each granted project, the cash register software installed,
     the settings from steps 6, 6a and 6b kept (also the screen-off timeouts, the screensaver, site notifications and
-    the allowed sites, and tips), the removed apps not back and the kept apps still there, no Edge desktop shortcut,
+    the allowed sites, and tips), the removed apps not back and the kept apps still there, no Edge desktop shortcut
+    (except one with a recorded exception from step 6c),
     and, in a new screenshot of only the taskbar, no Edge, Store or Mail pin and every other pin there. Also: the
     keyboard Slovak at the sign-in screen and in the session, removed remote access programs not back, and Copilot
     not back. Run `check` again and report `password expires` and the maximum password age, even when there is no

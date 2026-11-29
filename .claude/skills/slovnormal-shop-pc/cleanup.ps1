@@ -2,6 +2,10 @@
 # desktop shortcuts. Edge, Store and Mail stay installed. Removing an app can delete its data and no snapshot
 # brings it back, so it needs the owner's OK for that PC first. It never changes the taskbar pins.
 # Sent after settings-lib.ps1 (the contract) by run-settings.sh. ASCII only (Windows PowerShell 5.1).
+# The whole call has 180 s, and one that runs out loses its whole answer. So the time starts here, before the
+# package list (it can be slow), and no removal starts after 100 s: 80 s are left for one that has started,
+# and for the read-back. That is a margin, not proof.
+$started = Get-Date
 $removeNames = @(
     'Microsoft.549981C3F5F10', 'Microsoft.BingWeather', 'Microsoft.GetHelp', 'Microsoft.Getstarted',
     'Microsoft.Microsoft3DViewer', 'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.MixedReality.Portal',
@@ -51,18 +55,44 @@ function Get-ShortcutProblem([string]$Path) {
     return ''
 }
 
+function Initialize-FileClass {
+    if ('ShopPcFile' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System; using System.ComponentModel; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class ShopPcFile {
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr a, uint how, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int type, ref byte info, uint size);
+  // One handle for the check and the removal (GENERIC_READ and DELETE, others may only read): nobody can change, rename
+  // or replace the file in between. A link itself is opened, never its target. false = other content, nothing removed.
+  public static bool DeleteIfSame(string path, byte[] wanted) {
+    SafeFileHandle h = CreateFileW(path, 0x80010000, 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+    if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+    using (FileStream s = new FileStream(h, FileAccess.Read)) {
+      if (s.Length != wanted.Length) return false;
+      byte[] now = new byte[wanted.Length]; int n = 0, r;
+      while (n < now.Length && (r = s.Read(now, n, now.Length - n)) > 0) n += r;
+      if (n != now.Length) return false;
+      for (int i = 0; i < n; i++) if (now[i] != wanted[i]) return false;
+      byte delete = 1; // FileDispositionInfo: removed when this handle closes
+      if (!SetFileInformationByHandle(h, 4, ref delete, 1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      return true; } }
+}
+'@
+}
+
 if ($ShopMode -cne 'cleanup') { Exit-Unchanged 'choice' 'it must be cleanup' }
 if ($ShopText) { Exit-Unchanged 'text' 'cleanup takes none' }
 
 # --- 1. The snapshot and the copies: all of it, or nothing is changed ---
 try {
+    Initialize-FileClass
     $old = @(Get-Apps)
     $shortcuts = @(foreach ($place in 'user', 'public') {
         foreach ($source in @(Find-Shortcut $place)) {
             $bytes = [IO.File]::ReadAllBytes($source)
             $copy = Join-Path (Get-SnapshotFolder) ((Get-NewName 'edge-shortcut') + '.lnk')
             Save-ProtectedFile $copy $bytes $false
-            # The protected copy is what is checked, so a file that is swapped meanwhile is never the one removed
+            # The protected copy is what is checked; DeleteIfSame then compares the file with it
             @{ place = $place; source = $source; copy = $copy; problem = (Get-ShortcutProblem $copy) }
         }
     })
@@ -88,7 +118,6 @@ try {
 "snapshot: $file"
 
 # --- 2. Apply ---
-$started = Get-Date
 foreach ($name in $removeNames) {
     Invoke-Apply "app $name" {
         foreach ($one in @($old | Where-Object { $_.name -eq $name })) {
@@ -96,7 +125,6 @@ foreach ($name in $removeNames) {
             if ($one.framework -isnot [bool] -or $one.framework -or $one.nonRemovable -isnot [bool] -or $one.nonRemovable) {
                 throw 'a framework or non-removable package (or one that does not say) is never removed'
             }
-            # A call that runs out of time (180 s) loses its whole answer
             if (((Get-Date) - $started).TotalSeconds -gt 100) { throw 'not tried, the run took too long: run it again' }
             Remove-AppxPackage -Package $one.fullName
         }
@@ -105,16 +133,20 @@ foreach ($name in $removeNames) {
 foreach ($shortcut in $shortcuts) {
     if ($shortcut.problem) { continue }
     Invoke-Apply "Edge desktop shortcut ($($shortcut.place))" {
-        $now = [Convert]::ToBase64String([IO.File]::ReadAllBytes($shortcut.source))
-        if ($now -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($shortcut.copy))) { throw 'it changed after its copy was made' }
-        Remove-Item -LiteralPath $shortcut.source -Force
+        if (-not [ShopPcFile]::DeleteIfSame($shortcut.source, [IO.File]::ReadAllBytes($shortcut.copy))) {
+            throw 'it is not the file that was copied: it changed, or it is a link'
+        }
     }
 }
 
 # --- 3. Read back, then print ---
 $after = @()
-$readProblem = ''
-try { $after = @(Get-Apps) } catch { $readProblem = "$($_.Exception.Message)" }
+$readOk = $false  # the flag: an error's message can be empty
+$readError = ''
+try {
+    $after = @(Get-Apps)
+    $readOk = $true
+} catch { $readError = "$($_.Exception.GetType().Name): $($_.Exception.Message)" }
 foreach ($name in $removeNames) {
     $before = @(Get-FullNames $old $name)
     $left = @(Get-FullNames $after $name)
@@ -122,7 +154,7 @@ foreach ($name in $removeNames) {
     $good = "ok app ${name}: it was not installed"
     if ($before.Count) { $good = "removed app ${name}: $($before -join ', ')" }
     Write-Result "app $name" {
-        if ($readProblem) { throw $readProblem }
+        if (-not $readOk) { throw $readError }
         if ($left.Count) {
             "still installed: $($left -join ', ')"
             if ($gone.Count) { "gone: $($gone -join ', ')" }
@@ -135,7 +167,7 @@ foreach ($name in $keepNames) {
     $good = "ok kept app ${name}: still installed"
     if (-not $before.Count) { $good = "ok kept app ${name}: it was not installed before" }
     Write-Result "kept app $name" {
-        if ($readProblem) { throw $readProblem }
+        if (-not $readOk) { throw $readError }
         if ($before.Count -and -not $left.Count) { 'it was installed before and it is gone' }
     } $good
 }
