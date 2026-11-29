@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import re
 import secrets
 import subprocess
 import winreg
@@ -18,6 +19,18 @@ SKILL = Path(__file__).resolve().parent.parent / ".claude" / "skills" / "slovnor
 WINLOGON = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
 BOOT = ("$l=[Console]::In.ReadLine(); & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString("
         "[Convert]::FromBase64String($l))))")
+
+
+def settings_script(name: str, mode: str, text: str = "") -> str:
+    """The text run-settings.sh sends: the choice, the library, the script."""
+    parts = [(SKILL / part).read_text(encoding="utf-8") for part in ("settings-lib.ps1", name)]
+    return f"$ShopMode = '{mode}'; $ShopText = '{text}'\n" + "".join(parts)
+
+
+def redirect(script: str, root: str) -> str:
+    """Every registry path below *root* (a key of the test's own)."""
+    script = script.replace("Registry::HKEY_USERS\\", root + "\\HKU\\")
+    return re.sub(r"(HKLM|HKCU):\\", lambda match: f"{root}\\{match[1]}\\", script)
 
 
 def q(value: object) -> str:

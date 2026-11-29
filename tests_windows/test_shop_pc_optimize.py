@@ -16,11 +16,11 @@ import subprocess
 import winreg
 
 import pytest
-from shop_pc_harness import SKILL, powershell, q
+from shop_pc_harness import powershell, q, redirect, settings_script
 
 from remoteos.platform.command import powershell_argv
 
-SCRIPT = (SKILL / "optimize.ps1").read_text(encoding="utf-8")
+SCRIPT = settings_script("optimize.ps1", "optimize")
 
 FAKES = r"""
 Add-Type -TypeDefinition @'
@@ -91,7 +91,7 @@ New-ItemProperty $run MicrosoftEdgeAutoLaunch_1 -Value 'edge' -PropertyType Stri
 New-ItemProperty $run KeepMe -Value 'keep' -PropertyType String | Out-Null""")
 
     def run(self, breaks: str = "", data: str | None = None, as_text: bool = False) -> tuple[int, str]:
-        script = re.sub(r"(HKLM|HKCU):\\", lambda m: f"{self.root}\\{m[1]}\\", SCRIPT)
+        script = redirect(SCRIPT, self.root)
         script = script.replace(r"C:\hiberfil.sys", str(self.tmp / "hiberfil.sys"))
         script = FAKES.replace("ROOT", self.root) + breaks + "\n" + script
         path = self.tmp / "run.ps1"
