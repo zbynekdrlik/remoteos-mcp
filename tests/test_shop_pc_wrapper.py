@@ -372,8 +372,13 @@ def test_the_skill_records_a_check_before_each_change_and_compares_after_every_u
     assert "right before each change or reset" in step and "PasswordLastSet: now" in step
     table = SKILL_TEXT.split("| Exit | Last line |", 1)[1]
     [unknown] = [line for line in table.splitlines() if line.startswith("| 3 |")]
-    for text in ("recorded", "stays UNKNOWN", "not proof", "missing `NOTE` proves nothing", "-EncodedCommand"):
+    for text in ("recorded", "stays UNKNOWN", "not proof", "missing `NOTE` proves nothing", "-EncodedCommand",
+                 "does not show which password works", "do not retry or reset", "one failed sign-in"):
         assert text in unknown, text
+    leftovers = SKILL_TEXT.split("The processes that an SSH run can have left", 1)[1]
+    for text in ("extra evidence, not proof", "none found", "elevated", "sshd.exe", "cmd.exe", "not readable"):
+        assert text in leftovers, text
+    assert "none\nleft" not in leftovers and "none left" not in leftovers
 
 
 @pytest.mark.parametrize("cat", ["", "#!/bin/sh\nexit 0\n"])

@@ -1,4 +1,4 @@
-"""The shop PC skill's desktop.ps1 (#141) in Windows PowerShell 5.1: the keyboard, and the black
+"""The shop PC skill's keyboard.ps1 and background.ps1 (#141) in Windows PowerShell 5.1: the keyboard, and the black
 background with the shop code.
 
 The registry is below a key of the test's own; the language cmdlets, the native calls and explorer are
@@ -7,6 +7,7 @@ fakes. Real: the drawing, the protected folder, and two tests of what the fakes 
 
 from __future__ import annotations
 
+import ctypes
 import io
 import json
 import os
@@ -78,6 +79,7 @@ function Start-Sleep { }
 
 TOGGLE = r"HKCU\Keyboard Layout\Toggle"
 PRELOAD = r"HKCU\Keyboard Layout\Preload"
+DESKTOP = r"HKCU\Control Panel\Desktop"
 SPOTLIGHT = r"HKCU\Software\Microsoft\Windows\CurrentVersion\DesktopSpotlight\Settings"
 
 
@@ -117,9 +119,11 @@ class Pc:
         return True
 
     def run(self, mode: str, breaks: str = "", text: str = "", data: str | None = None,
-            as_text: bool = False) -> tuple[int, str]:
-        script = redirect(settings_script("desktop.ps1", mode, text), self.root)
-        for name, path in (("LocalApplicationData", self.local), ("Windows", self.windows)):
+            as_text: bool = False, name: str = "") -> tuple[int, str]:
+        name = name or ("keyboard.ps1" if mode == "keyboard" else "background.ps1")
+        script = redirect(settings_script(name, mode, text), self.root)
+        roots = {"LocalApplicationData": self.local, "Windows": self.windows, "ApplicationData": self.appdata}
+        for name, path in roots.items() if name == "background.ps1" else ():
             assert script.count(f"[Environment]::GetFolderPath('{name}')") == 1
             script = script.replace(f"[Environment]::GetFolderPath('{name}')", q(path))
         fakes = FAKES.replace("ROOT", self.root).replace("OLDPICTURE", str(self.picture)) + breaks + "\n"
@@ -132,8 +136,11 @@ class Pc:
                 f". ([ScriptBlock]::Create([IO.File]::ReadAllText({q(self.tmp / 'fakes.ps1')})))\n" + script)
         result = subprocess.run(
             argv, capture_output=True, text=True, encoding="oem", timeout=180, stdin=subprocess.DEVNULL,
-            env={**os.environ, "ProgramData": data or str(self.data), "APPDATA": str(self.appdata)})
+            env={**os.environ, "ProgramData": data or str(self.data)})
         return result.returncode, result.stdout + result.stderr
+
+    def hkcu(self, path) -> None:
+        self.set(DESKTOP, {"WallPaper": (str(path), winreg.REG_SZ)})
 
     def snapshot(self) -> dict:
         [path] = self.data.rglob("*.json")
@@ -400,6 +407,7 @@ def test_a_leftover_is_no_proof_of_a_picture_that_is_gone(pc, name):
     code, out = pc.run("background", "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
     assert code == 1 and "no setting was changed" in out and "RAN" not in out, out
     _failed(out, "missing")
+    assert "cannot be restored" in out and "a solid colour" in out and "run this again" in out
     assert not pc.exists(r"HKCU\Control Panel") and not _files(pc)
 
 
@@ -455,6 +463,10 @@ def _shows(path) -> str:
     return f"[ShopPcDesktop]::Path = {q(path)}\n[ShopPcDesktop]::Monitors = {q(path)}\n"
 
 
+def _transcoded(pc):
+    return pc.themes / "TranscodedWallpaper"
+
+
 ANSWERS = [
     "", "[ShopPcDesktop]::Slideshow = 1\n", "[ShopPcDesktop]::Slideshow = 2\n", "[ShopPcDesktop]::Slideshow = 3\n",
     "[ShopPcDesktop]::Slideshow = 7\n", "[ShopPcDesktop]::Monitors = [ShopPcDesktop]::Path, 'C:\\other.jpg'\n",
@@ -465,44 +477,145 @@ ANSWERS = [
 ]
 
 
-@pytest.mark.parametrize("answer", ANSWERS)
-@pytest.mark.parametrize("where", [_iris, _assets])
-def test_confirmed_spotlight_is_replaced_whatever_the_wallpaper_api_answers(pc, where, answer):
-    path = where(pc)
-    path.parent.mkdir(parents=True)
+def _is_spotlight(pc, path, spi, answer: str) -> dict:
+    """HKCU (what was measured) shows *path*, SPI (not measured) shows *spi*. -> the snapshot."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"spotlight picture")
-    code, out = pc.run("background", _shows(path) + answer)  # no BackgroundType, as measured on Windows 10
-    assert code == 0 and "RESULT: OK" in out and "NOTE" in out and "may not be restorable" in out, out
+    pc.hkcu(path)
+    code, out = pc.run("background", _shows(spi) + answer)  # no BackgroundType, as measured on Windows 10
+    assert code == 0 and "RESULT: OK" in out and "NOTE: recognised as Windows Spotlight by its folder" in out, out
+    assert "may not be restorable" in out and "cannot be restored" in out and "links are not resolved" in out
     snapshot = pc.snapshot()
     assert snapshot["mode"] == "spotlight" and snapshot["exactPictureMayNotBeRestorable"] is True
-    assert snapshot["wallpaper"] == str(path)
+    assert snapshot["wallpaperHkcu"] == str(path) and snapshot["wallpaper"] == str(spi)
+    assert snapshot["kinds"].startswith("HKCU: Spotlight folder, SPI: ")
     assert _copies(pc, snapshot)[str(path)] == b"spotlight picture"
     names = {entry["name"]: entry for entry in snapshot["registry"]}
-    for name in ("EnabledState", "DisableSpotlightCollectionOnDesktop", "BackgroundType", "Wallpaper"):
-        assert names[name]["exists"] is False
+    assert names["Wallpaper"]["value"] == str(path) and names["BackgroundType"]["exists"] is False
     # What the API said is kept: it was not measured with Spotlight on
     assert set(snapshot["desktopApi"]) == {"status", "perScreen"}
+    return snapshot
+
+
+SPI = {
+    "the same": lambda pc, path: path,
+    "the other Spotlight folder": lambda pc, path: _assets(pc) if path == _iris(pc) else _iris(pc),
+    "empty": lambda pc, path: "",
+    "TranscodedWallpaper": lambda pc, path: _transcoded(pc),
+}
+
+
+@pytest.mark.parametrize("answer", [ANSWERS[0], ANSWERS[3], ANSWERS[5], ANSWERS[-1]])
+@pytest.mark.parametrize("spi", list(SPI))
+@pytest.mark.parametrize("where", [_iris, _assets])
+def test_spotlight_in_hkcu_is_confirmed_by_each_accepted_spi_result(pc, where, spi, answer):
+    _is_spotlight(pc, where(pc), SPI[spi](pc, where(pc)), answer)
+
+
+@pytest.mark.parametrize("answer", ANSWERS)
+def test_confirmed_spotlight_is_replaced_whatever_the_wallpaper_api_answers(pc, answer):
+    _transcoded(pc).write_bytes(b"windows own copy")
+    snapshot = _is_spotlight(pc, _iris(pc), _transcoded(pc), answer)
+    assert _copies(pc, snapshot)[str(_transcoded(pc))] == b"windows own copy"
+
+
+def _upper(path) -> str:
+    return str(path).upper()
+
+
+def _short(path) -> str:
+    buffer = ctypes.create_unicode_buffer(1024)
+    assert ctypes.WinDLL("kernel32").GetShortPathNameW(str(path), buffer, 1024)
+    assert "~" in buffer.value  # the runner's drive has 8.3 names (its TEMP is one)
+    return buffer.value
+
+
+@pytest.mark.parametrize("spelling", [_upper, _short])
+@pytest.mark.parametrize("where", [_iris, _assets, _transcoded])
+def test_another_spelling_of_the_same_path_is_the_same(pc, where, spelling):
+    for path in (_iris(pc), where(pc)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"spotlight picture")
+    pc.hkcu(_iris(pc) if where is _transcoded else spelling(where(pc)))
+    code, out = pc.run("background", _shows(spelling(where(pc))) + "[ShopPcDesktop]::Slideshow = 2\n")
+    assert code == 0 and pc.snapshot()["mode"] == "spotlight", out
 
 
 @pytest.mark.parametrize("where", [_iris, _assets])
 def test_confirmed_spotlight_needs_no_picture_file_and_keeps_its_old_values(pc, where):
     pc.set(SPOTLIGHT, {"EnabledState": (1, winreg.REG_DWORD)})
+    pc.hkcu(where(pc))
     code, out = pc.run("background", _shows(where(pc)) + "[ShopPcDesktop]::Slideshow = 2\n")
-    assert code == 0 and "may not be restorable" in out, out
+    assert code == 0 and "1 old picture(s) could not be copied" in out, out
     snapshot = pc.snapshot()
     assert snapshot["mode"] == "spotlight" and snapshot["images"] == []
+    assert snapshot["notCopied"] == [{"source": str(where(pc)), "reason": "missing"}]
     [enabled] = [entry for entry in snapshot["registry"] if entry["name"] == "EnabledState"]
     assert enabled["value"] == 1
     assert pc.get(SPOTLIGHT, "EnabledState")["EnabledState"] == (0, winreg.REG_DWORD)
 
 
-def test_a_spotlight_picture_that_is_too_large_is_only_not_copied(pc):
+def test_a_spotlight_picture_that_is_too_large_is_reported(pc):
     path = _iris(pc)
     path.parent.mkdir(parents=True)
     with open(path, "wb") as big:
         big.truncate(101 * 1024 * 1024)
+    pc.hkcu(path)
     code, out = pc.run("background", _shows(path))
-    assert code == 0 and pc.snapshot()["images"] == [], out
+    assert code == 0 and "1 old picture(s) could not be copied" in out, out
+    snapshot = pc.snapshot()
+    assert snapshot["images"] == [] and snapshot["notCopied"][0]["reason"] == "larger than 100 MB"
+
+
+STRICT = [  # HKCU, SPI, and the kinds that the refusal names
+    (_iris, lambda pc: pc.picture, "HKCU: Spotlight folder, SPI: ordinary picture"),
+    (_assets, lambda pc: pc.picture, "HKCU: Spotlight folder, SPI: ordinary picture"),
+    (_iris, lambda pc: pc.tmp / "TranscodedWallpaper", "HKCU: Spotlight folder, SPI: ordinary picture"),
+    (_iris, lambda pc: pc.themes / "Transcoded_000", "HKCU: Spotlight folder, SPI: ordinary picture"),
+    (None, _iris, "HKCU: empty, SPI: Spotlight folder"),
+    (_transcoded, _assets, "HKCU: TranscodedWallpaper, SPI: Spotlight folder"),
+    (lambda pc: pc.picture, _iris, "HKCU: ordinary picture, SPI: Spotlight folder"),
+    (None, lambda pc: pc.picture, "HKCU: empty, SPI: ordinary picture"),
+    (lambda pc: pc.picture, _transcoded, "HKCU: ordinary picture, SPI: TranscodedWallpaper"),
+    (None, lambda pc: "", "HKCU: empty, SPI: empty"),
+]
+
+
+@pytest.mark.parametrize("answer", [ANSWERS[2], ANSWERS[5], ANSWERS[9], ANSWERS[10]])
+@pytest.mark.parametrize("case", range(len(STRICT)))
+def test_everything_else_is_checked_strictly_and_the_refusal_names_the_kinds_only(pc, case, answer):
+    hkcu, spi, kinds = STRICT[case]
+    if hkcu:
+        pc.hkcu(hkcu(pc))
+    pc.set(SPOTLIGHT, {"EnabledState": (1, winreg.REG_DWORD)})  # never counts
+    code, out = pc.run("background", _shows(spi(pc)) + answer +
+                       "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
+    assert code == 1 and kinds in out and "cause is unknown" in out and "RAN" not in out, out
+    assert "no setting was changed" in out and not pc.exists(r"HKCU\Control Panel\Colors") and not _files(pc)
+    for path in (spi(pc), hkcu(pc) if hkcu else ""):
+        assert not str(path) or str(path) not in out
+
+
+def test_an_ordinary_picture_with_a_spotlight_value_in_hkcu_keeps_both(pc):
+    path = _iris(pc)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"spotlight picture")
+    pc.hkcu(path)
+    code, out = pc.run("background")
+    assert code == 0 and "NOTE" not in out, out
+    snapshot = pc.snapshot()
+    assert snapshot["mode"] == "picture" and snapshot["exactPictureMayNotBeRestorable"] is False
+    assert (snapshot["wallpaperHkcu"], snapshot["wallpaper"]) == (str(path), str(pc.picture))
+    assert _copies(pc, snapshot) == {str(pc.picture): OLD, str(path): b"spotlight picture"}
+
+
+def test_a_picture_that_cannot_be_read_is_refused_without_its_path(pc):
+    pc.hkcu(pc.picture)
+    code, out = pc.run("background", f"""$global:Held = New-Object IO.FileStream({q(pc.picture)},
+    [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+""")
+    assert code == 1 and "could not be read" in out and "no setting was changed" in out, out
+    assert str(pc.picture) not in out and not _files(pc)
 
 
 LOOKALIKES = [
@@ -529,6 +642,7 @@ def test_a_path_that_only_looks_like_spotlight_is_checked_strictly(pc, lookalike
     pc.set(SPOTLIGHT, {"EnabledState": (1, winreg.REG_DWORD)})
     wallpapers = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers"
     pc.set(wallpapers, {"BackgroundType": (3, winreg.REG_DWORD)})
+    pc.hkcu(path)
     code, out = pc.run("background", _shows(path) + "[ShopPcDesktop]::Slideshow = 2\n"
                        "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
     assert code == 1 and "no setting was changed" in out and "RAN" not in out, out
@@ -545,8 +659,8 @@ def test_a_slideshow_with_a_leftover_spotlight_value_is_refused(pc):
 
 def test_the_spotlight_folders_are_below_the_real_windows_folders():
     out = powershell("\"$([Environment]::GetFolderPath('LocalApplicationData'))|"
-                     "$([Environment]::GetFolderPath('Windows'))\"")
-    assert out.lower() == f"{os.environ['LOCALAPPDATA']}|{os.environ['SystemRoot']}".lower()
+                     "$([Environment]::GetFolderPath('Windows'))|$([Environment]::GetFolderPath('ApplicationData'))\"")
+    assert out.lower() == "|".join(os.environ[n] for n in ("LOCALAPPDATA", "SystemRoot", "APPDATA")).lower()
 
 
 def test_no_picture_at_all_needs_no_copy(pc):
@@ -606,9 +720,13 @@ def test_nothing_changes_when_the_snapshot_cannot_be_saved(pc, mode):
     assert not pc.exists(TOGGLE) and not pc.exists(r"HKCU\Control Panel")
 
 
-@pytest.mark.parametrize(("mode", "text"), [("", ""), ("both", ""), ("keyboard", "x"), ("background", "a b")])
-def test_a_wrong_choice_changes_nothing(pc, mode, text):
-    code, out = pc.run(mode, "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n", text)
+@pytest.mark.parametrize(("name", "mode", "text"), [
+    ("background.ps1", "", ""), ("keyboard.ps1", "", ""), ("background.ps1", "both", ""),
+    ("keyboard.ps1", "background", ""), ("background.ps1", "keyboard", ""), ("keyboard.ps1", "keyboard", "x"),
+    ("background.ps1", "background", "a b"),
+])
+def test_a_wrong_choice_changes_nothing(pc, name, mode, text):
+    code, out = pc.run(mode, "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n", text, name=name)
     assert code == 1 and "no setting was changed" in out and "RAN" not in out
     assert not list(pc.data.iterdir())
 
@@ -617,7 +735,7 @@ def test_a_wrong_choice_changes_nothing(pc, mode, text):
 
 
 def test_the_real_native_class():
-    source = native_class(settings_script("desktop.ps1", "background"), "ShopPcDesktop")
+    source = native_class(settings_script("background.ps1", "background"), "ShopPcDesktop")
     width, height, color = powershell(
         f"$ErrorActionPreference='Stop'\n{source}\n$s = [ShopPcDesktop]::ScreenSize()\n"
         "$p = [ShopPcDesktop]::Wallpaper(); if ($null -eq $p) { throw 'no path' }\n"
@@ -627,7 +745,7 @@ def test_the_real_native_class():
 
 def test_the_real_desktop_wallpaper_api():
     """IDesktopWallpaper, read only: a wrong method order would answer nonsense here."""
-    source = native_class(settings_script("desktop.ps1", "background"), "ShopPcDesktop")
+    source = native_class(settings_script("background.ps1", "background"), "ShopPcDesktop")
     status, count, same = powershell(
         f"$ErrorActionPreference='Stop'\n{source}\n$w = [ShopPcDesktop]::MonitorWallpapers()\n"
         "$odd = @($w | Where-Object { $_ -and $_ -notmatch '^([A-Za-z]:|\\\\)' }).Count\n"

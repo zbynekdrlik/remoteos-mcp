@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from remoteos.platform import command as shell_command
+
 SKILL = Path(__file__).resolve().parent.parent / ".claude" / "skills" / "slovnormal-shop-pc"
 SCRIPT = SKILL / "run-settings.sh"
 MACHINE = "win-test-pokladna"
@@ -52,8 +54,9 @@ def run(tmp_path):
 
 
 @pytest.mark.parametrize(("args", "script", "mode", "text"), [
-    (("optimize",), "optimize.ps1", "optimize", ""), (("keyboard",), "desktop.ps1", "keyboard", ""),
-    (("background",), "desktop.ps1", "background", ""), (("background", "shop1"), "desktop.ps1", "background", "shop1"),
+    (("optimize",), "optimize.ps1", "optimize", ""), (("keyboard",), "keyboard.ps1", "keyboard", ""),
+    (("background",), "background.ps1", "background", ""),
+    (("background", "shop1"), "background.ps1", "background", "shop1"),
 ])
 def test_the_shell_gets_the_choice_the_library_and_the_script(run, args, script, mode, text):
     result, sent = run(MACHINE, *args)
@@ -97,7 +100,19 @@ def test_the_scripts_start_bash_directly(name):
     assert (SKILL / name).read_text().splitlines()[0] == "#!/bin/bash"
 
 
-@pytest.mark.parametrize("missing", ["settings-lib.ps1", "desktop.ps1"])
+@pytest.mark.parametrize("args", [("optimize",), ("keyboard",), ("background", "x" * 15)])
+def test_the_whole_windows_command_fits_with_a_clear_margin(run, monkeypatch, args):
+    # What Windows gets: the Shell tool's own argv, with the longest python.exe path that Windows supports
+    folder = "C:\\Program Files\\"
+    python = folder + "p" * (259 - len(folder) - len("\\python.exe")) + "\\python.exe"
+    assert len(python) == 259
+    monkeypatch.setattr(shell_command, "_console_python", lambda: python)
+    _, sent = run(MACHINE, *args)
+    line = subprocess.list2cmdline(shell_command.powershell_argv(sent[2]))
+    assert python in line and len(line) < 32767 - 3000
+
+
+@pytest.mark.parametrize("missing", ["settings-lib.ps1", "keyboard.ps1"])
 def test_a_missing_file_is_refused_before_a_call(run, tmp_path, missing):
     copy = tmp_path / "skill"
     shutil.copytree(SKILL, copy)
@@ -181,7 +196,7 @@ def test_no_script_uses_the_folders_of_the_older_scripts():
 
 
 def test_only_the_shared_function_makes_folders_and_files():
-    for script in (SKILL / "desktop.ps1", SKILL / "optimize.ps1"):
+    for script in (SKILL / "keyboard.ps1", SKILL / "background.ps1", SKILL / "optimize.ps1"):
         assert not re.search(r"CreateDirectory|Set-Acl|SetAccessControl|IO\.FileStream|WriteAll", script.read_text())
     library = (SKILL / "settings-lib.ps1").read_text()
     assert "Set-Acl" not in library
@@ -194,7 +209,9 @@ def test_the_skill_says_what_was_measured_about_spotlight():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     step = text.split("14. **Background**", 1)[1].split("## The password commands", 1)[0]
     for word in ("Spotlight", "two Windows 10 PCs", "`BackgroundType` was absent", "not measured", "Windows 11",
-                 "cause is unknown", "may not be restorable"):
+                 "cause is unknown", "may not be restorable", "`HKCU\\Control Panel\\Desktop` `WallPaper`",
+                 "`SPI_GETDESKWALLPAPER`", "recognised by its folder", "links are not resolved", "a solid colour",
+                 "could not be copied"):
         assert word in step, word
     assert "Windows' own copy is enough" not in step
 
@@ -211,9 +228,12 @@ def test_anything_else_is_refused_before_a_call(run, args):
 
 
 def test_the_background_is_never_part_of_another_choice():
-    source = (SKILL / "optimize.ps1").read_text()
-    assert "Wallpaper" not in source and "DesktopSpotlight" not in source
-    assert re.search(r"if \(\$ShopMode -ceq 'background'\)", (SKILL / "desktop.ps1").read_text())
+    for name in ("optimize.ps1", "keyboard.ps1", "settings-lib.ps1"):
+        source = (SKILL / name).read_text()
+        assert "SetWallpaper" not in source and "DesktopSpotlight" not in source, name
+    assert "$ShopMode -cne 'background'" in (SKILL / "background.ps1").read_text()
+    assert "$ShopMode -cne 'keyboard'" in (SKILL / "keyboard.ps1").read_text()
+    assert not (SKILL / "desktop.ps1").exists()
 
 
 def test_the_browser_policies_are_the_supported_ones_and_no_browser_is_closed():
