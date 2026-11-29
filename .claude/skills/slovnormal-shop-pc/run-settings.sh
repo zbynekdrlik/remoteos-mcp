@@ -5,8 +5,8 @@ set -euo pipefail
 # Run it from the repo folder: remoteos-call reads ./.mcp.json.
 #
 #   run-settings.sh MACHINE optimize            optimize.ps1: performance, sleep, taskbar, browser pop-ups
-#   run-settings.sh MACHINE keyboard            desktop.ps1: Slovak first, English added
-#   run-settings.sh MACHINE background [TEXT]   desktop.ps1: black with TEXT (default: the computer's name)
+#   run-settings.sh MACHINE keyboard            keyboard.ps1: Slovak first, English added
+#   run-settings.sh MACHINE background [TEXT]   background.ps1: black with TEXT (default: the computer's name)
 #
 # Exit: 0 = every setting was read back (the last line is "RESULT: OK, N settings read back"); 1 = the last
 # line is "RESULT: FAILED (N): ..."; 2 = refused here, nothing was sent; 3, or anything else = no result line
@@ -62,8 +62,7 @@ die() {
 machine=$1 choice=$2 text=''
 [[ $machine =~ ^win-[a-z0-9-]+$ ]] || die "the machine must be a win-... name"
 case $choice in
-    optimize) script=optimize.ps1 ;;
-    keyboard | background) script=desktop.ps1 ;;
+    optimize | keyboard | background) script=$choice.ps1 ;;
     *) die "the choice must be optimize, keyboard or background" ;;
 esac
 if [[ $# -gt 2 ]]; then
