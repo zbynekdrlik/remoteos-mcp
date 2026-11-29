@@ -226,7 +226,7 @@ def test_it_stops_with_nothing_changed_instead_of_a_useless_or_endless_relaunch(
 
 def test_an_elevated_run_hands_the_key_and_the_ring_to_the_installer_only(tmp_path):
     installer = tmp_path / "install.ps1"
-    installer.write_text("Write-Host \"key=$env:REMOTEOS_MCP_AUTH_KEY ring=$env:REMOTEOS_MCP_RING\"\n", encoding="ascii")
+    installer.write_text('Write-Host "key=$env:REMOTEOS_MCP_AUTH_KEY ring=$env:REMOTEOS_MCP_RING"', encoding="ascii")
     log = tmp_path / "install.log"
     got = _ps(tmp_path, f"""
 $EnrollUrl = 'https://enroll.example/enroll/'

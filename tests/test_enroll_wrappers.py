@@ -156,7 +156,8 @@ def _ps_function(path: Path, name: str) -> str:
     return match[0]
 
 
-@pytest.mark.parametrize("name", ["Get-RemoteOSElevationAction", "Test-RemoteOSInteractiveSession", "Test-RemoteOSRing"])
+@pytest.mark.parametrize("name", ["Get-RemoteOSElevationAction", "Test-RemoteOSInteractiveSession",
+                                  "Test-RemoteOSRing"])
 def test_enroll_ps1_decides_with_install_ps1_s_own_checks(name):
     # One file is downloaded, so it cannot load install.ps1's functions: the copies must stay equal (#141)
     assert _ps_function(ROOT / "enroll.ps1", name) == _ps_function(ROOT / "install.ps1", name)
