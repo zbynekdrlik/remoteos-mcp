@@ -383,7 +383,7 @@ def test_a_refused_rerun_and_check_warn_about_a_secret_that_is_not_accepted(fake
     assert code == 1 and out.rstrip().endswith("RESULT: REFUSED") and "do not restart" in out, out
     code, out, _ = run_piped(faked.script, ["someone", "check", "-", "-", "END"], faked.tmp, FAKES + stored)
     assert code == 1 and out.rstrip().endswith("RESULT: FAILED") and "do not restart" in out, out
-    assert "not changed by this run" in out
+    _check_claims_nothing_about_before(out)
 
 
 @pytest.mark.parametrize("user", ["someone", "other"])
@@ -426,7 +426,7 @@ def test_check_never_ends_ok_under_an_old_computer_name(faked):
     faked.signin_on("someone", "OLD" + secrets.token_hex(4).upper())
     code, out, _ = run_piped(faked.script, ["someone", "check", "-", "-", "END"], faked.tmp, FAKES)
     assert code == 1 and "may be on" in out and "do not restart" in out, out
-    assert out.rstrip().endswith("RESULT: FAILED")
+    assert "confirm with the owner" in out and out.rstrip().endswith("RESULT: FAILED")
 
 
 def test_a_signin_mode_repairs_an_old_computer_name(faked):
@@ -434,6 +434,41 @@ def test_a_signin_mode_repairs_an_old_computer_name(faked):
     code, out = faked.run("change-signin")
     assert code == 0 and "may be on" not in out, out
     assert faked.values()["DefaultDomainName"] == (".", winreg.REG_SZ)
+
+
+def test_an_unresolved_upn_may_be_this_account(faked):
+    faked.signin_on("someone@old.example.invalid", "")
+    code, out = faked.run("change")
+    assert code == 1 and "may be on" in out and out.rstrip().endswith("RESULT: REFUSED"), out
+    assert "confirm with the owner" in out
+
+
+@pytest.mark.parametrize("user", ["other", "OLDDOMAIN\\other", "other@old.example.invalid"])
+def test_another_domain_account_does_not_block(faked, user):
+    faked.signin_on(user, "OLDDOMAIN")
+    code, out = faked.run("change")
+    assert code == 0 and "may be on" not in out, out
+
+
+def test_a_lookup_is_reused_while_winlogon_is_the_same(faked):
+    """A lookup that works at the start and fails at the end must not turn a done change into a failure."""
+    faked.signin_on("someone", "OTHERDOMAIN")
+    code, out = faked.run("change", """
+$global:Lookups = 0
+function New-Object { param([Parameter(Position = 0)]$TypeName, [Parameter(Position = 1)][object[]]$ArgumentList)
+    if ($TypeName -eq 'Security.Principal.NTAccount') {
+        $one = [pscustomobject]@{}
+        $one | Add-Member ScriptMethod Translate {
+            if ($global:Lookups++) { throw 'the domain does not answer now' }
+            [pscustomobject]@{ Value = 'S-1-5-21-9-9' } }
+        return $one
+    }
+    if ($null -eq $ArgumentList) { return Microsoft.PowerShell.Utility\\New-Object $TypeName }
+    Microsoft.PowerShell.Utility\\New-Object $TypeName $ArgumentList
+}
+""")
+    assert code == 0 and "password changed" in out and "may be on" not in out, out
+    assert out.rstrip().endswith("RESULT: OK change")
 
 
 def test_a_domain_that_resolves_to_another_account_does_not_block(faked):
@@ -511,9 +546,49 @@ def test_a_check_during_a_change_is_refused_and_one_after_it_is_ok(faked):
     assert code == 0 and out.rstrip().endswith("RESULT: OK check"), out
 
 
-def test_a_killed_run_s_lock_is_taken_over_with_a_note_and_the_state_is_read_again(faked):
+CHANGED = FAKES + """
+function Get-LocalUser { param($Name)
+    [pscustomobject]@{ Name = $Name; SID = 'S-1-5-21-1-1'; UserMayChangePassword = $true
+                       PasswordLastSet = [datetime]'2024-05-06 07:08:09'; PasswordExpires = $null } }
+"""
+
+
+def _check_claims_nothing_about_before(out: str) -> None:
+    [line] = [line for line in out.splitlines() if "PasswordLastSet" in line and line.startswith("STATE")]
+    assert line.startswith("STATE PasswordLastSet: now ") and "before" not in line and "start" not in line
+    assert "not changed" not in out and "nothing was changed" not in out
+    assert "recorded" in out and "UNKNOWN" in out
+
+
+def test_a_check_never_says_whether_the_password_was_changed(faked):
+    code, out, _ = run_piped(faked.script, _lines("check"), faked.tmp, FAKES)
+    assert code == 0, out
+    _check_claims_nothing_about_before(out)
+
+
+def test_after_a_killed_run_there_is_no_note_and_no_claim_about_the_password(faked):
     prelude, started, _ = _paused(faked, "killed")
-    with MutexHolder():  # keeps the mutex alive, as a third run that waits for it would
+    first = start_piped(faked.script, _lines("change"), faked.tmp, prelude)
+    try:
+        _wait_for(started)
+    finally:
+        first.kill()
+        first.communicate(timeout=60)
+    # Nobody else has the lock open, so Windows removed it with the killed run: nothing tells this check about it
+    code, out, _ = run_piped(faked.script, _lines("check"), faked.tmp, CHANGED)
+    assert code == 0 and "NOTE" not in out and out.rstrip().endswith("RESULT: OK check"), out
+    assert "STATE PasswordLastSet: now 2024-05-06 07:08:09" in out
+    _check_claims_nothing_about_before(out)
+
+
+def test_a_change_calls_its_own_first_read_the_start_of_this_run(faked):
+    code, out = faked.run("change")
+    assert code == 0 and "(at the start of this run: 2020-01-02 03:04:05)" in out and "(before:" not in out, out
+
+
+def test_an_abandoned_lock_is_taken_over_with_a_note_and_the_state_is_read_again(faked):
+    prelude, started, _ = _paused(faked, "killed")
+    with MutexHolder():  # the rare case: a third process still has the lock open
         first = start_piped(faked.script, _lines("change"), faked.tmp, prelude)
         try:
             _wait_for(started)
@@ -522,6 +597,7 @@ def test_a_killed_run_s_lock_is_taken_over_with_a_note_and_the_state_is_read_aga
             first.communicate(timeout=60)
         code, out, _ = run_piped(faked.script, _lines("check"), faked.tmp, FAKES)
     assert code == 0 and "NOTE" in out and "ended without releasing the lock" in out, out
+    assert "recorded" in out
     assert "PasswordLastSet: now" in out and out.rstrip().endswith("RESULT: OK check")
 
 
@@ -546,6 +622,15 @@ def test_a_lock_that_somebody_else_could_control_is_refused(faked, sddl):
     with MutexHolder(sddl):
         code, out, _ = run_piped(faked.script, _lines("change"), faked.tmp, FAKES)
     assert code == 1 and "lock" in out and "this run changed nothing" in out, out
+    assert "password changed" not in out and out.rstrip().endswith("RESULT: REFUSED")
+
+
+def test_a_lock_that_another_account_owns_is_refused(faked):
+    # Only Administrators and SYSTEM have rights, but the owner could give itself any right
+    owner = powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
+    with MutexHolder(f"O:{owner}D:P(A;;0x1f0001;;;SY)(A;;0x1f0001;;;BA)"):
+        code, out, _ = run_piped(faked.script, _lines("change"), faked.tmp, FAKES)
+    assert code == 1 and "its owner is another account" in out and "this run changed nothing" in out, out
     assert "password changed" not in out and out.rstrip().endswith("RESULT: REFUSED")
 
 

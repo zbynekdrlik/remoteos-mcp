@@ -361,7 +361,19 @@ exec /usr/bin/iconv "$@"
 def test_after_unknown_the_message_asks_for_a_check_that_got_the_lock(box):
     box.answers("", rc=255)
     err = box.mode("change", "T_SUCASNE", "T_NOVE").stderr
-    assert "state UNKNOWN" in err and "wait 2 minutes" in err and "RESULT: OK check" in err
+    assert "state UNKNOWN" in err and "wait 2 minutes" in err and "another run is active" in err
+    assert "not proof" in err  # 2 minutes is a margin
+    # Only the time recorded before the run tells whether the password changed
+    assert "recorded" in err and "stays UNKNOWN" in err
+
+
+def test_the_skill_records_a_check_before_each_change_and_compares_after_every_unknown():
+    step = SKILL_TEXT.split("9. **The admin account", 1)[1].split("10. **Old accounts", 1)[0]
+    assert "right before each change or reset" in step and "PasswordLastSet: now" in step
+    table = SKILL_TEXT.split("| Exit | Last line |", 1)[1]
+    [unknown] = [line for line in table.splitlines() if line.startswith("| 3 |")]
+    for text in ("recorded", "stays UNKNOWN", "not proof", "missing `NOTE` proves nothing", "-EncodedCommand"):
+        assert text in unknown, text
 
 
 @pytest.mark.parametrize("cat", ["", "#!/bin/sh\nexit 0\n"])
@@ -382,6 +394,19 @@ def test_lost_output_is_unknown_never_a_result_of_the_pc(box, cat):
                             timeout=60, stdin=subprocess.DEVNULL)
     os.close(writer)
     assert result.returncode == 3 and "state UNKNOWN" in result.stderr
+
+
+@pytest.mark.parametrize("redirect", ["> /dev/full", ">&-"])
+@pytest.mark.parametrize(("out", "rc"), [("RESULT: OK change\n", 0), ("RESULT: FAILED\n", 1),
+                                         ("RESULT: REFUSED\n", 1)])
+def test_lost_output_is_unknown_when_the_script_is_run_directly(box, redirect, out, rc):
+    box.answers(out, rc=rc)  # as `secret exec` runs it: through its first line, not with `bash script`
+    command = f'"{SCRIPT}" change {IP} {ACCOUNT} "{box.key}" T_SUCASNE T_NOVE {redirect}'
+    result = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=60,
+                            stdin=subprocess.DEVNULL,
+                            env={"PATH": f"{box.bin}:/usr/bin:/bin", "HOME": str(box.tmp), "TMPDIR": str(box.tmp),
+                                 "T_SUCASNE": CURRENT, "T_NOVE": NEW})
+    assert box.call and result.returncode == 3 and "state UNKNOWN" in result.stderr
 
 
 @pytest.mark.parametrize("tool", ["mktemp", "base64", "iconv"])

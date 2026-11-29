@@ -169,7 +169,7 @@ def test_an_unprotected_snapshot_folder_stops_the_run_before_any_change(pc):
     folder.mkdir()
     (folder / "optimize-old.json").write_text("forged")
     code, out = pc.run("function Set-Service { [Console]::Out.WriteLine('RAN') }\n")
-    assert code == 1 and "nothing was changed" in out and folder.name in out and "RAN" not in out, out
+    assert code == 1 and "no setting was changed" in out and folder.name in out and "RAN" not in out, out
     assert [path.name for path in folder.iterdir()] == ["optimize-old.json"]
     assert "OneDrive" in pc.run_names() and not pc.policy_exists()
 
@@ -201,7 +201,7 @@ def test_nothing_changes_when_the_snapshot_fails(pc, breaks):
         data = str(blocked)
     calls = "\nfunction Set-Service { throw 'must not run' }\nfunction powercfg { [Console]::Out.WriteLine('RAN') }\n"
     code, out = pc.run(breaks + calls, data)
-    assert code == 1 and "nothing was changed" in out and "RESULT: FAILED" in out, out
+    assert code == 1 and "no setting was changed" in out and "RESULT: FAILED" in out, out
     assert "RAN" not in out and "must not run" not in out
     assert "OneDrive" in pc.run_names() and not pc.policy_exists()
 

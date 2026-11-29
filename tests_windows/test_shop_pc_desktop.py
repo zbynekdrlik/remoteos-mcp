@@ -41,9 +41,10 @@ public static class ShopPcDesktop {
   public static string Wallpaper() { return Path; }
   public static void SetWallpaper(string p) { if (!Ignore) Path = p; }
   public static int Slideshow = 0; public static string[] Monitors = new string[] { @"OLDPICTURE" };
-  public static bool Broken = false;
+  public static bool Broken = false, MonitorsBroken = false;
   public static int SlideshowStatus() { if (Broken) throw new Exception("no shell"); return Slideshow; }
-  public static string[] MonitorWallpapers() { return Monitors; }
+  public static string[] MonitorWallpapers() {
+    if (MonitorsBroken) throw new Exception("no monitors"); return Monitors; }
   public static int DesktopColor() { return Color; }
   public static void SetDesktopColorBlack() { if (!Ignore) Color = 0; }
 }
@@ -94,6 +95,7 @@ class Pc:
         self.appdata = tmp_path / "AppData"
         self.themes = self.appdata / "Microsoft" / "Windows" / "Themes"
         self.themes.mkdir(parents=True)
+        self.local, self.windows = tmp_path / "Local", tmp_path / "Windows"
         self.picture = tmp_path / "old picture.jpg"
         self.picture.write_bytes(OLD)
         self.set(PRELOAD, {"1": ("00000409", winreg.REG_SZ)})
@@ -117,6 +119,9 @@ class Pc:
     def run(self, mode: str, breaks: str = "", text: str = "", data: str | None = None,
             as_text: bool = False) -> tuple[int, str]:
         script = redirect(settings_script("desktop.ps1", mode, text), self.root)
+        for name, path in (("LocalApplicationData", self.local), ("Windows", self.windows)):
+            assert script.count(f"[Environment]::GetFolderPath('{name}')") == 1
+            script = script.replace(f"[Environment]::GetFolderPath('{name}')", q(path))
         fakes = FAKES.replace("ROOT", self.root).replace("OLDPICTURE", str(self.picture)) + breaks + "\n"
         path = self.tmp / "run.ps1"
         path.write_text(fakes + script, encoding="utf-8-sig")
@@ -191,7 +196,7 @@ def test_the_keyboard_snapshot_holds_the_old_state(pc):
 def test_another_first_language_is_refused_because_moving_it_could_change_the_display_language(pc, first):
     code, out = pc.run("keyboard", f"$global:Langs.Insert(0, (Lang '{first}' @('0409:00000409')))\n" + SHOW +
                        "function Set-WinUserLanguageList { [Console]::Out.WriteLine('RAN') }\n")
-    assert code == 1 and "nothing was changed" in out and "display language" in out and "RAN" not in out
+    assert code == 1 and "no setting was changed" in out and "display language" in out and "RAN" not in out
     _failed(out, "first")
     assert not pc.exists(TOGGLE)
 
@@ -334,7 +339,7 @@ def test_a_folder_that_is_not_ours_is_refused_and_left_as_it_is(pc, name, plant)
     if plant in (_plain, _writable, _pre_owned):
         (folder / "planted.json").write_text("forged")
     code, out = pc.run("background", "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
-    assert code == 1 and "nothing was changed" in out and str(folder) in out and "RAN" not in out, out
+    assert code == 1 and "no setting was changed" in out and str(folder) in out and "RAN" not in out, out
     assert not pc.exists(r"HKCU\Control Panel")
     if before is not None:
         assert _sddl(folder) == before
@@ -388,13 +393,160 @@ def test_a_second_run_with_another_text_keeps_the_first_picture(pc):
     assert _copies(pc, json.loads(path.read_text(encoding="utf-8"))) == {str(first): drawn}
 
 
-def test_windows_own_copy_is_enough_when_the_picture_itself_is_gone(pc):
+@pytest.mark.parametrize("name", ["TranscodedWallpaper", "Transcoded_000"])
+def test_a_leftover_is_no_proof_of_a_picture_that_is_gone(pc, name):
     pc.picture.unlink()
-    transcoded = pc.themes / "TranscodedWallpaper"
-    transcoded.write_bytes(b"windows own copy")
-    code, out = pc.run("background")
-    assert code == 0, out
-    assert _copies(pc, pc.snapshot()) == {str(transcoded): b"windows own copy"}
+    (pc.themes / name).write_bytes(b"may be any older picture")
+    code, out = pc.run("background", "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
+    assert code == 1 and "no setting was changed" in out and "RAN" not in out, out
+    _failed(out, "missing")
+    assert not pc.exists(r"HKCU\Control Panel") and not _files(pc)
+
+
+def _files(pc) -> list[str]:
+    return sorted(path.name for path in pc.data.rglob("*") if path.is_file())
+
+
+def test_the_copies_of_a_run_that_stops_are_removed_and_older_files_stay(pc):
+    assert pc.run("background")[0] == 0
+    before = _files(pc)
+    with open(pc.themes / "TranscodedWallpaper", "wb") as big:  # after the first copy: too large
+        big.truncate(101 * 1024 * 1024)
+    code, out = pc.run("background", f"[ShopPcDesktop]::Monitors = [ShopPcDesktop]::Path = {q(pc.picture)}\n")
+    assert code == 1 and "100 MB" in out and "no setting was changed" in out, out
+    assert _files(pc) == before and "left behind" not in out
+
+
+@pytest.mark.parametrize("mode", ["background", "keyboard"])
+def test_nothing_is_left_when_the_snapshot_itself_fails(pc, mode):
+    code, out = pc.run(mode, "function ConvertTo-Json { throw 'no json' }\n")
+    assert code == 1 and "no json" in out and "no setting was changed" in out, out
+    assert _files(pc) == [] and "left behind" not in out
+
+
+def test_a_file_that_cannot_be_removed_is_named(pc):
+    code, out = pc.run("background", f"""$global:Held = @()
+function ConvertTo-Json {{
+    foreach ($f in [IO.Directory]::GetFiles({q(pc.data / SNAPSHOTS)})) {{
+        $global:Held += New-Object IO.FileStream($f, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    }}
+    throw 'no json' }}
+""")
+    [left] = (pc.data / SNAPSHOTS).iterdir()
+    assert code == 1 and "no setting was changed" in out, out
+    assert f"left behind: {left}" in out and out.strip().splitlines()[-1].startswith("RESULT: FAILED (1)")
+    assert not list((pc.data / WALLPAPERS).iterdir())
+
+
+# --- Windows Spotlight ----------------------------------------------------------------------------
+
+CBS = "MicrosoftWindows.Client.CBS_test"
+
+
+def _iris(pc):
+    return pc.local / "Packages" / CBS / "LocalCache" / "Microsoft" / "IrisService" / "1234" / "1234.jpg"
+
+
+def _assets(pc):
+    return pc.windows / "SystemApps" / CBS / "DesktopSpotlight" / "Assets" / "Images" / "image_2.jpg"
+
+
+def _shows(path) -> str:
+    return f"[ShopPcDesktop]::Path = {q(path)}\n[ShopPcDesktop]::Monitors = {q(path)}\n"
+
+
+ANSWERS = [
+    "", "[ShopPcDesktop]::Slideshow = 1\n", "[ShopPcDesktop]::Slideshow = 2\n", "[ShopPcDesktop]::Slideshow = 3\n",
+    "[ShopPcDesktop]::Slideshow = 7\n", "[ShopPcDesktop]::Monitors = [ShopPcDesktop]::Path, 'C:\\other.jpg'\n",
+    "[ShopPcDesktop]::Monitors = [ShopPcDesktop]::Path, ''\n", "[ShopPcDesktop]::Monitors = ''\n",
+    "[ShopPcDesktop]::Monitors = @()\n", "[ShopPcDesktop]::Broken = $true\n",
+    "[ShopPcDesktop]::MonitorsBroken = $true\n",
+    "[ShopPcDesktop]::Broken = $true\n[ShopPcDesktop]::MonitorsBroken = $true\n",
+]
+
+
+@pytest.mark.parametrize("answer", ANSWERS)
+@pytest.mark.parametrize("where", [_iris, _assets])
+def test_confirmed_spotlight_is_replaced_whatever_the_wallpaper_api_answers(pc, where, answer):
+    path = where(pc)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"spotlight picture")
+    code, out = pc.run("background", _shows(path) + answer)  # no BackgroundType, as measured on Windows 10
+    assert code == 0 and "RESULT: OK" in out and "NOTE" in out and "may not be restorable" in out, out
+    snapshot = pc.snapshot()
+    assert snapshot["mode"] == "spotlight" and snapshot["exactPictureMayNotBeRestorable"] is True
+    assert snapshot["wallpaper"] == str(path)
+    assert _copies(pc, snapshot)[str(path)] == b"spotlight picture"
+    names = {entry["name"]: entry for entry in snapshot["registry"]}
+    for name in ("EnabledState", "DisableSpotlightCollectionOnDesktop", "BackgroundType", "Wallpaper"):
+        assert names[name]["exists"] is False
+    # What the API said is kept: it was not measured with Spotlight on
+    assert set(snapshot["desktopApi"]) == {"status", "perScreen"}
+
+
+@pytest.mark.parametrize("where", [_iris, _assets])
+def test_confirmed_spotlight_needs_no_picture_file_and_keeps_its_old_values(pc, where):
+    pc.set(SPOTLIGHT, {"EnabledState": (1, winreg.REG_DWORD)})
+    code, out = pc.run("background", _shows(where(pc)) + "[ShopPcDesktop]::Slideshow = 2\n")
+    assert code == 0 and "may not be restorable" in out, out
+    snapshot = pc.snapshot()
+    assert snapshot["mode"] == "spotlight" and snapshot["images"] == []
+    [enabled] = [entry for entry in snapshot["registry"] if entry["name"] == "EnabledState"]
+    assert enabled["value"] == 1
+    assert pc.get(SPOTLIGHT, "EnabledState")["EnabledState"] == (0, winreg.REG_DWORD)
+
+
+def test_a_spotlight_picture_that_is_too_large_is_only_not_copied(pc):
+    path = _iris(pc)
+    path.parent.mkdir(parents=True)
+    with open(path, "wb") as big:
+        big.truncate(101 * 1024 * 1024)
+    code, out = pc.run("background", _shows(path))
+    assert code == 0 and pc.snapshot()["images"] == [], out
+
+
+LOOKALIKES = [
+    "{tmp}\\IrisService\\1\\1.jpg", "{tmp}\\DesktopSpotlight\\Assets\\Images\\image_2.jpg",
+    "{tmp}\\Packages\\{cbs}\\LocalCache\\Microsoft\\IrisService\\1\\1.jpg",
+    "{local}\\Packages\\Other.{cbs}\\LocalCache\\Microsoft\\IrisService\\1\\1.jpg",
+    "{local}\\Packages\\MicrosoftWindows.Client.CBSX_test\\LocalCache\\Microsoft\\IrisService\\1\\1.jpg",
+    "{local}\\Packages\\x\\{cbs}\\LocalCache\\Microsoft\\IrisService\\1\\1.jpg",
+    "{local}\\Packages\\{cbs}\\LocalCache\\Microsoft\\IrisServiceX\\1\\1.jpg",
+    "{local}\\Packages\\{cbs}\\LocalCache\\Microsoft\\IrisService",
+    "{local}\\Packages\\{cbs}\\LocalCache\\Microsoft\\IrisService\\..\\..\\mine.jpg",
+    "{local}X\\Packages\\{cbs}\\LocalCache\\Microsoft\\IrisService\\1\\1.jpg",
+    "{local}\\SystemApps\\{cbs}\\DesktopSpotlight\\Assets\\Images\\image_2.jpg",
+    "{windows}\\SystemApps\\{cbs}\\Other\\Assets\\Images\\image_2.jpg",
+    "{windows}\\SystemApps\\{cbs}\\DesktopSpotlight\\Assets\\Images\\..\\..\\..\\mine.jpg",
+    "{windows}\\Web\\DesktopSpotlight\\Assets\\Images\\image_2.jpg",
+]
+
+
+@pytest.mark.parametrize("lookalike", LOOKALIKES)
+def test_a_path_that_only_looks_like_spotlight_is_checked_strictly(pc, lookalike):
+    path = lookalike.format(tmp=pc.tmp, local=pc.local, windows=pc.windows, cbs=CBS)
+    # Even with every registry sign of Spotlight
+    pc.set(SPOTLIGHT, {"EnabledState": (1, winreg.REG_DWORD)})
+    wallpapers = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers"
+    pc.set(wallpapers, {"BackgroundType": (3, winreg.REG_DWORD)})
+    code, out = pc.run("background", _shows(path) + "[ShopPcDesktop]::Slideshow = 2\n"
+                       "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
+    assert code == 1 and "no setting was changed" in out and "RAN" not in out, out
+    assert pc.get(SPOTLIGHT, "EnabledState")["EnabledState"] == (1, winreg.REG_DWORD)
+    assert not _files(pc)
+
+
+def test_a_slideshow_with_a_leftover_spotlight_value_is_refused(pc):
+    pc.set(SPOTLIGHT, {"EnabledState": (1, winreg.REG_DWORD)})
+    code, out = pc.run("background", "[ShopPcDesktop]::Slideshow = 3\n")
+    assert code == 1 and "cause is unknown" in out and "no setting was changed" in out, out
+    assert not pc.exists(r"HKCU\Control Panel")
+
+
+def test_the_spotlight_folders_are_below_the_real_windows_folders():
+    out = powershell("\"$([Environment]::GetFolderPath('LocalApplicationData'))|"
+                     "$([Environment]::GetFolderPath('Windows'))\"")
+    assert out.lower() == f"{os.environ['LOCALAPPDATA']}|{os.environ['SystemRoot']}".lower()
 
 
 def test_no_picture_at_all_needs_no_copy(pc):
@@ -403,16 +555,19 @@ def test_no_picture_at_all_needs_no_copy(pc):
 
 
 @pytest.mark.parametrize(("breaks", "says"), [
-    ("[IO.File]::Delete([ShopPcDesktop]::Path)\n", "old picture"),
-    ("[ShopPcDesktop]::Slideshow = 2\n", "slideshow"),
-    ("[ShopPcDesktop]::Slideshow = 3\n", "slideshow"),
-    ("[ShopPcDesktop]::Monitors = [ShopPcDesktop]::Path, 'C:\\other.jpg'\n", "monitor"),
-    ("[ShopPcDesktop]::Monitors = [ShopPcDesktop]::Path, ''\n", "monitor"),
+    ("[IO.File]::Delete([ShopPcDesktop]::Path)\n", "missing"),
+    ("[ShopPcDesktop]::Slideshow = 2\n", "status 2"),
+    ("[ShopPcDesktop]::Slideshow = 3\n", "status 3"),
+    ("[ShopPcDesktop]::Monitors = [ShopPcDesktop]::Path, 'C:\\other.jpg'\n", "screens"),
+    ("[ShopPcDesktop]::Monitors = [ShopPcDesktop]::Path, ''\n", "screens"),
     ("[ShopPcDesktop]::Broken = $true\n", "no shell"),
+    ("[ShopPcDesktop]::MonitorsBroken = $true\n", "no monitors"),
 ])
 def test_nothing_changes_when_the_old_background_cannot_be_saved(pc, breaks, says):
     code, out = pc.run("background", breaks + "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
-    assert code == 1 and "nothing was changed" in out and says in out and "RAN" not in out, out
+    assert code == 1 and "no setting was changed" in out and says in out and "RAN" not in out, out
+    # Another Windows build can show Spotlight in a way that is not recognised: never a claim about the cause
+    assert "cause is unknown" in out and "is a slideshow" not in out and not _files(pc)
     assert not pc.exists(r"HKCU\Control Panel")
 
 
@@ -447,14 +602,14 @@ def test_nothing_changes_when_the_snapshot_cannot_be_saved(pc, mode):
     blocked = pc.tmp / "a-file"
     blocked.write_text("x")
     code, out = pc.run(mode, "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n", data=str(blocked))
-    assert code == 1 and "nothing was changed" in out and "RAN" not in out, out
+    assert code == 1 and "no setting was changed" in out and "RAN" not in out, out
     assert not pc.exists(TOGGLE) and not pc.exists(r"HKCU\Control Panel")
 
 
 @pytest.mark.parametrize(("mode", "text"), [("", ""), ("both", ""), ("keyboard", "x"), ("background", "a b")])
 def test_a_wrong_choice_changes_nothing(pc, mode, text):
     code, out = pc.run(mode, "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n", text)
-    assert code == 1 and "nothing was changed" in out and "RAN" not in out
+    assert code == 1 and "no setting was changed" in out and "RAN" not in out
     assert not list(pc.data.iterdir())
 
 

@@ -4,10 +4,13 @@ the Shell tool, and that nothing a caller passes can become PowerShell code."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -82,9 +85,16 @@ def test_anything_else_is_unknown_with_its_own_code(run, rc, out):
 
 
 @pytest.mark.parametrize("shell", ["> /dev/full", ">&-"])
-def test_a_lost_output_is_unknown(run, shell):
-    result, sent = run(MACHINE, "keyboard", shell=shell)
+@pytest.mark.parametrize(("rc", "out"), [(0, OK), (1, FAILED)])
+def test_a_lost_output_is_unknown(run, shell, rc, out):
+    result, sent = run(MACHINE, "keyboard", shell=shell, rc=rc, out=out)
     assert sent and result.returncode == 3 and "state UNKNOWN" in result.stderr
+
+
+@pytest.mark.parametrize("name", ["run-settings.sh", "set-autologon.sh"])
+def test_the_scripts_start_bash_directly(name):
+    # The env of ubuntu-26.04 (uutils) reopens a closed stdout as /dev/null: every write then "works" (#141)
+    assert (SKILL / name).read_text().splitlines()[0] == "#!/bin/bash"
 
 
 @pytest.mark.parametrize("missing", ["settings-lib.ps1", "desktop.ps1"])
@@ -102,6 +112,68 @@ def test_a_missing_remoteos_call_is_refused(tmp_path):
     assert result.returncode == 2 and "remoteos-call" in result.stderr and "nothing was sent" in result.stderr
 
 
+def _start(tmp_path: Path, tool: str, text: str) -> subprocess.Popen:
+    path = tmp_path / tool
+    path.write_text(text)
+    path.chmod(0o755)
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    return subprocess.Popen(
+        ["bash", str(SCRIPT), MACHINE, "keyboard"], text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env={"PATH": f"{tmp_path}:/usr/bin:/bin", "TMPDIR": str(tmp_path / "tmp")})
+
+
+def _signal_after(process: subprocess.Popen, started: Path, number: int) -> tuple[str, str, float]:
+    try:
+        deadline = time.monotonic() + 20
+        while not (started.exists() and started.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        at = time.monotonic()
+        process.send_signal(number)
+        out, err = process.communicate(timeout=20)
+    finally:
+        process.kill()
+    return out, err, time.monotonic() - at
+
+
+SIGNALS = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
+
+
+@pytest.mark.parametrize("number", SIGNALS)
+def test_a_signal_stops_the_call_at_once_and_keeps_its_output(tmp_path, number):
+    started = tmp_path / "started"
+    process = _start(tmp_path, "remoteos-call", f"""#!{sys.executable}
+import os, sys, time
+print("ok the first setting", flush=True)
+open({str(started)!r}, "w").write(str(os.getpid()))
+time.sleep(60)
+""")
+    out, err, seconds = _signal_after(process, started, number)
+    assert process.returncode == 3 and "state UNKNOWN" in err and "signal" in err, err
+    assert "ok the first setting" in out and seconds < 10
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(started.read_text()), 0)
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize("number", SIGNALS)
+def test_a_signal_before_the_call_says_that_nothing_was_sent(tmp_path, number):
+    started, called = tmp_path / "started", tmp_path / "called"
+    (tmp_path / "remoteos-call").write_text(f"#!/bin/sh\ntouch {called}\n")
+    (tmp_path / "remoteos-call").chmod(0o755)
+    process = _start(tmp_path, "cat", f"#!/bin/sh\necho x > {started}\nsleep 1\nexec /usr/bin/cat \"$@\"\n")
+    _, err, _ = _signal_after(process, started, number)
+    assert process.returncode == 2 and "signal" in err and "nothing was sent" in err, err
+    assert "UNKNOWN" not in err and not called.exists()
+
+
+def test_the_work_directory_is_removed_after_a_result(tmp_path):
+    process = _start(tmp_path, "remoteos-call", f"#!/bin/sh\nls {tmp_path / 'tmp'} > {tmp_path / 'seen'}\n"
+                     "echo 'RESULT: OK, 1 settings read back'\n")
+    process.communicate(timeout=20)
+    assert process.returncode == 0
+    assert (tmp_path / "seen").read_text().strip() and list((tmp_path / "tmp").iterdir()) == []
+
+
 def test_no_script_uses_the_folders_of_the_older_scripts():
     # Any account could have made those, and the first desktop.ps1 took an existing one over
     for script in SKILL.glob("*.ps1"):
@@ -112,7 +184,19 @@ def test_only_the_shared_function_makes_folders_and_files():
     for script in (SKILL / "desktop.ps1", SKILL / "optimize.ps1"):
         assert not re.search(r"CreateDirectory|Set-Acl|SetAccessControl|IO\.FileStream|WriteAll", script.read_text())
     library = (SKILL / "settings-lib.ps1").read_text()
-    assert "Set-Acl" not in library and "[IO.File]::Delete" not in library
+    assert "Set-Acl" not in library
+    # A delete only for the files of this run, before any change
+    assert library.count("[IO.File]::Delete") == 1
+    assert "[IO.File]::Delete" in library.split("function Exit-Unchanged", 1)[1].split("\n}\n", 1)[0]
+
+
+def test_the_skill_says_what_was_measured_about_spotlight():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    step = text.split("14. **Background**", 1)[1].split("## The password commands", 1)[0]
+    for word in ("Spotlight", "two Windows 10 PCs", "`BackgroundType` was absent", "not measured", "Windows 11",
+                 "cause is unknown", "may not be restorable"):
+        assert word in step, word
+    assert "Windows' own copy is enough" not in step
 
 
 @pytest.mark.parametrize("args", [
