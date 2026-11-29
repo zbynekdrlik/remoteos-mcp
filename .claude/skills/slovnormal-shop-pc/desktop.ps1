@@ -25,44 +25,28 @@ function Get-DisplayLanguage {
     return "override '$(Get-WinUILanguageOverride)', preferred '$($preferred.value -join ',')'"
 }
 
-function Test-Link([string]$Path) {
-    # A path that exists but cannot be read is an error, not "no link"
-    if (-not (Test-Path -LiteralPath $Path)) { return $false }
-    return [bool]([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint)
-}
-
-function Get-WriteProblem([string]$Path) {
-    # -> nothing when only Administrators and SYSTEM own it and can write to it, and Users can read it
-    $sid = [Security.Principal.SecurityIdentifier]
-    $admins = 'S-1-5-18', 'S-1-5-32-544'
-    $readable = $false
-    $acl = Get-Acl -LiteralPath $Path
-    if ($admins -notcontains $acl.GetOwner($sid).Value) { "$Path has another owner" }
-    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
-        $who = $rule.IdentityReference.Value
-        if ($rule.AccessControlType -ne 'Allow' -or $admins -contains $who) { continue }
-        $read = [Security.AccessControl.FileSystemRights]'ReadAndExecute, Synchronize'
-        if ($who -ne 'S-1-5-32-545' -or ([int64]$rule.FileSystemRights -band -bnot [int64]$read) -ne 0) {
-            "$Path gives $who $($rule.FileSystemRights)"
-        } else { $readable = $true }
+function Save-OldPictures([string]$Folder) {
+    # -> @{source; copy; bytes} per file. The path alone is not enough: the file can be replaced later, and
+    # Windows overwrites its own copy (Transcoded*) when a new picture is set. Throws when it cannot all be kept.
+    if ([ShopPcDesktop]::SlideshowStatus() -band 2) { throw 'a slideshow is the background: it cannot be saved, ask the owner' }
+    $perMonitor = @([ShopPcDesktop]::MonitorWallpapers() | Sort-Object -Unique)  # any case
+    if ($perMonitor.Count -gt 1) { throw 'each monitor has its own background: that cannot be saved, ask the owner' }
+    $used = @(@([ShopPcDesktop]::Wallpaper()) + $perMonitor | Where-Object { $_ } | Select-Object -Unique)
+    $own = @()
+    $themes = Join-Path $env:APPDATA 'Microsoft\Windows\Themes'
+    if (Test-Path -LiteralPath $themes) {
+        $own = @(Get-ChildItem -LiteralPath $themes -Filter 'Transcoded*' -File -Force | ForEach-Object { $_.FullName })
     }
-    if (-not $readable) { "Users cannot read $Path" }
-}
-
-function Protect-Folder([string]$Path) {
-    # Any account may create a folder in ProgramData, so an existing one is taken over, and a link is refused
-    if (Test-Link $Path) { throw "$Path is a link" }
-    [void][IO.Directory]::CreateDirectory($Path)
-    $acl = New-Object Security.AccessControl.DirectorySecurity
-    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($grant in @('S-1-5-18', 'FullControl'), @('S-1-5-32-544', 'FullControl'), @('S-1-5-32-545', 'ReadAndExecute')) {
-        $who = New-Object Security.Principal.SecurityIdentifier $grant[0]
-        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
-            $who, $grant[1], 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    $missing = @($used | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+    if ($missing.Count -and -not $own.Count) { throw 'the old picture is gone and Windows has no copy of it: ask the owner' }
+    foreach ($source in @($used + $own | Select-Object -Unique)) {
+        if ($missing -contains $source) { continue }
+        if ((New-Object IO.FileInfo $source).Length -gt 100MB) { throw "the old picture $source is larger than 100 MB" }
+        $bytes = [IO.File]::ReadAllBytes($source)
+        $copy = Join-Path $Folder ((Get-NewName 'background') + '.img')
+        Save-ProtectedFile $copy $bytes $false
+        @{ source = $source; copy = $copy; bytes = $bytes.Length }
     }
-    Set-Acl -LiteralPath $Path -AclObject $acl
-    if (Test-Link $Path) { throw "$Path is a link" }
 }
 
 function New-Background([int]$Width, [int]$Height, [string]$Text) {
@@ -197,8 +181,6 @@ if ($ShopMode -ceq 'keyboard') {
 }
 
 if ($ShopMode -ceq 'background') {
-    $folder = Join-Path $env:ProgramData 'remoteos-shop-background'
-    $image = Join-Path $folder 'background.png'
     if (-not $ShopText) { $ShopText = $env:COMPUTERNAME.ToLowerInvariant() }
     $values = @(
         @($desktopKey, 'WallpaperStyle', '10', 'String'),
@@ -211,7 +193,37 @@ if ($ShopMode -ceq 'background') {
         if (-not ('ShopPcDesktop' -as [type])) {
             Add-Type -TypeDefinition @'
 using System; using System.ComponentModel; using System.Runtime.InteropServices; using System.Text;
+[StructLayout(LayoutKind.Sequential)] struct ShopPcRect { public int Left, Top, Right, Bottom; }
+// The documented desktop wallpaper API. The order of the methods is the interface: none may be left out
+// before GetStatus, the last one used.
+[ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDesktopWallpaper {
+  void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitor, [MarshalAs(UnmanagedType.LPWStr)] string path);
+  [PreserveSig] int GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitor, [MarshalAs(UnmanagedType.LPWStr)] out string path);
+  void GetMonitorDevicePathAt(uint index, [MarshalAs(UnmanagedType.LPWStr)] out string monitor);
+  void GetMonitorDevicePathCount(out uint count);
+  [PreserveSig] int GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string monitor, out ShopPcRect rect); // a struct: an array would be a SAFEARRAY
+  void SetBackgroundColor(uint color); void GetBackgroundColor(out uint color);
+  void SetPosition(int position); void GetPosition(out int position);
+  void SetSlideshow(IntPtr items); void GetSlideshow(out IntPtr items);
+  void SetSlideshowOptions(int options, uint tick); void GetSlideshowOptions(out int options, out uint tick);
+  void AdvanceSlideshow([MarshalAs(UnmanagedType.LPWStr)] string monitor, int direction);
+  void GetStatus(out int status);
+}
+[ComImport, Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")] class DesktopWallpaperClass { }
 public static class ShopPcDesktop {
+  // 1 = slideshows are possible, 2 = one is set, 4 = off in a remote session
+  public static int SlideshowStatus() { int s; ((IDesktopWallpaper)new DesktopWallpaperClass()).GetStatus(out s); return s; }
+  // One per attached monitor, "" = no picture
+  public static string[] MonitorWallpapers() {
+    IDesktopWallpaper w = (IDesktopWallpaper)new DesktopWallpaperClass(); uint n; w.GetMonitorDevicePathCount(out n);
+    System.Collections.Generic.List<string> all = new System.Collections.Generic.List<string>();
+    for (uint i = 0; i < n; i++) {
+      string monitor, path; ShopPcRect rect; w.GetMonitorDevicePathAt(i, out monitor);
+      if (w.GetMonitorRECT(monitor, out rect) != 0) continue; // a monitor that is not attached now
+      int r = w.GetWallpaper(monitor, out path); if (r != 0) Marshal.ThrowExceptionForHR(r < 0 ? r : unchecked((int)0x80004005));
+      all.Add(path ?? ""); }
+    return all.ToArray(); }
   [DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool SystemParametersInfoW(uint action, uint param, string path, uint flags);
   [DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool SystemParametersInfoW(uint action, uint param, StringBuilder path, uint flags);
   [DllImport("user32.dll")] static extern uint GetSysColor(int index);
@@ -236,11 +248,19 @@ public static class ShopPcDesktop {
         # Only where Windows has the key: a missing one means there is nothing to turn off
         if (Test-Path -LiteralPath $spotlight) { $values += , @($spotlight, 'EnabledState', 0) }
         $screen = [ShopPcDesktop]::ScreenSize()
+        # Both folders, the new image and the copies come first: if one fails, nothing is changed
+        $folder = Get-ProtectedFolder 'remoteos-shop-pc-wallpaper' $true
+        $images = @(Save-OldPictures (Get-SnapshotFolder))
+        # A new name each time, so no earlier background is overwritten
+        $image = Join-Path $folder ((Get-NewName 'background') + '.png')
+        $bytes = New-Background $screen[0] $screen[1] $ShopText
+        Save-ProtectedFile $image $bytes $true
         $snapshot = [ordered]@{
             format = 1
             wallpaper = [ShopPcDesktop]::Wallpaper()
             desktopColor = [ShopPcDesktop]::DesktopColor()
-            imageExisted = (Test-Path -LiteralPath $image)
+            images = $images
+            newImage = $image
             registry = @(
                 foreach ($item in $values) { Get-RegValue $item[0] $item[1] }
                 if (-not (Test-Path -LiteralPath $spotlight)) { Get-RegValue $spotlight 'EnabledState' }
@@ -252,31 +272,14 @@ public static class ShopPcDesktop {
     "snapshot: $file"
     "text: $ShopText, $($screen[0])x$($screen[1])"
 
-    $bytes = $null
-    Invoke-Apply 'image' {
-        $script:bytes = New-Background $screen[0] $screen[1] $ShopText
-        Protect-Folder $folder
-        # A file that is already there may be somebody else's (or a link): it goes, and a new one is made
-        if (Test-Path -LiteralPath $image) { [IO.File]::Delete($image) }
-        $stream = New-Object IO.FileStream($image, [IO.FileMode]::CreateNew)
-        try { $stream.Write($script:bytes, 0, $script:bytes.Length) } finally { $stream.Dispose() }
-        $acl = New-Object Security.AccessControl.FileSecurity  # only the owner is written; the rights are the folder's
-        $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
-        [IO.File]::SetAccessControl($image, $acl)
-    }
     Set-RegValues $values
     Invoke-Apply 'desktop color' { [ShopPcDesktop]::SetDesktopColorBlack() }
-    if (-not $applyErrors.ContainsKey('image')) { Invoke-Apply 'wallpaper' { [ShopPcDesktop]::SetWallpaper($image) } }
+    Invoke-Apply 'wallpaper' { [ShopPcDesktop]::SetWallpaper($image) }
     Restart-Explorer
 
     Write-Result 'image' {
-        if (-not (Test-Path -LiteralPath $image)) { 'the file is missing'; return }
-        foreach ($path in $folder, $image) {
-            if (Test-Link $path) { "$path is a link" }
-            Get-WriteProblem $path
-        }
-        $saved = [IO.File]::ReadAllBytes($image)
-        if (-not $script:bytes -or [Convert]::ToBase64String($saved) -cne [Convert]::ToBase64String($script:bytes)) {
+        Get-RightsProblem ([IO.File]::GetAccessControl($image)) $true
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($image)) -cne [Convert]::ToBase64String($bytes)) {
             'the file is not the image that was drawn'
         }
     }

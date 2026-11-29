@@ -7,13 +7,33 @@ set -euo pipefail
 #   run-settings.sh MACHINE keyboard            desktop.ps1: Slovak first, English added
 #   run-settings.sh MACHINE background [TEXT]   desktop.ps1: black with TEXT (default: the computer's name)
 #
-# Exit 0 = every setting was read back ("RESULT: OK"), 1 = see the FAILED lines, 2 = refused here; any other
-# code is remoteos-call's own (README "Scripts"): the script may have run, so look before running it again.
+# Exit: 0 = every setting was read back (the last line is "RESULT: OK, N settings read back"); 1 = the last
+# line is "RESULT: FAILED (N): ..."; 2 = refused here, nothing was sent; 3, or anything else = no result line
+# that matches the exit code: UNKNOWN, the script may have run, so look at the PC before running it again.
 LC_ALL=C
+sent=0 planned='' why='the script ended early'
+
+# Every end goes through here, so a local error never looks like the PC's own answer
+# shellcheck disable=SC2317,SC2329  # called by the trap (0.9 and 0.11 report it as different codes)
+on_exit() {
+    trap - EXIT
+    trap '' INT TERM HUP
+    if [[ -n $planned ]]; then exit "$planned"; fi
+    if [[ $sent -eq 0 ]]; then
+        echo "REFUSED: $why; nothing was sent" >&2 || true
+        exit 2
+    fi
+    echo "state UNKNOWN: no matching result line ($why). The script may have run, or may still be running:" \
+        "look at the PC before running it again." >&2 || true
+    exit 3
+}
+trap on_exit EXIT
+trap 'why="a signal stopped it"; exit 1' INT TERM HUP
+trap '' PIPE
 
 die() {
-    echo "REFUSED: $1; nothing was sent" >&2
-    exit 2
+    why=$1
+    exit 1
 }
 
 [[ $# -ge 2 ]] || die "a machine and a choice are needed, see the top of this script"
@@ -32,6 +52,23 @@ if [[ $# -gt 2 ]]; then
 fi
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for file in settings-lib.ps1 "$script"; do
+    [[ -s $here/$file && -r $here/$file ]] || die "$file is missing, empty or not readable"
+done
+command -v remoteos-call > /dev/null || die "remoteos-call is not on the PATH"
 body=$(cat -- "$here/settings-lib.ps1" "$here/$script")
-exec remoteos-call "$machine" Shell "\$ShopMode = '$choice'; \$ShopText = '$text'
-$body" --timeout 180
+
+rc=0
+sent=1
+output=$(remoteos-call "$machine" Shell "\$ShopMode = '$choice'; \$ShopText = '$text'
+$body" --timeout 180) || rc=$?
+why="exit code $rc"
+output=${output//$'\r'/}
+printf '%s\n' "$output" # bash's own: a lost output must be an error
+
+last=${output##*$'\n'}
+ok='^RESULT: OK, [0-9]+ settings read back$'
+failed='^RESULT: FAILED \([0-9]+\): .+$'
+if [[ $rc -eq 0 && $last =~ $ok ]]; then planned=0; fi
+if [[ $rc -eq 1 && $last =~ $failed ]]; then planned=1; fi
+exit 1 # on_exit: the planned code, else UNKNOWN
