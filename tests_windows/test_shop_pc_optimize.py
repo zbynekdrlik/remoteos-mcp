@@ -188,7 +188,7 @@ def test_the_snapshot_holds_the_old_values_and_the_absent_ones(pc):
     for name in ("ScreenSaveActive", "DefaultNotificationsSetting", "PasswordManagerEnabled",
                  "ScoobeSystemSettingEnabled", "CreateDesktopShortcutDefault", "SubscribedContent-353696Enabled"):
         assert registry[name]["exists"] is False
-    assert snapshot["allowedSites"] == []
+    assert snapshot["allowedSites"] == [] and snapshot["blockedSites"] == []
     assert 0x1014 in [entry["action"] for entry in snapshot["animations"]]  # the selection fade
     assert snapshot["animations"] and all(entry["on"] for entry in snapshot["animations"])
     assert snapshot["hiberfil"] is False
@@ -352,6 +352,61 @@ def test_a_site_that_is_allowed_now_but_was_not_given_stops_the_run(pc, key, sit
     assert not list(pc.data.rglob("*.json"))
 
 
+LISTS = [rf"{hive}\SOFTWARE\Policies\{browser}\Notifications" for hive in ("HKLM", "HKCU")
+         for browser in (r"Google\Chrome", r"Microsoft\Edge")]
+
+
+def _stopped(pc, sites: str, *secret: str) -> str:
+    code, out = pc.run("function Set-Service { [Console]::Out.WriteLine('RAN') }\n", sites=sites)
+    assert code == 1 and "no setting was changed" in out and "RAN" not in out and "tell the owner" in out, out
+    assert not [text for text in secret if text in out] and not list(pc.data.rglob("*.json"))
+    return out
+
+
+@pytest.mark.parametrize("sites", ["", SITE])
+@pytest.mark.parametrize("key", LISTS)
+def test_an_allowed_site_that_was_not_approved_stops_the_run_in_both_hives(pc, key, sites):
+    pc.set(key + "AllowedForUrls", {"1": (OTHER, winreg.REG_SZ)})
+    assert f"{pc.root}\\{key}AllowedForUrls" in _stopped(pc, sites, OTHER)
+    assert pc.get(key + "AllowedForUrls", "1") == {"1": (OTHER, winreg.REG_SZ)}
+
+
+@pytest.mark.parametrize("site", [SITE, "*", "[*.]example.test", "https://unrelated.test"])
+@pytest.mark.parametrize("key", LISTS)
+def test_a_blocked_list_stops_a_run_with_approved_sites(pc, key, site):
+    # Any pattern: the script does not work out which sites a pattern covers
+    pc.set(key + "BlockedForUrls", {"1": (site, winreg.REG_SZ)})
+    assert f"{pc.root}\\{key}BlockedForUrls" in _stopped(pc, SITE, "unrelated", "example.test")
+
+
+def test_lists_that_do_not_conflict_are_saved_and_left_as_they_are(pc):
+    blocked, allowed = LISTS[1] + "BlockedForUrls", LISTS[2] + "AllowedForUrls"
+    pc.set(blocked, {"1": (OTHER, winreg.REG_SZ)})
+    code, out = pc.run()  # no approved site, so a blocked one cannot conflict
+    assert code == 0, out
+    assert [entry["value"] for entry in pc.snapshot()["blockedSites"]] == [OTHER]
+    assert pc.get(blocked, "1") == {"1": (OTHER, winreg.REG_SZ)}
+    write_values(winreg.HKEY_CURRENT_USER, f"{pc.key}\\{blocked}", {"1": None})
+    pc.set(allowed, {"5": (SITE, winreg.REG_SZ)})
+    code, out = pc.run(sites=SITE)
+    assert code == 0 and pc.get(allowed, "5", "1") == {"5": (SITE, winreg.REG_SZ), "1": None}, out
+
+
+@pytest.mark.parametrize("form", [
+    "https://app.example.test", "app.example.test:443", "[*.]app.example.test", SITE + "/", SITE.upper()])
+def test_another_form_of_the_approved_site_is_another_entry(pc, form):
+    pc.set(SITE_KEYS[0], {"1": (form, winreg.REG_SZ)})
+    _stopped(pc, SITE, "app.example.test", "APP.EXAMPLE.TEST")
+
+
+@pytest.mark.parametrize("name", ["AllowedForUrls", "BlockedForUrls"])
+def test_a_conflict_that_appears_during_the_run_is_a_failure(pc, name):
+    key = q(f"{pc.root}\\{LISTS[3]}{name}")
+    code, out = pc.run(f"function Start-Process {{ $global:Explorer = $true; New-Item {key} -Force | Out-Null\n"
+                       f"Set-ItemProperty {key} '9' '{OTHER}' }}\n", sites=SITE)
+    assert code == 1 and "FAILED allowed notification sites" in out and OTHER not in out, out
+
+
 def test_a_site_that_did_not_stick_is_a_failure(pc):
     code, out = pc.run("function New-ItemProperty { }\n", sites=SITE)
     assert code == 1 and "FAILED allowed notification sites" in out, out
@@ -371,15 +426,34 @@ def test_a_wrong_site_changes_nothing(pc, sites):
 # --- the skill's check of the sites that are allowed now --------------------------------------------
 
 
-def _check_sites(tmp_path, root: str) -> str:
+def _check_sites(tmp_path, root: str, prelude: str = "") -> tuple[int, list[str], str]:
+    """Run the skill's own block as the Shell tool does. -> exit code, output lines, all of the output"""
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     block = text.split("<!-- notification sites -->", 1)[1].split("```powershell\n", 1)[1].split("```", 1)[0]
     folder = "[Environment]::GetFolderPath('LocalApplicationData')"
     assert block.count(folder) == 1
-    return powershell(redirect(block.replace(folder, q(tmp_path)), root))
+    script = prelude + redirect(block.replace(folder, q(tmp_path)), root)
+    result = subprocess.run(powershell_argv(script), capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=120, stdin=subprocess.DEVNULL)
+    return result.returncode, result.stdout.splitlines(), result.stdout + result.stderr
 
 
-def test_the_skill_lists_only_the_sites_that_are_allowed_now(pc, tmp_path):
+def _preferences(tmp_path, browser: str, name: str, text: str):
+    path = tmp_path / browser / "User Data" / name / "Preferences"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _settings(notifications: object) -> str:
+    return json.dumps({"profile": {"content_settings": {"exceptions": {"notifications": notifications}}}})
+
+
+GOOD = _settings({f"{SITE},*": {"setting": 1}})
+COMPLETE = "COMPLETE: every part was read"
+
+
+def test_the_skill_lists_only_the_sites_and_the_policy_lists(pc, tmp_path):
     def preferences(setting: dict) -> str:
         # Two keys that differ only in case, and more than 2 MB: ConvertFrom-Json stops at both
         return json.dumps({"a": 1, "A": 2, "filler": "x" * 3_000_000, "account_info": [{"email": "private@x.test"}],
@@ -387,22 +461,78 @@ def test_the_skill_lists_only_the_sites_that_are_allowed_now(pc, tmp_path):
                                "geolocation": {"https://private.test:443,*": {"setting": 1}},
                                "notifications": setting}}}})
 
-    chrome, edge = tmp_path / "Google/Chrome/User Data", tmp_path / "Microsoft/Edge/User Data"
-    for folder in (chrome / "Default", chrome / "Profile 2", chrome / "Crashpad", edge / "Default"):
-        folder.mkdir(parents=True)
-    (chrome / "Default" / "Preferences").write_text(preferences({
-        f"{SITE},*": {"setting": 1}, "https://blocked.test:443,*": {"setting": 2}}), encoding="utf-8")
-    (chrome / "Profile 2" / "Preferences").write_text(preferences({f"{OTHER},*": {"setting": 1}}), encoding="utf-8")
-    (edge / "Default" / "Preferences").write_text('{"profile": {}}', encoding="utf-8")
-    pc.set(SITE_KEYS[1], {"1": ("https://policy.example.test:443", winreg.REG_SZ)})
-    assert _check_sites(tmp_path, pc.root).splitlines() == [
-        "Google\\Chrome: profiles read: 2", f"Google\\Chrome: allowed: {SITE},*", f"Google\\Chrome: allowed: {OTHER},*",
-        "Microsoft\\Edge: profiles read: 1", "Microsoft\\Edge: allowed by policy: https://policy.example.test:443"]
+    _preferences(tmp_path, "Google/Chrome", "Default", preferences({
+        f"{SITE},*": {"setting": 1}, "https://blocked.test:443,*": {"setting": 2}, "https://old.test:443,*": {}}))
+    _preferences(tmp_path, "Google/Chrome", "Profile 2", preferences({f"{OTHER},*": {"setting": 1}}))
+    _preferences(tmp_path, "Microsoft/Edge", "Default", '{"profile": {}}')
+    (tmp_path / "Google/Chrome/User Data/Crashpad").mkdir()
+    lists = {}
+    for number, (hive, where) in enumerate((("HKLM", "machine"), ("HKCU", "user"))):
+        for word, name in (("allowed", "NotificationsAllowedForUrls"), ("blocked", "NotificationsBlockedForUrls")):
+            site = f"https://{word}-{where}.test"
+            pc.set(rf"{hive}\SOFTWARE\Policies\Microsoft\Edge\{name}", {str(number): (site, winreg.REG_SZ)})
+            lists[f"Microsoft\\Edge: {word} by {where} policy: {site}"] = True
+    code, lines, out = _check_sites(tmp_path, pc.root)
+    assert code == 0 and lines == [
+        f"Google\\Chrome: allowed: {SITE},*", f"Google\\Chrome: allowed: {OTHER},*", "Google\\Chrome: profiles read: 2",
+        "Microsoft\\Edge: profiles read: 1", *lists, COMPLETE], out
 
 
 def test_the_skill_says_when_a_browser_has_no_profile(pc, tmp_path):
-    assert _check_sites(tmp_path, pc.root).splitlines() == [
-        "Google\\Chrome: profiles read: 0", "Microsoft\\Edge: profiles read: 0"]
+    code, lines, out = _check_sites(tmp_path, pc.root)
+    assert code == 0 and lines == [
+        "Google\\Chrome: profiles read: 0", "Microsoft\\Edge: profiles read: 0", COMPLETE], out
+
+
+MARKER = "PRIVATE-MARKER"
+
+
+@pytest.mark.parametrize("text", [
+    '{"account": "%s", "profile": {"content_settings": {"exc' % MARKER, "%s" % MARKER, "",
+    json.dumps([MARKER]), json.dumps(MARKER), json.dumps({"profile": MARKER}), json.dumps({"profile": None}),
+    json.dumps({"profile": {"content_settings": [MARKER]}}), _settings([MARKER]), _settings(MARKER),
+    _settings({"https://first.test:443,*": {"setting": 1}, "https://x.test:443,*": MARKER}),
+    _settings({"https://first.test:443,*": {"setting": 1}, "https://x.test:443,*": {"setting": MARKER}}),
+])
+def test_the_skill_never_prints_a_damaged_profile(pc, tmp_path, text):
+    _preferences(tmp_path, "Google/Chrome", "Default", text)
+    _preferences(tmp_path, "Google/Chrome", "Profile 2", GOOD)
+    code, lines, out = _check_sites(tmp_path, pc.root)
+    assert code == 1 and MARKER not in out and str(tmp_path) not in out and "first.test" not in out, out
+    assert lines == ["Google\\Chrome: one profile could not be read", f"Google\\Chrome: allowed: {SITE},*",
+                     "Google\\Chrome: profiles read: 1", "Microsoft\\Edge: profiles read: 0",
+                     "NOT COMPLETE: 1 part(s) could not be read"] and out.splitlines() == lines
+
+
+def test_the_net_error_for_damaged_json_really_holds_the_text(tmp_path):
+    """Why the skill never prints an exception: without this, the test above could pass for another reason."""
+    out = powershell("Add-Type -AssemblyName System.Web.Extensions\n"
+                     "$json = New-Object Web.Script.Serialization.JavaScriptSerializer\n"
+                     "try { [void]$json.DeserializeObject('{\"a\": \"" + MARKER + "\", \"b\"') } "
+                     "catch { $_.Exception.ToString().Contains('" + MARKER + "') }")
+    assert out == "True"
+
+
+def test_the_skill_says_when_a_profile_is_locked(pc, tmp_path):
+    path = _preferences(tmp_path, "Microsoft/Edge", "Default", GOOD)
+    code, lines, out = _check_sites(
+        tmp_path, pc.root, f"$held = New-Object IO.FileStream({q(path)}, [IO.FileMode]::Open, "
+        "[IO.FileAccess]::ReadWrite, [IO.FileShare]::None)\n")
+    assert code == 1 and "Microsoft\\Edge: one profile could not be read" in lines, out
+    assert lines[-1] == "NOT COMPLETE: 1 part(s) could not be read" and str(tmp_path) not in out and SITE not in out
+
+
+@pytest.mark.parametrize(("breaks", "says"), [
+    ("function Get-ChildItem", "Google\\Chrome: the profiles could not be listed"),
+    ("function Get-Item", "Google\\Chrome: a policy list could not be read"),
+    ("function Add-Type", "NOT COMPLETE: the check could not start"),
+])
+def test_no_other_error_of_the_check_is_printed(pc, tmp_path, breaks, says):
+    _preferences(tmp_path, "Google/Chrome", "Default", GOOD)
+    pc.set(SITE_KEYS[0], {"1": (SITE, winreg.REG_SZ)})
+    code, lines, out = _check_sites(tmp_path, pc.root, f"{breaks} {{ throw '{MARKER}' }}\n")
+    assert code == 1 and says in lines and lines[-1].startswith("NOT COMPLETE: "), out
+    assert MARKER not in out and str(tmp_path) not in out and out.splitlines() == lines
 
 
 def _native(body: str) -> str:

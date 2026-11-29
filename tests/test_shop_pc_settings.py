@@ -306,11 +306,32 @@ def _list(source: str, name: str) -> list[str]:
 
 def test_only_the_listed_apps_are_removed_by_their_exact_names():
     source = (SKILL / "cleanup.ps1").read_text()
+    # The time starts before the first package list, and an error text is never used as the flag
+    assert source.index("$started = Get-Date") < source.index("$removeNames") and "$readProblem" not in source
     assert _list(source, "removeNames") == REMOVED and _list(source, "keepNames") == KEPT
     assert "*" not in "".join(REMOVED + KEPT) and not set(REMOVED) & set(KEPT)
     # Only for this user, one package at a time by its full name; nothing is taken away from new users
     assert source.count("Remove-AppxPackage") == 1 and "Remove-AppxPackage -Package $one.fullName" in source
     assert not re.search(r"AllUsers|Provisioned", source)
+
+
+def test_the_skill_names_each_app_plainly_and_lists_what_the_pc_has():
+    step = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("**6c.", 1)[1].split("**6d.", 1)[0]
+    block = step.split("<!-- app list -->", 1)[1].split("```powershell\n", 1)[1].split("```", 1)[0]
+    assert re.findall(r"'(Microsoft\.[^']+)' = '[^']+'", block) == REMOVED
+    assert not re.search(r"Remove-|Set-|AllUsers", block)
+    for word in ("Windows 11", "Media Player", "default player", "plain names"):
+        assert word in step, word
+
+
+def test_a_shortcut_that_must_stay_needs_a_recorded_exception():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    checklist = text.split("## Checklist", 1)[1].split("## Steps", 1)[0]
+    step = " ".join(text.split("**6c.", 1)[1].split("**6d.", 1)[0].split())
+    after = " ".join(text.split("13. **After the restart.**", 1)[1].split("14. **Background**", 1)[0].split())
+    assert "exception" in checklist and "exception" in after
+    for word in ("only `FAILED` line", "still exits with 1", "the owner approves", "record"):
+        assert word in step, word
 
 
 def test_the_taskbar_pins_are_never_changed_and_never_reported_as_ok():
@@ -340,8 +361,13 @@ def test_the_skill_checks_the_allowed_sites_before_they_are_blocked():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     step = text.split("6. **Optimization", 1)[1].split("**6a.", 1)[0]
     assert step.index("NotificationsAllowedForUrls") < step.index("run-settings.sh <machine> optimize")
-    for word in ("owner", "https://<host>:<port>", "any port", "Saved passwords", "custom `--user-data-dir`"):
+    for word in ("owner", "https://<host>:<port>", "any port", "Saved passwords", "custom `--user-data-dir`",
+                 "NotificationsBlockedForUrls", "both hives", "never changes the user", "COMPLETE",
+                 "counts as a different entry", "save it, remove it, then pass", "cloud", "chrome://policy"):
         assert word in step, word
+    block = step.split("<!-- notification sites -->", 1)[1].split("```powershell\n", 1)[1].split("```", 1)[0]
+    # A .NET JSON error holds the whole file: no error text, and no path, may be printed
+    assert not re.search(r"\$_|\$Error\b|Exception|Write-Error", block) and block.count("catch {") == 4
 
 
 def test_the_skill_says_when_the_old_background_is_uncertain():

@@ -17,7 +17,7 @@ import winreg
 from pathlib import Path
 
 import pytest
-from shop_pc_harness import powershell, q, read_values, redirect, settings_script, write_values
+from shop_pc_harness import SKILL, powershell, q, read_values, redirect, settings_script, write_values
 
 from remoteos.platform.command import powershell_argv
 
@@ -192,12 +192,14 @@ def test_a_kept_app_that_was_never_there_is_not_called_installed(pc):
     assert code == 0 and "ok kept app Microsoft.People: it was not installed" in out, out
 
 
-@pytest.mark.parametrize("second", ["throw 'cannot read'", "@()"])
+@pytest.mark.parametrize("second", ["throw 'cannot read'", "@()", "throw (New-Object Exception '')"])
 def test_apps_that_cannot_be_read_back_are_not_called_removed(pc, second):
-    code, out = pc.run("function Get-AppxPackage { $global:Reads++\n"
+    code, out = pc.run("function Remove-AppxPackage { }\nfunction Get-AppxPackage { $global:Reads++\n"
                        f"if ($global:Reads -gt 1) {{ {second} }} else {{ $global:Apps.ToArray() }} }}\n")
     assert code == 1 and "removed app" not in out and "still installed" not in out, out
-    _failed(out, "app Microsoft.BingWeather", "could not be read back")
+    assert "it is gone" not in out
+    for name in ("Microsoft.BingWeather", "Microsoft.SkypeApp"):
+        _failed(out, f"app {name}", "could not be read back: ", "Exception:")
     _failed(out, "kept app Microsoft.People", "could not be read back")
 
 
@@ -207,6 +209,14 @@ def test_a_slow_run_starts_no_more_removals_and_says_so(pc):
     assert script_limit and int(script_limit[1]) <= 100  # run-settings.sh waits 180 s
     code, out = pc.run("$global:Clock = 0\nfunction Get-Date { param($Format) if ($Format) { return 'now' }\n"
                        f"$global:Clock += {script_limit[1]}1; ([datetime]'2026-01-01').AddSeconds($global:Clock) }}\n")
+    assert code == 1 and _removed(out) == [], out
+    _failed(out, "app Microsoft.ZuneMusic", "not tried", "still installed")
+
+
+def test_a_slow_first_read_uses_up_the_time_too(pc):
+    code, out = pc.run("$global:Clock = 0\nfunction Get-Date { param($Format) if ($Format) { return 'now' }\n"
+                       "([datetime]'2026-01-01').AddSeconds($global:Clock) }\n"
+                       "function Get-AppxPackage { $global:Clock += 101; $global:Apps.ToArray() }\n")
     assert code == 1 and _removed(out) == [], out
     _failed(out, "app Microsoft.ZuneMusic", "not tried", "still installed")
 
@@ -266,12 +276,46 @@ def test_a_shortcut_that_changed_after_its_copy_stays(pc):
     _failed(out, "Edge desktop shortcut (user)", "changed", "it is still there")
 
 
-@pytest.mark.parametrize("breaks", ["function Remove-Item { throw 'denied' }\n", "function Remove-Item { }\n"])
-def test_a_shortcut_that_could_not_be_removed_is_a_failure(pc, breaks):
+@pytest.mark.parametrize("answer", ['throw new Exception("denied");', "return true;", "return false;"])
+def test_a_shortcut_that_could_not_be_removed_is_a_failure(pc, answer):
     shortcut(pc.desktop / NAME, edge())
-    code, out = pc.run(breaks)
+    code, out = pc.run("Add-Type -TypeDefinition 'using System; public static class ShopPcFile { "
+                       f"public static bool DeleteIfSame(string path, byte[] wanted) {{ {answer} }} }}'\n")
     assert code == 1 and (pc.desktop / NAME).exists() and "removed Edge desktop" not in out, out
     _failed(out, "Edge desktop shortcut (user)", "it is still there")
+
+
+def test_a_shortcut_that_a_program_can_still_write_to_is_not_removed(pc):
+    """The check and the removal use one handle, which lets nobody else write or rename: it cannot be opened here."""
+    before = shortcut(pc.desktop / NAME, edge())
+    code, out = pc.run(f"""function Remove-AppxPackage {{ param($Package) Gone $Package
+    if (-not $global:Held) {{ $global:Held = New-Object IO.FileStream({q(pc.desktop / NAME)}, [IO.FileMode]::Open,
+        [IO.FileAccess]::ReadWrite, [IO.FileShare]'ReadWrite, Delete') }} }}
+""")
+    assert code == 1 and (pc.desktop / NAME).read_bytes() == before, out
+    _failed(out, "Edge desktop shortcut (user)", "it is still there")
+
+
+def test_a_link_is_not_followed(pc):
+    target = pc.tmp / "the real file.lnk"
+    before = shortcut(target, edge())
+    os.symlink(target, pc.desktop / NAME)
+    code, out = pc.run()
+    assert code == 1 and target.read_bytes() == before and (pc.desktop / NAME).is_symlink(), out
+    _failed(out, "Edge desktop shortcut (user)", "it is still there")
+
+
+def test_a_read_only_shortcut_is_removed_or_is_a_failure(pc):
+    path = pc.desktop / NAME
+    shortcut(path, edge())
+    path.chmod(0o444)
+    code, out = pc.run()
+    if path.exists():
+        path.chmod(0o666)
+        assert code == 1, out
+        _failed(out, "Edge desktop shortcut (user)", "it is still there")
+    else:
+        assert code == 0 and "removed Edge desktop shortcut (user)" in out, out
 
 
 def test_a_desktop_without_the_shortcut_is_ok(pc):
@@ -360,6 +404,27 @@ def test_it_works_as_the_text_of_a_shell_call(pc, breaks, code, last):
     shortcut(pc.public / NAME, edge())
     got, out = pc.run(breaks, as_text=True)
     assert got == code and out.strip().splitlines()[-1] == last, out
+
+
+def _app_list(prelude: str = "") -> tuple[int, str]:
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    block = text.split("<!-- app list -->", 1)[1].split("```powershell\n", 1)[1].split("```", 1)[0]
+    result = subprocess.run(powershell_argv(prelude + block), capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=120, stdin=subprocess.DEVNULL)
+    return result.returncode, result.stdout + result.stderr
+
+
+def test_the_skill_lists_the_apps_of_this_pc_by_their_plain_names():
+    fakes = FAKES.replace("KEPT", ", ".join(q(name) for name in KEPT))
+    code, out = _app_list(fakes + "function Remove-AppxPackage { throw 'read only' }\n")
+    assert code == 0 and out.splitlines() == [
+        "Weather (Microsoft.BingWeather)", "Media Player or Groove Music (Microsoft.ZuneMusic)",
+        "2 of the listed apps are on this PC"], out
+
+
+def test_the_skill_does_not_take_an_empty_package_list_for_no_apps():
+    code, out = _app_list("function Get-AppxPackage { }\n")
+    assert code != 0 and "are on this PC" not in out, out
 
 
 def test_the_real_packages_have_the_properties_the_script_uses():
