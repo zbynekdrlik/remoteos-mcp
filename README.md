@@ -1,5 +1,36 @@
 # WinRemote MCP Setup
 
+## One-command onboarding
+
+**Add a new computer: run this ONE line on it** (Windows PowerShell; it asks for Administrator itself).
+Nothing to copy from dev1, no key, no token:
+
+```powershell
+irm https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/enroll.ps1 | iex
+```
+
+It installs the server and registers the computer with dev1. The computer is registered when the line
+prints `Enrolled: dev1 received this box's registration`. Safe to run again: an installed box keeps its key.
+
+<details>
+<summary>Linux or macOS computer</summary>
+
+Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/enroll-linux.sh | sudo bash
+```
+
+macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/enroll.sh | bash
+```
+
+</details>
+
+Details: [How the onboarding works](#how-the-onboarding-works).
+
 One-line installer for [WinRemote MCP](https://github.com/dddabtc/winremote-mcp) on Windows machines, enabling remote control from Claude Code on Linux.
 
 ## What it does
@@ -13,16 +44,11 @@ Installs and configures WinRemote MCP server on Windows so Claude Code (running 
 
 No more SSH quoting hell or headless session limitations.
 
-## Install
+## What the installer does
 
-On the Windows machine, open PowerShell **as Administrator** and run:
-
-```powershell
-irm https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/install.ps1 | iex
-```
-
-The installer needs an admin PowerShell and checks it before it changes anything. From a normal
-window it relaunches itself elevated (one UAC prompt). It stops with
+The line above downloads and runs the OS's installer (`install.ps1`, `install-linux.sh`, `install.sh`).
+On its own an installer does not register the computer with dev1. On Windows, the
+installer needs an admin PowerShell and checks it before it changes anything. From a normal window it relaunches itself elevated (one UAC prompt). It stops with
 `nothing was changed on this box` instead when it runs as a non-admin account over SSH, from a
 program with no console input (e.g. an agent's Shell tool), with an explicit
 `REMOTEOS_MCP_AUTH_KEY` (it never crosses the elevation), or when even the relaunch is not
@@ -74,11 +100,9 @@ That's it. The script will:
 7. Start the server immediately, and roll back if it does not prove itself
 8. Print the `claude mcp add` command to run on your Linux machine
 
-On **macOS**: `curl -fsSL https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/install.sh | bash`.
-Pin a source with `| REMOTEOS_MCP_REF=<full 40-hex commit sha | tag | branch> bash` (default `main`).
+On **macOS**, pin a source on the enroll line with `| REMOTEOS_MCP_REF=<full 40-hex commit sha | tag | branch> bash` (default `main`).
 
-On **Linux** (systemd): `curl -fsSL https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/install-linux.sh | sudo bash`.
-Pin a source with `| sudo REMOTEOS_MCP_REF=<commit sha | tag | branch> bash` (default `main`).
+On **Linux** (systemd), pin a source on the enroll line with `| sudo REMOTEOS_MCP_REF=<commit sha | tag | branch> bash` (default `main`).
 To install a given key, never put it on sudo's command line (`ps` shows it): `read -rs k`,
 then `… | REMOTEOS_MCP_AUTH_KEY="$k" sudo --preserve-env=REMOTEOS_MCP_AUTH_KEY bash` (the key
 reaches sudo's environment only; nothing is exported to curl or the rest of the shell).
@@ -475,29 +499,9 @@ Windows, `setsid -f cmd >log 2>&1` elsewhere) or with TaskCreate, and read its r
 call. The default also bounds how long a stuck call (a prompt, a plain `prog &`) holds one of the
 3 Shell slots a machine runs at once.
 
-## One-command onboarding
+## How the onboarding works
 
-**Add a new computer: run ONE line on it.** Nothing to copy from dev1, no key, no token.
-
-Windows (PowerShell; it asks for Administrator itself):
-
-```powershell
-irm https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/enroll.ps1 | iex
-```
-
-Linux:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/enroll-linux.sh | sudo bash
-```
-
-macOS:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/enroll.sh | bash
-```
-
-The line runs the normal installer with dev1's permanent enrollment endpoint
+The line from [One-command onboarding](#one-command-onboarding) runs the normal installer with dev1's permanent enrollment endpoint
 (`https://enroll-dev1.newlevel.media/enroll/`) and dev1's public SSH key baked in. On top of a normal
 install it:
 

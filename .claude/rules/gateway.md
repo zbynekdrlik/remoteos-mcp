@@ -484,6 +484,9 @@ paths:
 
 ## Permanent enrollment (#101): `enroll_listen.py`, `enroll_queue.py`, `cli_enroll_queue.py`, `installers/enroll-*`
 
+- **The README shows ONE install command (#139):** the `enroll.ps1` line at the top; Linux and macOS are in a closed
+  block, and no plain `install.*` one-liner is in it (it installs but never registers the box; the owner ran it once
+  and waited half an hour). `tests/test_readme_onboarding.py` pins this. Plain installs: the `remoteos-install` skill.
 - **One fixed README line per OS** (`enroll.ps1`, `enroll-linux.sh`, `enroll.sh`, generated; the endpoint +
   dev1's public SSH key come from `installers/enroll-values.conf` through `@@NAME@@` placeholders, a
   missing value fails the build). They run the normal installer with `REMOTEOS_ENROLL` = the permanent
