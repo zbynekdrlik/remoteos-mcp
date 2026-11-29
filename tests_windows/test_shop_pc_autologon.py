@@ -110,12 +110,13 @@ def test_change(account, machine, signin):
 
 
 @pytest.mark.parametrize("signin", [False, True])
-def test_change_unlock_puts_the_setting_back(account, machine, signin):
+def test_change_unlock_works_although_windows_keeps_the_setting_lifted_for_an_administrator(account, machine, signin):
     account.lock_flag()
     mode, new = "change-unlock-signin" if signin else "change-unlock", new_password()
     code, out = _run(account.name, mode, account.password, new)
-    assert code == 0, out
-    assert account.accepts(new) and not account.may_change()
+    assert code == 0 and out.rstrip().endswith(f"RESULT: OK {mode}"), out
+    assert "NOTE" in out and "1322" in out and "now True" in out
+    assert account.accepts(new) and account.may_change()
     if signin:
         _signin_is_on(account, machine, new)
 
@@ -233,11 +234,7 @@ $global:MayChange = $true
 $global:Reads = 0
 function Get-LocalUser { param($Name)
     $global:Reads++
-    if (-not $Name) {  # all local accounts
-        [pscustomobject]@{ Name = 'someone'; Enabled = $true; SID = 'S-1-5-21-1-1' }
-        [pscustomobject]@{ Name = 'x-1322'; Enabled = $true; SID = 'S-1-5-21-1-2' }
-        return }
-    [pscustomobject]@{ Name = $Name; UserMayChangePassword = $global:MayChange
+    [pscustomobject]@{ Name = $Name; SID = 'S-1-5-21-1-1'; UserMayChangePassword = $global:MayChange
                        PasswordLastSet = [datetime]'2020-01-02 03:04:05'; PasswordExpires = $null } }
 function Set-LocalUser { param($Name, $Password, $UserMayChangePassword)
     if ($null -ne $UserMayChangePassword) { $global:MayChange = $UserMayChangePassword } }
@@ -338,10 +335,20 @@ def test_the_last_administrator_error_is_tolerated_with_a_note(faked, error):
 
 @pytest.mark.parametrize("error", [
     "(New-Object InvalidOperationException 'cannot for this user')", "(New-Object Exception 'account x-1322 failed')"])
-def test_an_unnumbered_error_is_not_tolerated_while_another_administrator_is_enabled(faked, error):
+def test_an_unnumbered_error_is_not_tolerated_for_an_account_that_is_no_administrator(faked, error):
+    code, out = faked.run("change-unlock", "[ShopPcAccount]::Admins = 'S-1-5-21-1-2'\n" + _put_back(error))
+    assert code == 1 and "could not be put back" in out and "NOTE" not in out, out
+
+
+def test_a_number_in_an_error_text_is_not_the_error_code(faked):
+    code, out = faked.run("change-unlock", _put_back("(New-Object Exception 'account x-1322 failed')"))
+    assert code == 1 and "could not be put back" in out and "NOTE" not in out, out
+
+
+def test_the_last_administrator_error_is_tolerated_although_another_one_is_enabled(faked):
     both = "[ShopPcAccount]::Admins = 'S-1-5-21-1-1', 'S-1-5-21-1-2'\n"
-    code, out = faked.run("change-unlock", both + _put_back(error))
-    assert code == 1 and "could not be put back" in out and "only enabled administrator" not in out, out
+    code, out = faked.run("change-unlock", both + _put_back("(New-Object InvalidOperationException 'last')"))
+    assert code == 0 and "NOTE" in out and out.rstrip().endswith("RESULT: OK change-unlock"), out
 
 
 def test_the_setting_is_put_back_when_the_change_throws(faked):

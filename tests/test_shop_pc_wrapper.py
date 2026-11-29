@@ -334,7 +334,10 @@ time.sleep(60)
     assert list(box.tmp.iterdir()) == []
 
 
-def test_lost_output_is_unknown_never_a_result_of_the_pc(box):
+@pytest.mark.parametrize("cat", ["", "#!/bin/sh\nexit 0\n"])
+def test_lost_output_is_unknown_never_a_result_of_the_pc(box, cat):
+    if cat:  # ubuntu-26.04's cat exits 0 when its stdout is closed
+        box.tool("cat", cat)
     box.answers("RESULT: OK change\n")
     command = f'bash "{SCRIPT}" change {IP} {ACCOUNT} "{box.key}" T_SUCASNE T_NOVE'
     env = {"PATH": f"{box.bin}:/usr/bin:/bin", "HOME": str(box.tmp), "TMPDIR": str(box.tmp),
@@ -365,8 +368,7 @@ def test_the_wrapper_is_executable():
 def test_the_account_is_always_a_parameter_and_no_file_holds_an_address():
     source = (SKILL / "autologon.ps1").read_text(encoding="utf-8")
     calls = re.findall(r"(?:Get|Set)-LocalUser[^\n]*", re.sub(r"(?m)^\s*#.*$", "", source))
-    one = [call for call in calls if not call.startswith("Get-LocalUser |")]  # that one lists all accounts
-    assert one and all(call.split()[1:3] == ["-Name", "$S.Account"] for call in one), one
+    assert calls and all(call.split()[1:3] == ["-Name", "$S.Account"] for call in calls), calls
     for path in SKILL.iterdir():
         text = path.read_text(encoding="utf-8")
         assert re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text) == [], path.name
