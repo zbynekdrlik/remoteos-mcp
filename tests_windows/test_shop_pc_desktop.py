@@ -11,12 +11,23 @@ import io
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import winreg
 
 import pytest
 from PIL import Image
-from shop_pc_harness import powershell, q, read_values, redirect, settings_script, write_values
+from shop_pc_harness import (
+    native_class,
+    powershell,
+    q,
+    read_values,
+    redirect,
+    settings_script,
+    write_values,
+)
+
+from remoteos.platform.command import powershell_argv
 
 SK, EN = "041B:0000041B", "0409:00000409"
 
@@ -24,11 +35,15 @@ FAKES = r"""
 Add-Type -TypeDefinition @'
 using System;
 public static class ShopPcDesktop {
-  public static string Path = "C:\\old.jpg"; public static int Color = 255; public static bool Ignore = false;
+  public static string Path = @"OLDPICTURE"; public static int Color = 255; public static bool Ignore = false;
   public static int[] Size = new int[] { 1280, 720 };
   public static int[] ScreenSize() { return Size; }
   public static string Wallpaper() { return Path; }
   public static void SetWallpaper(string p) { if (!Ignore) Path = p; }
+  public static int Slideshow = 0; public static string[] Monitors = new string[] { @"OLDPICTURE" };
+  public static bool Broken = false;
+  public static int SlideshowStatus() { if (Broken) throw new Exception("no shell"); return Slideshow; }
+  public static string[] MonitorWallpapers() { return Monitors; }
   public static int DesktopColor() { return Color; }
   public static void SetDesktopColorBlack() { if (!Ignore) Color = 0; }
 }
@@ -65,6 +80,10 @@ PRELOAD = r"HKCU\Keyboard Layout\Preload"
 SPOTLIGHT = r"HKCU\Software\Microsoft\Windows\CurrentVersion\DesktopSpotlight\Settings"
 
 
+SNAPSHOTS, WALLPAPERS = "remoteos-shop-pc-snapshots", "remoteos-shop-pc-wallpaper"
+OLD = b"the old picture \x00\xff" * 500
+
+
 class Pc:
     def __init__(self, tmp_path) -> None:
         self.tmp = tmp_path
@@ -72,6 +91,11 @@ class Pc:
         self.root = "HKCU:\\" + self.key
         self.data = tmp_path / "ProgramData"
         self.data.mkdir()
+        self.appdata = tmp_path / "AppData"
+        self.themes = self.appdata / "Microsoft" / "Windows" / "Themes"
+        self.themes.mkdir(parents=True)
+        self.picture = tmp_path / "old picture.jpg"
+        self.picture.write_bytes(OLD)
         self.set(PRELOAD, {"1": ("00000409", winreg.REG_SZ)})
         self.set(r"HKU\.DEFAULT\Keyboard Layout\Preload", {"1": ("0000041b", winreg.REG_SZ)})
 
@@ -90,14 +114,20 @@ class Pc:
             return False
         return True
 
-    def run(self, mode: str, breaks: str = "", text: str = "", data: str | None = None) -> tuple[int, str]:
+    def run(self, mode: str, breaks: str = "", text: str = "", data: str | None = None,
+            as_text: bool = False) -> tuple[int, str]:
         script = redirect(settings_script("desktop.ps1", mode, text), self.root)
+        fakes = FAKES.replace("ROOT", self.root).replace("OLDPICTURE", str(self.picture)) + breaks + "\n"
         path = self.tmp / "run.ps1"
-        path.write_text(FAKES.replace("ROOT", self.root) + breaks + "\n" + script, encoding="utf-8-sig")
+        path.write_text(fakes + script, encoding="utf-8-sig")
+        argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
+        if as_text:  # only the real text counts for the command line's limit
+            (self.tmp / "fakes.ps1").write_text(fakes, encoding="utf-8")
+            argv = powershell_argv(
+                f". ([ScriptBlock]::Create([IO.File]::ReadAllText({q(self.tmp / 'fakes.ps1')})))\n" + script)
         result = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)], capture_output=True,
-            text=True, encoding="oem", timeout=180, stdin=subprocess.DEVNULL,
-            env={**os.environ, "ProgramData": data or str(self.data)})
+            argv, capture_output=True, text=True, encoding="oem", timeout=180, stdin=subprocess.DEVNULL,
+            env={**os.environ, "ProgramData": data or str(self.data), "APPDATA": str(self.appdata)})
         return result.returncode, result.stdout + result.stderr
 
     def snapshot(self) -> dict:
@@ -106,7 +136,8 @@ class Pc:
 
     @property
     def image(self):
-        return self.data / "remoteos-shop-background" / "background.png"
+        [path] = (self.data / WALLPAPERS).glob("*.png")
+        return path
 
 
 @pytest.fixture
@@ -148,9 +179,12 @@ def test_the_keyboard_snapshot_holds_the_old_state(pc):
     assert snapshot["languages"] == [
         {"tag": "sk", "inputMethods": ["041B:0001041B", SK]}, {"tag": "de-DE", "inputMethods": ["0407:00000407"]}]
     assert snapshot["inputOverride"] == "" and snapshot["uiLanguageOverride"] == ""
-    entries = {(entry["path"].split("\\")[-1], entry["name"]): entry for entry in snapshot["registry"]}
-    assert entries[("Toggle", "Hotkey")]["exists"] is False
-    assert entries[("Preload", "1")]["value"] in ("00000409", "0000041b")
+    entries = {(entry["path"], entry["name"]): entry for entry in snapshot["registry"]}
+    assert len(entries) == len(snapshot["registry"])
+    assert entries[(f"{pc.root}\\{TOGGLE}", "Hotkey")]["exists"] is False
+    assert entries[(f"{pc.root}\\{PRELOAD}", "1")]["value"] == "00000409"  # from before the change
+    sign_in = entries[(pc.root + r"\HKU\.DEFAULT\Keyboard Layout\Preload", "1")]
+    assert sign_in["value"] == "0000041b"
 
 
 @pytest.mark.parametrize("first", ["en-US", "de-DE"])
@@ -231,42 +265,175 @@ def test_the_spotlight_key_is_not_created(pc):
 def test_the_background_snapshot_holds_the_old_state(pc):
     assert pc.run("background")[0] == 0
     snapshot = pc.snapshot()
-    assert snapshot["wallpaper"] == "C:\\old.jpg" and snapshot["desktopColor"] == 255
+    assert snapshot["wallpaper"] == str(pc.picture) and snapshot["desktopColor"] == 255
     entries = {entry["name"]: entry for entry in snapshot["registry"]}
     for name in ("WallpaperStyle", "Background", "BackgroundType", "DisableSpotlightCollectionOnDesktop",
                  "EnabledState"):
         assert entries[name]["exists"] is False
 
 
-def test_only_administrators_and_system_can_write_the_image(pc):
-    folder = pc.image.parent
+def _sddl(path) -> str:
+    return powershell(f"(Get-Acl -LiteralPath {q(path)}).Sddl")
+
+
+def test_only_administrators_and_system_can_write(pc):
+    assert pc.run("background")[0] == 0
+    [copy] = (pc.data / SNAPSHOTS).glob("*.img")
+    for path, users_read in [(pc.image.parent, True), (pc.image, True), (copy.parent, False), (copy, False)]:
+        sddl = _sddl(path)
+        assert sddl.startswith(("O:BA", "O:SY")) and "D:P" in sddl, sddl
+        others = [ace.rstrip(")") for ace in sddl.split("(")[1:] if not ace.rstrip(")").endswith((";;;BA", ";;;SY"))]
+        assert len(others) == int(users_read), sddl
+        assert all(ace.endswith(";;;BU") and "0x1200a9" in ace for ace in others), sddl
+
+
+def _plain(folder, _pc) -> None:
     folder.mkdir()
-    pc.image.write_bytes(b"planted by someone else")
+
+
+def _writable(folder, _pc) -> None:
+    folder.mkdir()
+    powershell(f"""$ErrorActionPreference='Stop'; $a = New-Object Security.AccessControl.DirectorySecurity
+$a.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;BU)')
+[IO.Directory]::SetAccessControl({q(folder)}, $a)""")
+
+
+def _pre_owned(folder, _pc) -> None:
+    folder.mkdir()
+    powershell(f"""$ErrorActionPreference='Stop'; $a = New-Object Security.AccessControl.DirectorySecurity
+$a.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)')
+[IO.Directory]::SetAccessControl({q(folder)}, $a)""")
+    # Good rights, but the owner could give itself any right
+    subprocess.run(["icacls", str(folder), "/setowner", "*S-1-5-32-545"], check=True, capture_output=True)
+
+
+def _junction(folder, pc) -> None:
+    target = pc.tmp / f"target of {folder.name}"
+    # A target that would pass every check itself
+    powershell(f"""$ErrorActionPreference='Stop'; $a = New-Object Security.AccessControl.DirectorySecurity
+$a.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)')
+[void][IO.Directory]::CreateDirectory({q(target)}, $a)""")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(folder), str(target)], check=True, capture_output=True)
+
+
+def _dangling(folder, pc) -> None:
+    _junction(folder, pc)
+    shutil.rmtree(pc.tmp / f"target of {folder.name}")
+
+
+def _file(folder, _pc) -> None:
+    folder.write_text("planted")
+
+
+@pytest.mark.parametrize("name", [SNAPSHOTS, WALLPAPERS])
+@pytest.mark.parametrize("plant", [_plain, _writable, _pre_owned, _junction, _dangling, _file])
+def test_a_folder_that_is_not_ours_is_refused_and_left_as_it_is(pc, name, plant):
+    folder = pc.data / name
+    plant(folder, pc)
+    before = _sddl(folder) if folder.exists() else None
+    if plant in (_plain, _writable, _pre_owned):
+        (folder / "planted.json").write_text("forged")
+    code, out = pc.run("background", "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
+    assert code == 1 and "nothing was changed" in out and str(folder) in out and "RAN" not in out, out
+    assert not pc.exists(r"HKCU\Control Panel")
+    if before is not None:
+        assert _sddl(folder) == before
+    if plant in (_plain, _writable, _pre_owned):
+        assert [path.name for path in folder.iterdir()] == ["planted.json"]
+    if plant is _junction:
+        assert list((pc.tmp / f"target of {folder.name}").iterdir()) == []
+
+
+def test_the_folders_of_the_older_scripts_are_left_alone(pc):
+    old = [pc.data / "remoteos-shop-pc", pc.data / "remoteos-shop-background"]
+    for folder in old:
+        folder.mkdir()
+        (folder / "old").write_text("old")
+    before = [_sddl(folder) for folder in old]
     code, out = pc.run("background")
     assert code == 0, out
-    _check_image(pc.image.read_bytes(), (1280, 720))
-    for path in (folder, pc.image):
-        sddl = powershell(f"(Get-Acl -LiteralPath {q(path)}).Sddl")
-        owner, _, rest = sddl.partition("G:")
-        assert owner in ("O:BA", "O:SY"), sddl
-        writers = [ace for ace in rest.split("(")[1:] if not ace.rstrip(")").endswith((";;;BA", ";;;SY"))]
-        assert writers and all(ace.rstrip(")").endswith(";;;BU") and "0x1200a9" in ace for ace in writers), sddl
+    assert [_sddl(folder) for folder in old] == before
+    assert all([path.name for path in folder.iterdir()] == ["old"] for folder in old)
 
 
-def test_a_planted_link_is_never_written_through(pc):
-    target = pc.tmp / "target"
-    target.mkdir()
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(pc.image.parent), str(target)], check=True, capture_output=True)
+# --- the old picture ------------------------------------------------------------------------------
+
+
+def _copies(pc, snapshot: dict) -> dict[str, bytes]:
+    for image in snapshot["images"]:
+        assert os.path.dirname(image["copy"]) == str(pc.data / SNAPSHOTS)
+    return {image["source"]: open(image["copy"], "rb").read() for image in snapshot["images"]}
+
+
+def test_the_old_picture_and_windows_own_copy_are_saved(pc):
+    transcoded = pc.themes / "TranscodedWallpaper"
+    transcoded.write_bytes(b"windows own copy")
     code, out = pc.run("background")
-    assert code == 1 and list(target.iterdir()) == [], out
-    _failed(out, "link")
+    assert code == 0, out
+    assert _copies(pc, pc.snapshot()) == {str(pc.picture): OLD, str(transcoded): b"windows own copy"}
+
+
+def test_a_second_run_with_another_text_keeps_the_first_picture(pc):
+    assert pc.run("background", text="first")[0] == 0
+    first = pc.image
+    drawn = first.read_bytes()
+    [old_snapshot] = pc.data.rglob("*.json")
+    code, out = pc.run("background", f"[ShopPcDesktop]::Path = {q(first)}\n[ShopPcDesktop]::Monitors = {q(first)}\n",
+                       "second")
+    assert code == 0, out
+    assert first.read_bytes() == drawn
+    [second] = [path for path in first.parent.glob("*.png") if path != first]
+    assert second.read_bytes() != drawn
+    [path] = [path for path in pc.data.rglob("*.json") if path != old_snapshot]
+    assert _copies(pc, json.loads(path.read_text(encoding="utf-8"))) == {str(first): drawn}
+
+
+def test_windows_own_copy_is_enough_when_the_picture_itself_is_gone(pc):
+    pc.picture.unlink()
+    transcoded = pc.themes / "TranscodedWallpaper"
+    transcoded.write_bytes(b"windows own copy")
+    code, out = pc.run("background")
+    assert code == 0, out
+    assert _copies(pc, pc.snapshot()) == {str(transcoded): b"windows own copy"}
+
+
+def test_no_picture_at_all_needs_no_copy(pc):
+    code, out = pc.run("background", "[ShopPcDesktop]::Path = ''\n[ShopPcDesktop]::Monitors = ''\n")
+    assert code == 0 and pc.snapshot()["images"] == [], out
+
+
+@pytest.mark.parametrize(("breaks", "says"), [
+    ("[IO.File]::Delete([ShopPcDesktop]::Path)\n", "old picture"),
+    ("[ShopPcDesktop]::Slideshow = 2\n", "slideshow"),
+    ("[ShopPcDesktop]::Slideshow = 3\n", "slideshow"),
+    ("[ShopPcDesktop]::Monitors = [ShopPcDesktop]::Path, 'C:\\other.jpg'\n", "monitor"),
+    ("[ShopPcDesktop]::Monitors = [ShopPcDesktop]::Path, ''\n", "monitor"),
+    ("[ShopPcDesktop]::Broken = $true\n", "no shell"),
+])
+def test_nothing_changes_when_the_old_background_cannot_be_saved(pc, breaks, says):
+    code, out = pc.run("background", breaks + "function Stop-Process { [Console]::Out.WriteLine('RAN') }\n")
+    assert code == 1 and "nothing was changed" in out and says in out and "RAN" not in out, out
+    assert not pc.exists(r"HKCU\Control Panel")
+
+
+# --- as the Shell tool sends it -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("mode", "breaks", "code", "last"), [
+    ("keyboard", "", 0, "RESULT: OK, 8 settings read back"),
+    ("keyboard", "function Set-WinDefaultInputMethodOverride { }\n", 1, "RESULT: FAILED (1): default input"),
+    ("background", "", 0, "RESULT: OK, "),
+    ("background", "function Start-Process { }\n", 1, "RESULT: FAILED (1): explorer"),
+])
+def test_each_mode_works_as_the_text_of_a_shell_call(pc, mode, breaks, code, last):
+    got, out = pc.run(mode, breaks, as_text=True)
+    assert got == code and out.strip().splitlines()[-1].startswith(last), out
 
 
 @pytest.mark.parametrize(("breaks", "says"), [
     ("[ShopPcDesktop]::Ignore = $true\n", "wallpaper"),
     ("[ShopPcDesktop]::Ignore = $true\n", "desktop color"),
     ("function New-ItemProperty { }\n", "WallpaperStyle"),
-    ("function Set-Acl { throw 'denied' }\n", "image"),
     ("function Start-Process { }\n", "explorer"),
 ])
 def test_a_background_setting_that_did_not_stick_is_a_failure(pc, breaks, says):
@@ -295,14 +462,22 @@ def test_a_wrong_choice_changes_nothing(pc, mode, text):
 
 
 def test_the_real_native_class():
-    script = settings_script("desktop.ps1", "keyboard")
-    start = script.index("Add-Type -TypeDefinition @'")
-    source = script[start:script.index("\n'@", start) + 3]
+    source = native_class(settings_script("desktop.ps1", "background"), "ShopPcDesktop")
     width, height, color = powershell(
         f"$ErrorActionPreference='Stop'\n{source}\n$s = [ShopPcDesktop]::ScreenSize()\n"
         "$p = [ShopPcDesktop]::Wallpaper(); if ($null -eq $p) { throw 'no path' }\n"
         "\"$($s[0]) $($s[1]) $([ShopPcDesktop]::DesktopColor())\"").split()
     assert int(width) >= 640 and int(height) >= 480 and int(color) >= 0
+
+
+def test_the_real_desktop_wallpaper_api():
+    """IDesktopWallpaper, read only: a wrong method order would answer nonsense here."""
+    source = native_class(settings_script("desktop.ps1", "background"), "ShopPcDesktop")
+    status, count, same = powershell(
+        f"$ErrorActionPreference='Stop'\n{source}\n$w = [ShopPcDesktop]::MonitorWallpapers()\n"
+        "$odd = @($w | Where-Object { $_ -and $_ -notmatch '^([A-Za-z]:|\\\\)' }).Count\n"
+        "\"$([ShopPcDesktop]::SlideshowStatus()) $($w.Count) $odd\"").split()
+    assert 0 <= int(status) <= 7 and int(count) >= 1 and same == "0"
 
 
 def test_the_real_language_cmdlets_have_the_shape_the_script_uses():

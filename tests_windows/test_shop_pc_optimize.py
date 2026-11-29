@@ -16,7 +16,7 @@ import subprocess
 import winreg
 
 import pytest
-from shop_pc_harness import powershell, q, redirect, settings_script
+from shop_pc_harness import native_class, powershell, q, redirect, settings_script
 
 from remoteos.platform.command import powershell_argv
 
@@ -93,9 +93,12 @@ New-ItemProperty $run KeepMe -Value 'keep' -PropertyType String | Out-Null""")
     def run(self, breaks: str = "", data: str | None = None, as_text: bool = False) -> tuple[int, str]:
         script = redirect(SCRIPT, self.root)
         script = script.replace(r"C:\hiberfil.sys", str(self.tmp / "hiberfil.sys"))
-        script = FAKES.replace("ROOT", self.root) + breaks + "\n" + script
+        fakes = FAKES.replace("ROOT", self.root) + breaks + "\n"
         path = self.tmp / "run.ps1"
-        path.write_text(script, encoding="utf-8-sig")
+        path.write_text(fakes + script, encoding="utf-8-sig")
+        if as_text:  # only the real text counts for the command line's limit
+            (self.tmp / "fakes.ps1").write_text(fakes, encoding="utf-8")
+            script = f". ([ScriptBlock]::Create([IO.File]::ReadAllText({q(self.tmp / 'fakes.ps1')})))\n" + script
         argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
         result = subprocess.run(
             powershell_argv(script) if as_text else argv, capture_output=True,
@@ -159,6 +162,26 @@ def test_the_snapshot_holds_the_old_values_and_the_absent_ones(pc):
     assert 0x1014 in [entry["action"] for entry in snapshot["animations"]]  # the selection fade
     assert snapshot["animations"] and all(entry["on"] for entry in snapshot["animations"])
     assert snapshot["hiberfil"] is False
+
+
+def test_an_unprotected_snapshot_folder_stops_the_run_before_any_change(pc):
+    folder = pc.data / "remoteos-shop-pc-snapshots"
+    folder.mkdir()
+    (folder / "optimize-old.json").write_text("forged")
+    code, out = pc.run("function Set-Service { [Console]::Out.WriteLine('RAN') }\n")
+    assert code == 1 and "nothing was changed" in out and folder.name in out and "RAN" not in out, out
+    assert [path.name for path in folder.iterdir()] == ["optimize-old.json"]
+    assert "OneDrive" in pc.run_names() and not pc.policy_exists()
+
+
+def test_the_snapshot_is_only_for_administrators_and_system(pc):
+    assert pc.run()[0] == 0
+    [path] = pc.data.rglob("*.json")
+    assert path.parent == pc.data / "remoteos-shop-pc-snapshots"
+    for one in (path.parent, path):
+        sddl = powershell(f"(Get-Acl -LiteralPath {q(one)}).Sddl")
+        assert sddl.startswith(("O:BA", "O:SY")) and "D:P" in sddl, sddl
+        assert all(ace.rstrip(")").endswith((";;;BA", ";;;SY")) for ace in sddl.split("(")[1:]), sddl
 
 
 def test_a_second_run_keeps_the_first_snapshot(pc):
@@ -237,9 +260,7 @@ def test_hibernation_is_set_before_it_is_turned_off(pc):
 
 
 def _native(body: str) -> str:
-    source = re.search(r"Add-Type -TypeDefinition @'\r?\n.*?\r?\n'@", SCRIPT, re.S)
-    assert source
-    return powershell("$ErrorActionPreference='Stop'\n" + source[0] + "\n" + body)
+    return powershell("$ErrorActionPreference='Stop'\n" + native_class(SCRIPT, "ShopPcSystem") + "\n" + body)
 
 
 def test_the_real_native_class_reads_the_active_power_plan():

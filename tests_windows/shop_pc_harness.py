@@ -51,18 +51,77 @@ def new_password() -> str:
     return "Aa1!ž" + secrets.token_hex(8)
 
 
-def run_piped(script: str, lines: list[str], tmp_path: Path | None = None, prelude: str = "") -> tuple[int, str, str]:
-    """Start *script* as set-autologon.sh does: the bootstrap reads it from stdin line 1."""
+def start_piped(script: str, lines: list[str], tmp_path: Path | None = None, prelude: str = "") -> subprocess.Popen:
+    """Start *script* as set-autologon.sh does (the bootstrap reads it from stdin line 1), all of its input sent."""
     if prelude:
         assert tmp_path is not None
-        path = tmp_path / "boot.ps1"
+        path = tmp_path / f"boot-{secrets.token_hex(4)}.ps1"
         path.write_text(prelude + "\n" + BOOT + "\n", encoding="utf-8-sig")
         argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
     else:
         argv = ["powershell", "-NoProfile", "-EncodedCommand", base64.b64encode(BOOT.encode("utf-16-le")).decode()]
-    stdin = "".join(line + "\n" for line in [b64(script), *lines])
-    result = subprocess.run(argv, input=stdin.encode(), capture_output=True, timeout=180)
-    return result.returncode, result.stdout.decode("oem", "replace"), result.stderr.decode("oem", "replace")
+    process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert process.stdin is not None
+    try:
+        process.stdin.write("".join(line + "\n" for line in [b64(script), *lines]).encode())
+        process.stdin.close()
+    except OSError:
+        pass  # it ended before it read everything, e.g. a refused lock: its answer is still read
+    process.stdin = None
+    return process
+
+
+def finish_piped(process: subprocess.Popen) -> tuple[int, str, str]:
+    try:
+        out, err = process.communicate(timeout=180)
+    finally:
+        process.kill()
+    return process.returncode, out.decode("oem", "replace"), err.decode("oem", "replace")
+
+
+def run_piped(script: str, lines: list[str], tmp_path: Path | None = None, prelude: str = "") -> tuple[int, str, str]:
+    return finish_piped(start_piped(script, lines, tmp_path, prelude))
+
+
+def native_class(script: str, name: str) -> str:
+    """The Add-Type command that defines the class *name*."""
+    for found in re.finditer(r"Add-Type -TypeDefinition @'\r?\n.*?\r?\n'@", script, re.S):
+        if f"class {name} " in found[0]:
+            return found[0]
+    raise AssertionError(f"no class {name}")
+
+
+ONLY_ADMINS = "O:BAD:P(A;;0x1f0001;;;SY)(A;;0x1f0001;;;BA)"
+
+
+class MutexHolder:
+    """Another process that has the script's mutex open (and owns it with *owned*) until it is closed."""
+
+    NAME = r"Global\remoteos-shop-pc-account"
+
+    def __init__(self, sddl: str = ONLY_ADMINS, owned: bool = False) -> None:
+        body = (
+            "$ErrorActionPreference='Stop'; $s = New-Object Security.AccessControl.MutexSecurity; "
+            f"$s.SetSecurityDescriptorSddlForm('{sddl}'); $new = $false; "
+            f"$m = New-Object Threading.Mutex(${str(owned).lower()}, '{self.NAME}', ([ref]$new), $s); "
+            "[Console]::Out.WriteLine(\"new=$new\"); [Console]::Out.Flush(); [void][Console]::In.ReadLine(); "
+            + ("$m.ReleaseMutex(); " if owned else "") + "$m.Dispose()")
+        self.process = subprocess.Popen(["powershell", "-NoProfile", "-Command", body], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        assert self.process.stdout is not None
+        line = self.process.stdout.readline().strip()
+        if line != "new=True":
+            self.process.kill()
+            raise AssertionError(f"the mutex was not made: {line}")
+
+    def __enter__(self) -> MutexHolder:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        try:
+            self.process.communicate("\n", timeout=60)
+        finally:
+            self.process.kill()
 
 
 def powershell(body: str, **env: str) -> str:

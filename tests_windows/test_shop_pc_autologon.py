@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import time
 import winreg
 
 import pytest
@@ -17,12 +18,16 @@ from shop_pc_harness import (
     WINLOGON,
     Account,
     LsaSecret,
+    MutexHolder,
     b64,
     core,
+    finish_piped,
+    native_class,
     new_password,
     powershell,
     read_values,
     run_piped,
+    start_piped,
     write_values,
 )
 
@@ -145,7 +150,7 @@ def test_check_tells_whether_windows_accepts_the_stored_secret(account, machine)
 
 
 def test_the_list_of_other_enabled_administrators(account):
-    source = SCRIPT[SCRIPT.index("Add-Type -TypeDefinition"):SCRIPT.index("\n'@") + 3]
+    source = native_class(SCRIPT, "ShopPcAccount")
     sids = powershell(f"$ErrorActionPreference='Stop'\n{source}\n[ShopPcAccount]::AdministratorSids() -join ' '")
     assert powershell(f"(Get-LocalUser {account.name}).SID.Value") in sids.split()
 
@@ -251,10 +256,10 @@ class Faked:
         self.script = SCRIPT.replace(original, "HKCU:\\" + self.key)
         self.current, self.new = new_password(), new_password()
 
-    def signin_on(self, user: str = "someone") -> None:
+    def signin_on(self, user: str = "someone", domain: str = ".") -> None:
         write_values(winreg.HKEY_CURRENT_USER, self.key, {
             "AutoAdminLogon": ("1", winreg.REG_SZ), "DefaultUserName": (user, winreg.REG_SZ),
-            "DefaultDomainName": (".", winreg.REG_SZ)})
+            "DefaultDomainName": (domain, winreg.REG_SZ)})
 
     def run(self, mode: str, prelude: str = "") -> tuple[int, str]:
         current = None if mode.startswith("reset") else self.current
@@ -400,6 +405,148 @@ def test_a_qualified_user_name_is_the_same_account(faked, user):
     faked.signin_on(user.format(computer=os.environ["COMPUTERNAME"]))
     code, out = faked.run("change")
     assert code == 1 and "change-signin" in out and out.rstrip().endswith("RESULT: REFUSED"), out
+
+
+@pytest.mark.parametrize("mode", ["change", "change-unlock", "reset"])
+@pytest.mark.parametrize("where", ["domain", "user"])
+def test_a_sign_in_under_an_old_computer_name_blocks_a_password_alone(faked, mode, where):
+    old = "OLD" + secrets.token_hex(4).upper()
+    if where == "domain":
+        faked.signin_on("someone", old)
+    else:
+        faked.signin_on(old + "\\someone")
+    before = faked.values()
+    code, out = faked.run(mode, "function Set-LocalUser { [Console]::Out.WriteLine('RAN') }\n")
+    assert code == 1 and out.rstrip().endswith("RESULT: REFUSED") and "RAN" not in out, out
+    assert "may be on" in out and f"{mode}-signin" in out and "do not restart" in out
+    assert faked.values() == before
+
+
+def test_check_never_ends_ok_under_an_old_computer_name(faked):
+    faked.signin_on("someone", "OLD" + secrets.token_hex(4).upper())
+    code, out, _ = run_piped(faked.script, ["someone", "check", "-", "-", "END"], faked.tmp, FAKES)
+    assert code == 1 and "may be on" in out and "do not restart" in out, out
+    assert out.rstrip().endswith("RESULT: FAILED")
+
+
+def test_a_signin_mode_repairs_an_old_computer_name(faked):
+    faked.signin_on("someone", "OLD" + secrets.token_hex(4).upper())
+    code, out = faked.run("change-signin")
+    assert code == 0 and "may be on" not in out, out
+    assert faked.values()["DefaultDomainName"] == (".", winreg.REG_SZ)
+
+
+def test_a_domain_that_resolves_to_another_account_does_not_block(faked):
+    faked.signin_on("SYSTEM", "NT AUTHORITY")  # a real authority: another SID than the local account's
+    code, out = _run("SYSTEM", "change", faked.current, faked.new, script=faked.script, tmp_path=faked.tmp,
+                     prelude=FAKES)
+    assert code == 0 and "may be on" not in out and "do not restart" not in out, out
+
+
+# --- one run at a time ---------------------------------------------------------------------------
+
+ALL_MODES = ["check", "signin", "change", "change-signin", "change-unlock", "change-unlock-signin", "reset",
+             "reset-signin"]
+
+
+def _lines(mode: str) -> list[str]:
+    current = "-" if mode == "check" or mode.startswith("reset") else b64(new_password())
+    return ["someone", mode, current, "-" if mode in ("check", "signin") else b64(new_password()), "END"]
+
+
+def _says_another_run_is_active(code: int, out: str) -> None:
+    assert code == 1 and "another run is active" in out and out.rstrip().endswith("RESULT: REFUSED"), out
+    assert "RESULT: OK" not in out
+    # What the other run does is not known: nothing may be called unchanged, and nothing is read half way
+    assert "nothing was changed" not in out and "not changed by this run" not in out
+    assert "this run changed nothing" in out and "STATE password: UNKNOWN" in out and "do not restart" in out
+    assert "PasswordLastSet: now" not in out and "AutoAdminLogon=" not in out
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+def test_no_mode_runs_while_another_run_holds_the_lock(faked, mode):
+    touched = FAKES + "function Get-LocalUser { [Console]::Out.WriteLine('TOUCHED') }\n"
+    with MutexHolder(owned=True):
+        code, out, _ = run_piped(faked.script, _lines(mode), faked.tmp, touched)
+    _says_another_run_is_active(code, out)
+    assert "TOUCHED" not in out
+    assert all(value is None for value in faked.values().values())
+
+
+def _paused(faked, name: str) -> tuple[str, object, object]:
+    """A prelude whose run stops at its first account read (after it took the lock) until go() is called."""
+    started, go = faked.tmp / f"{name}.started", faked.tmp / f"{name}.go"
+    prelude = FAKES + f"""
+function Get-LocalUser {{ param($Name)
+    if (-not [IO.File]::Exists('{started}')) {{
+        [IO.File]::WriteAllText('{started}', 'x')
+        for ($i = 0; $i -lt 1200 -and -not [IO.File]::Exists('{go}'); $i++) {{ [Threading.Thread]::Sleep(50) }}
+    }}
+    [pscustomobject]@{{ Name = $Name; SID = 'S-1-5-21-1-1'; UserMayChangePassword = $true
+                       PasswordLastSet = [datetime]'2020-01-02'; PasswordExpires = $null }} }}
+"""
+    return prelude, started, go
+
+
+def _wait_for(path) -> None:
+    deadline = time.monotonic() + 60
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path.name} never came"
+        time.sleep(0.05)
+
+
+def test_a_check_during_a_change_is_refused_and_one_after_it_is_ok(faked):
+    prelude, started, go = _paused(faked, "first")
+    first = start_piped(faked.script, _lines("change"), faked.tmp, prelude)
+    try:
+        _wait_for(started)
+        code, out, _ = run_piped(faked.script, _lines("check"), faked.tmp, FAKES)
+        _says_another_run_is_active(code, out)
+        go.write_text("x")
+        code, out, _ = finish_piped(first)
+    finally:
+        first.kill()
+    assert code == 0 and "password changed" in out and out.rstrip().endswith("RESULT: OK change"), out
+    code, out, _ = run_piped(faked.script, _lines("check"), faked.tmp, FAKES)
+    assert code == 0 and out.rstrip().endswith("RESULT: OK check"), out
+
+
+def test_a_killed_run_s_lock_is_taken_over_with_a_note_and_the_state_is_read_again(faked):
+    prelude, started, _ = _paused(faked, "killed")
+    with MutexHolder():  # keeps the mutex alive, as a third run that waits for it would
+        first = start_piped(faked.script, _lines("change"), faked.tmp, prelude)
+        try:
+            _wait_for(started)
+        finally:
+            first.kill()
+            first.communicate(timeout=60)
+        code, out, _ = run_piped(faked.script, _lines("check"), faked.tmp, FAKES)
+    assert code == 0 and "NOTE" in out and "ended without releasing the lock" in out, out
+    assert "PasswordLastSet: now" in out and out.rstrip().endswith("RESULT: OK check")
+
+
+@pytest.mark.parametrize(("lines", "prelude", "end"), [
+    (["someone", "check", "-", "-", "END"], "", "RESULT: OK check"),
+    (["someone", "check"], "", "RESULT: REFUSED"),
+    (["someone", "check", "-", "-", "END"], "function Get-LocalUser { throw 'broke' }\n", "RESULT: FAILED"),
+])
+def test_the_lock_is_released_at_every_end(faked, lines, prelude, end):
+    with MutexHolder():  # a lock that was only dropped by the exit would be "abandoned" for the next run
+        code, out, _ = run_piped(faked.script, lines, faked.tmp, FAKES + prelude)
+        assert out.rstrip().endswith(end), out
+        code, out, _ = run_piped(faked.script, _lines("check"), faked.tmp, FAKES)
+    assert code == 0 and "without releasing" not in out and "NOTE" not in out, out
+
+
+@pytest.mark.parametrize("sddl", [
+    "O:BAD:P(A;;0x1f0001;;;SY)(A;;0x1f0001;;;BA)(A;;0x1f0001;;;WD)",  # anyone could hold or release it
+    "O:BAD:P(A;;0x1f0001;;;SY)(A;;0x1f0001;;;BA)(A;;0x40000;;;BU)",  # Users could give themselves any right
+])
+def test_a_lock_that_somebody_else_could_control_is_refused(faked, sddl):
+    with MutexHolder(sddl):
+        code, out, _ = run_piped(faked.script, _lines("change"), faked.tmp, FAKES)
+    assert code == 1 and "lock" in out and "this run changed nothing" in out, out
+    assert "password changed" not in out and out.rstrip().endswith("RESULT: REFUSED")
 
 
 def test_another_account_s_sign_in_is_not_called_stale(faked):

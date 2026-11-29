@@ -328,10 +328,40 @@ time.sleep(60)
         _, err = process.communicate(timeout=20)
     finally:
         process.kill()
-    assert process.returncode == 3 and "state UNKNOWN" in err, err
+    assert process.returncode == 3 and "state UNKNOWN" in err and "may still be running" in err, err
     with pytest.raises(ProcessLookupError):
         os.kill(int(sent.read_text()), 0)
     assert list(box.tmp.iterdir()) == []
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_signal_before_sending_never_says_that_something_may_run_on_the_pc(box, number):
+    box.tool("iconv", f"""#!/bin/sh
+touch {box.bin}/started
+sleep 1
+exec /usr/bin/iconv "$@"
+""")
+    process = subprocess.Popen(
+        ["bash", str(SCRIPT), "check", IP, ACCOUNT, str(box.key)], text=True,
+        env={"PATH": f"{box.bin}:/usr/bin:/bin", "HOME": str(box.tmp), "TMPDIR": str(box.tmp)},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 20
+        while not (box.bin / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        process.send_signal(number)
+        _, err = process.communicate(timeout=20)
+    finally:
+        process.kill()
+    assert process.returncode == 2 and box.call is None, err
+    assert "a signal" in err and "nothing was sent" in err
+    assert "running on the PC" not in err and "UNKNOWN" not in err
+
+
+def test_after_unknown_the_message_asks_for_a_check_that_got_the_lock(box):
+    box.answers("", rc=255)
+    err = box.mode("change", "T_SUCASNE", "T_NOVE").stderr
+    assert "state UNKNOWN" in err and "wait 2 minutes" in err and "RESULT: OK check" in err
 
 
 @pytest.mark.parametrize("cat", ["", "#!/bin/sh\nexit 0\n"])
