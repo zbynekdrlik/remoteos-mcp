@@ -14,23 +14,30 @@ paths:
   bash's parameters (`-`, `1`, `RANDOM`) and the script's own variables: `unlock` sent a literal `-` as the new
   password, with exit 0. A name regex alone does not stop that, so the name must also end in `_SUCASNE` / `_NOVE`. /proc holds the environment from before the first assignment.
 - **The result contract.** autologon.ps1 sets its state to UNKNOWN before each call that changes something,
-  and reports a change before its next read. Its last line is `RESULT: OK <mode>`, `RESULT: REFUSED` (nothing changed) or
-  `RESULT: FAILED`. The wrapper takes only a line that matches the exit code; anything else is
+  and reports a change before its next read. Its last line is `RESULT: OK <mode>`, `RESULT: REFUSED` (only: THIS run
+  changed nothing; after a refused lock another run may be changing the PC) or `RESULT: FAILED`. A failed release of the
+  lock makes the exit code 1: after OK that is UNKNOWN, after FAILED or REFUSED the result stands. The wrapper takes only a line that matches the exit code; anything else is
   `state UNKNOWN` (exit 3). Keep both sides in step.
 - **Every end of the wrapper goes through `on_exit`:** without a planned code it is 2 before sending and 3 after,
   never 1 (that is the PC's own answer). ssh runs in the background + `wait`, so a signal stops it first. SIGPIPE is
-  ignored, so a closed output becomes an error, and the PC's output is printed with bash's `printf`: the `cat` on
-  ubuntu-26.04 exits 0 with a closed stdout. `set +xv` comes first: an inherited trace prints the values.
+  ignored, so a closed output becomes an error. `run-settings.sh` works the same way and keeps the output in a file.
+- **Both scripts start with `#!/bin/bash`, never `#!/usr/bin/env bash`.** ubuntu-26.04 has the Rust coreutils: their
+  `env` gives bash `/dev/null` in place of a closed stdout, so every write works and a lost result exits 0. Their
+  `cat` does the same, so the output is printed with bash's `printf`. A test through `bash script` skips `env`:
+  run the script itself. To reproduce: `docker run --rm --network none ubuntu:26.04` and `script >&-`. `set +xv` comes first: an inherited trace prints the values.
 - **A run knows only its own changes.** An earlier run can have ended between the change and the store. So with the
   sign-in on, the script asks Windows whether it accepts the stored secret (`CheckStored`, once per run).
 - **One run at a time:** `Global\remoteos-shop-pc-account` is held from the first line to the result, `check` too,
   and released in a `finally`. Without it, a `check` after UNKNOWN reported the old state and OK while the first run
   still changed the password. A refused run reads nothing and never says "nothing was changed". Any account can make a
-  `Global\` name first, so one that already exists must belong to Administrators/SYSTEM alone. A killed run's lock is
-  taken over (`AbandonedMutexException`) before anything is read. A run that has not started yet has no lock: hence
-  the skill's 2 minutes.
+  `Global\` name first, so one that already exists must belong to Administrators/SYSTEM alone. An
+  abandoned lock is taken over before anything is read, but it only exists while a third process has it open: Windows
+  removes a killed run's mutex with its last handle. So a missing `NOTE` proves nothing. `check` prints only `now`: its
+  own first read always matches. Only a check recorded right before the run tells whether the password changed. A
+  run that has not started yet has no lock: the skill's 2 minutes are a margin, not proof.
 - **`Get-SignInState` is on, possibly or off:** our account with a domain that is not this computer is `possibly` (an
-  old computer name). It is `off` only when Windows resolves `domain\user` to another SID. `possibly` counts as on.
+  old computer name). It is `off` only when Windows resolves `domain\user` to another SID. `possibly` counts as on. The lookup is
+  made once per name, so a domain that stops answering cannot change the answer within a run.
 - **`END` is the last stdin line:** base64 cut at a 4-character boundary still decodes, so without `END` a cut
   transfer could set half a password.
 - **No password goes to a cmdlet or function as text:** module logging (event 4103) records the arguments,
@@ -51,7 +58,14 @@ paths:
   with its rights in one call. One that is already there must have them, checked on an open handle that blocks a
   swap. It is never taken over: a handle opened before keeps its rights. The names are new on purpose, because the
   first desktop.ps1 took an existing folder over. A file gets its own owner and rights too.
-- **A background snapshot is a copy of the file, not its path.** Windows overwrites `Transcoded*` too. A COM method
+- **A stopped run removes only the files in `$made`** (its own, before any change) and says "no setting was changed".
+- **Spotlight = the picture's folder, nothing else** (`Test-SpotlightPicture`, below the real LocalAppData and Windows
+  folders, `MicrosoftWindows.Client.CBS_*`). Measured on two Windows 10 22H2 PCs: `BackgroundType` was absent, so 3 is
+  no required sign. `EnabledState` can be a leftover. `IDesktopWallpaper` with Spotlight on, Windows 11 and other
+  builds are not measured: the branch ignores its answers and the snapshot keeps them. Every other refusal says
+  that the cause is unknown.
+- **A background snapshot is a copy of the file, not its path.** Windows overwrites `Transcoded*` too, and nothing
+  proves that such a file belongs to a missing picture: that is refused. A COM method
   passes an `int[]` as a SAFEARRAY, so `GetMonitorRECT` takes a struct, and `IDesktopWallpaper` must list its
   methods in order.
 - **desktop.ps1:** the Slovak language is never MOVED to first place (that could change the display language). The

@@ -77,8 +77,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    `run-settings.sh` itself checks that line: exit 2 = nothing was sent; **exit 3 or anything else = UNKNOWN**, so
    look at the PC before running it again.
    **`... cannot be used (...)`** means that the snapshot or wallpaper folder was already there but is not safely
-   ours (a link, a file, another owner or other rights). Nothing was changed. Do not delete, repair or trust it:
-   show it to the owner. Folders from older scripts (`%ProgramData%\remoteos-shop-pc` and
+   ours (a link, a file, another owner or other rights). No setting was changed. Do not delete, repair or trust it:
+   show it to the owner. A run that stops before its first change removes the files it made itself; a
+   `left behind: <path>` line names one it could not remove. Folders from older scripts (`%ProgramData%\remoteos-shop-pc` and
    `%ProgramData%\remoteos-shop-background`) are no longer used. Leave them, and never restore values from them.
    It sets: High performance, no idle sleep or hibernation, WSearch/SysMain/DiagTrack off, no OneDrive or Edge
    autostart, Edge background off, no animations or transparency (`VisualFXSetting` alone changes only the
@@ -161,8 +162,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 
    `set-autologon.sh` accepts only that key (its own known_hosts, `StrictHostKeyChecking=yes`). `check` changes
    nothing: it proves the SSH login and prints the password dates, the expiry, the policy's maximum password
-   age, "User may change password" and Winlogon. It must end with `RESULT: OK check`. The
-   `STATE ...: not changed by this run` lines are only about that run. When the automatic sign-in is on for the
+   age, "User may change password" and Winlogon. It must end with `RESULT: OK check`. It
+   shows only the state **now**: it cannot tell whether an earlier run changed the password. When the automatic sign-in is on for the
    account, `check` also asks Windows once whether it accepts the stored secret (a wrong one counts as one bad
    sign-in, so do not repeat it needlessly). If it does not, `check` ends with `RESULT: FAILED` and a `WARNING`:
    SSH works, but do not restart the PC before `signin` (or a `-signin` mode) ends with OK. If the host key does not
@@ -171,8 +172,10 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    NOT prove that it was. First check what depends on it: services and tasks with their own account, IIS pools, COM
    `RunAs`, EFS files, and how the cash register software runs. Ask for the CURRENT and the NEW password in ONE
    form that says which is which (`secret request --ttl 3600 <SHOP>_SUCASNE <SHOP>_NOVE`, no `--persist`). Never
-   read the owner's own password list, and never ask a peer for a value. Run the change BEFORE step 10. Use the
-   mode table below: a mode ending in `-signin` **only with the sign-in OK from step 2**, else the plain one.
+   read the owner's own password list, and never ask a peer for a value. Run the change BEFORE step 10.
+   **Record a check right before each change or reset** (also before each retry): run `check`, and save its whole
+   `STATE PasswordLastSet: now ...` line in the PC's private file on dev1. After an UNKNOWN, only that line can
+   show whether the password changed. Without it the password stays UNKNOWN. Use the mode table below: a mode ending in `-signin` **only with the sign-in OK from step 2**, else the plain one.
    - **The current password is known:** `change-signin` (or `change`).
    - **"User may not change password" is on:** `check` shows it, and the plain change refuses with nothing
      changed. Tell the owner BEFORE asking for his OK that the setting can stay off for good, **even when the
@@ -186,7 +189,10 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      may be lost. Only with his OK for that PC use `reset-signin` (or `reset`). It needs no unlock.
    - The automatic sign-in is already on, **or may be on** (Winlogon names this account with a domain that is not
      this computer, e.g. its name from before a rename): a password-only mode is refused, because it would leave
-     the old secret, and `check` does not end with OK. Do not restart. With the sign-in OK use the `-signin` mode.
+     the old secret, and `check` does not end with OK. Do not restart. If it **may be**
+     on, first show the owner privately which account and domain Winlogon names, confirm that `<account>` is the
+     one that should sign in, and get his OK: `signin` and every `-signin` mode replace that setting. Then use
+     the `-signin` mode.
 10. **Old accounts.** List the enabled local accounts, the administrators (`net localgroup Administrators`:
     `Get-LocalGroupMember` fails on an orphaned SID), and what runs as each account (services, tasks). Show the
     owner privately each account that is not `<account>`, and remove it only after he says yes to that account.
@@ -212,9 +218,18 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 14. **Background** (after the rename and its restart, so the default text is the new name). The shop type comes
     from the owner: a type with its own wallpaper keeps it, so skip this step. Any other type gets black with the
     shop code: `run-settings.sh <machine> background`, or with the text as the last argument. Nothing else
-    ever sets it. First it copies the old picture, and Windows' own copy of it, into the
-    snapshot folder. A slideshow, a different background per monitor, or a picture that is gone stops it with
-    nothing changed: ask the owner. It draws a PNG at the primary screen's real resolution and saves it under a
+    ever sets it. First it copies the old picture, and Windows' own `Transcoded*` files, into
+    the snapshot folder. A changing background, different backgrounds on the screens, a missing picture (a
+    `Transcoded*` file does not prove that it is a copy of it) or an error of the Windows API stops it, with no
+    setting changed. It then says that the **cause is unknown**: it can also be a Spotlight that it does not
+    recognise. Ask the owner; do not call it a slideshow.
+    **Windows Spotlight** is replaced, whatever that API answers, but only when the current picture is in one of
+    the two folders below the real LocalAppData and Windows folders that Spotlight was seen to use. The snapshot
+    keeps `mode: spotlight`, the registry values and the API's answers, and the picture if it can be copied. **The
+    exact picture may not be restorable** (the `NOTE` says so). Measured on two Windows 10 PCs (22H2): the picture
+    was in those folders (one PC each) and `BackgroundType` was absent. `EnabledState` and the policy were read
+    only after a change, so they prove nothing, and `EnabledState`=1 alone never counts. What the API answers with
+    Spotlight on is not measured. Windows 11 and other builds are not measured either. It draws a PNG at the primary screen's real resolution and saves it under a
     new name (earlier ones stay) in `%ProgramData%\remoteos-shop-pc-wallpaper\`, which only Administrators and
     SYSTEM can write to. Black stays as the
     desktop color under it, and Windows Spotlight on the desktop is turned off, so it cannot bring a picture
@@ -257,9 +272,19 @@ python3 "$A" secret exec <SHOP>_NOVE -- "$S" signin <ip> <account> "$K" <SHOP>_N
 |---|---|---|
 | 0 | `RESULT: OK <mode>` | Done and read back. Read any `WARNING` or `NOTE` line too. |
 | 1 | `RESULT: REFUSED` | This run changed nothing; the line above says why. |
-| 1 | `RESULT: REFUSED`, `another run is active` | **The state is UNKNOWN:** the other run may be changing it. Do not restart. Wait until it ends, then run `check`. |
+| 1 | `RESULT: REFUSED`, `another run is active` | **The state is UNKNOWN:** REFUSED is only about this run; the other one may be changing it. Do not restart. Wait until it ends, then do the same as for exit 3. |
 | 1 | `RESULT: REFUSED`, `the lock ... cannot be trusted` | Another account may have made the lock. The state is UNKNOWN: do not restart, tell the owner. |
 | 1 | `RESULT: FAILED` | Read the stage and every `STATE` line: some steps may be done. |
 | 2 | (the wrapper refused) | Nothing was sent: fix the arguments, the names or the host key file. |
-| 3 | `state UNKNOWN` | The PC gave no result: the password may have changed, **or may still change**, because the script can still be running there. Do not retry or restart. **Wait 2 minutes** (a run that is only starting does not have the lock yet), then run `check`. **Only a `check` that got the lock counts:** it prints `STATE PasswordLastSet: now ...`. One that says `another run is active` does not, and neither does reading the values over MCP. A `NOTE` about a lock that was not released means that an earlier run was killed: compare `PasswordLastSet` before doing anything. |
+| 3 | `state UNKNOWN` | The PC gave no result: the password may have changed, **or may still change**, because the script can still be running there. Do not retry or restart. **Wait 2 minutes:** a run that is only starting does not have the lock yet. That is a practical margin, not proof. If the PC slept or was heavily loaded, also confirm over MCP that no earlier SSH PowerShell is left (the command is below the table; it looks for `-EncodedCommand`). Then run `check`. **Only a `check` that got the lock counts:** it prints `STATE PasswordLastSet: now ...`. One that says `another run is active` does not. **Compare that `now` with the recorded check** (step 9): another time = the password was changed since then; the same time = it had not changed when this check ran. **Without a recorded check the password stays UNKNOWN:** ask the owner, do not guess and do not reset it to find out. A `NOTE` about a lock that was not released means that a run was killed. A missing `NOTE` proves nothing: Windows normally removes a killed run's lock. |
 | anything else | any, or none | Also UNKNOWN: do the same. `secret exec` holds back the output until the end and has its own exit codes 1 and 2, so 1 or 2 **without** a `RESULT:` or `REFUSED` line is UNKNOWN too. |
+
+The PowerShell processes that an SSH run can have left (read only, no command lines shown; `$PID` leaves out
+the Shell's own one, whose command line holds this text). None listed = none
+left. The agent's own update can be listed too, so look at the start time, and never stop one to find out:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+    Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match '-EncodedCommand' } |
+    Select-Object ProcessId, ParentProcessId, CreationDate
+```
