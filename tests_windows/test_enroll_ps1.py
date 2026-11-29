@@ -230,12 +230,15 @@ def test_an_elevated_run_hands_the_key_and_the_ring_to_the_installer_only(tmp_pa
     log = tmp_path / "install.log"
     got = _ps(tmp_path, f"""
 $EnrollUrl = 'https://enroll.example/enroll/'
+$env:REMOTEOS_MCP_REF = 'dev'; $env:REMOTEOS_MCP_RING = 'canary'
 $code = Invoke-RemoteOSEnrolledInstall -InstallerPath {_q(installer)} -LogPath {_q(log)} -Ref 'dev' `
     -Ring 'canary' -AuthKey 'dummykey1'
-@{{ code = $code; left = [bool]($env:REMOTEOS_MCP_AUTH_KEY -or $env:REMOTEOS_MCP_RING);
+@{{ code = $code; left = [bool]($env:REMOTEOS_MCP_AUTH_KEY -or $env:REMOTEOS_ENROLL)
+   retry = "$env:REMOTEOS_MCP_REF $env:REMOTEOS_MCP_RING"
    log = [string](Get-Content -LiteralPath {_q(log)} -Raw) }} | ConvertTo-Json -Compress
 """)
     assert got["code"] == 0 and got["left"] is False
+    assert got["retry"] == "dev canary"  # pasting the line again after a failure keeps the caller's choice
     assert "key=dummykey1 ring=canary" in got["log"]
 
 

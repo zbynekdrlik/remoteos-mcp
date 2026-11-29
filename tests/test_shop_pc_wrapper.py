@@ -11,8 +11,10 @@ import base64
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -72,7 +74,7 @@ class Box:
                               env={**base, **env}, stdin=subprocess.DEVNULL)
 
     def mode(self, mode: str, *names: str, **env: str) -> subprocess.CompletedProcess:
-        return self.run(mode, IP, ACCOUNT, str(self.key), *names, **{"CUR": CURRENT, "NEXT": NEW, **env})
+        return self.run(mode, IP, ACCOUNT, str(self.key), *names, **{"T_SUCASNE": CURRENT, "T_NOVE": NEW, **env})
 
     @property
     def call(self) -> dict | None:
@@ -91,13 +93,13 @@ def _b64(text: str) -> str:
 
 MODES = [
     ("check", (), "-", "-"),
-    ("signin", ("CUR",), _b64(CURRENT), "-"),
-    ("change", ("CUR", "NEXT"), _b64(CURRENT), _b64(NEW)),
-    ("change-unlock", ("CUR", "NEXT"), _b64(CURRENT), _b64(NEW)),
-    ("change-signin", ("CUR", "NEXT"), _b64(CURRENT), _b64(NEW)),
-    ("change-unlock-signin", ("CUR", "NEXT"), _b64(CURRENT), _b64(NEW)),
-    ("reset", ("-", "NEXT"), "-", _b64(NEW)),
-    ("reset-signin", ("-", "NEXT"), "-", _b64(NEW)),
+    ("signin", ("T_SUCASNE",), _b64(CURRENT), "-"),
+    ("change", ("T_SUCASNE", "T_NOVE"), _b64(CURRENT), _b64(NEW)),
+    ("change-unlock", ("T_SUCASNE", "T_NOVE"), _b64(CURRENT), _b64(NEW)),
+    ("change-signin", ("T_SUCASNE", "T_NOVE"), _b64(CURRENT), _b64(NEW)),
+    ("change-unlock-signin", ("T_SUCASNE", "T_NOVE"), _b64(CURRENT), _b64(NEW)),
+    ("reset", ("-", "T_NOVE"), "-", _b64(NEW)),
+    ("reset-signin", ("-", "T_NOVE"), "-", _b64(NEW)),
 ]
 
 
@@ -119,7 +121,7 @@ def test_no_password_is_in_the_argv_the_environment_or_the_output(box, mode, nam
     seen = json.dumps(box.call["argv"]) + json.dumps(box.call["env"]) + result.stdout + result.stderr
     for secret in (CURRENT, NEW):
         assert secret not in seen and _b64(secret) not in seen and json.dumps(secret)[1:-1] not in seen
-    assert "CUR" not in box.call["env"] and "NEXT" not in box.call["env"]
+    assert "T_SUCASNE" not in box.call["env"] and "T_NOVE" not in box.call["env"]
 
 
 def test_the_remote_command_fits_cmd_exe(box):
@@ -132,35 +134,54 @@ def test_the_remote_command_fits_cmd_exe(box):
 @pytest.mark.parametrize("name", ["-", "1", "@", "*", "#", "?", "$", "!", "_x-y", "a b", "a[0]", "", "é", "x=1",
                                   "a[$(touch pwned)]"])
 def test_only_a_plain_variable_name_is_taken(box, name):
-    for args in [("change", name, "NEXT"), ("change", "CUR", name), ("signin", name), ("reset", "-", name)]:
+    for args in [("change", name, "T_NOVE"), ("change", "T_SUCASNE", name), ("signin", name), ("reset", "-", name)]:
         result = box.mode(*args)
         assert result.returncode == 2, (args, result.stdout, result.stderr)
         assert "nothing was sent" in result.stderr
     assert box.call is None
 
 
-# What the script sets itself, what bash computes, and what every process has anyway
-@pytest.mark.parametrize("name", ["new", "cur", "unlock", "mode", "ip", "account", "name", "value", "work", "script",
-                                  "RANDOM", "BASH_VERSION", "SECONDS", "BASHPID", "IFS", "PATH", "HOME", "PWD", "_"])
+# What the script sets itself, what bash computes, and what a session has: even an exported one is refused
+@pytest.mark.parametrize("name", ["new", "cur", "unlock", "mode", "ip", "account", "value", "work", "script", "REPLY",
+                                  "RANDOM", "BASH_VERSION", "IFS", "PATH", "HOME", "_", "TMUX", "SSH_AUTH_SOCK",
+                                  "SOME_API_TOKEN", "_NOVE", "T_nove"])
 def test_a_shell_or_session_variable_is_never_sent_as_a_password(box, name):
-    result = box.mode("change", "CUR", name)
-    assert result.returncode == 2, result.stdout + result.stderr
+    exported = {} if name in ("PATH", "HOME", "_") else {name: "exported-value"}
+    for names in (("T_SUCASNE", name), (name, "T_NOVE")):
+        result = box.mode("change", *names, **exported)
+        assert result.returncode == 2, result.stdout + result.stderr
     assert box.call is None
 
 
-@pytest.mark.parametrize("name", ["new", "unlock", "mode", "work", "value", "REPLY"])
-def test_a_secret_with_the_name_of_a_script_variable_sends_its_own_value(box, name):
+def test_a_new_password_is_never_taken_from_the_name_of_the_current_one(box):
+    for args in (("change", "T_NOVE", "T_SUCASNE"), ("reset", "-", "T_SUCASNE")):
+        assert box.mode(*args).returncode == 2
+    assert box.call is None
+
+
+def test_the_value_comes_from_the_start_environment_only(box):
+    # ${!name} would also resolve bash's own parameters and the script's variables
+    source = SCRIPT.read_text()
+    assert "/proc/$$/environ" in source and not re.search(r"(?m)^[^#\n]*\$\{!", source)
+
+
+def test_shell_tracing_never_shows_a_password(box):
     box.answers("RESULT: OK change\n")
-    result = box.run("change", IP, ACCOUNT, str(box.key), "CUR", name, **{"CUR": CURRENT, name: NEW})
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert box.call["stdin"].split("\n")[4] == _b64(NEW)
+    result = box.mode("change", "T_SUCASNE", "T_NOVE", SHELLOPTS="xtrace:verbose")
+    assert result.returncode == 0
+    for secret in (CURRENT, NEW):
+        assert secret not in result.stderr and _b64(secret) not in result.stderr
+    assert "New-" not in result.stderr and "Old " not in result.stderr
+
+
+C, N = "T_SUCASNE", "T_NOVE"
 
 
 @pytest.mark.parametrize("args", [
-    (), ("change",), ("CUR", "unlock"), ("change", "CUR"), ("change", "CUR", ""), ("change", "CUR", "NEXT", "unlock"),
-    ("change", "", "NEXT"), ("change", "-", "NEXT"), ("signin",), ("signin", "-"), ("signin", "CUR", "NEXT"),
-    ("reset", "NEXT"), ("reset", "CUR", "NEXT"), ("reset", "-", "-"), ("check", "CUR"), ("unlock", "CUR", "NEXT"),
-    ("Change", "CUR", "NEXT"), ("reset-unlock", "-", "NEXT"), ("signin-change", "CUR", "NEXT"),
+    (), ("change",), (C, "unlock"), ("change", C), ("change", C, ""), ("change", C, N, "unlock"), ("change", "", N),
+    ("change", "-", N), ("signin",), ("signin", "-"), ("signin", C, N), ("reset", N), ("reset", C, N),
+    ("reset", "-", "-"), ("check", C), ("unlock", C, N), ("Change", C, N), ("reset-unlock", "-", N),
+    ("signin-change", C, N),
 ])
 def test_wrong_arguments_are_refused_before_any_connection(box, args):
     result = box.mode(*args) if args else box.run()
@@ -169,10 +190,10 @@ def test_wrong_arguments_are_refused_before_any_connection(box, args):
 
 
 @pytest.mark.parametrize(("mode", "names", "env"), [
-    ("signin", ("CUR",), {"CUR": ""}), ("change", ("CUR", "NEXT"), {"NEXT": ""}),
-    ("change", ("CUR", "NEXT"), {"NEXT": CURRENT}), ("change", ("CUR", "CUR"), {}),
-    ("change", ("CUR", "NEXT"), {"NEXT": "two\nlines"}), ("reset", ("-", "NEXT"), {"NEXT": "tail\r"}),
-    ("reset", ("-", "MISSING"), {}), ("reset", ("-", "NEXT"), {"NEXT": "x" * 128}),
+    ("signin", ("T_SUCASNE",), {"T_SUCASNE": ""}), ("change", ("T_SUCASNE", "T_NOVE"), {"T_NOVE": ""}),
+    ("change", ("T_SUCASNE", "T_NOVE"), {"T_NOVE": CURRENT}), ("change", ("T_SUCASNE", "T_SUCASNE"), {}),
+    ("change", ("T_SUCASNE", "T_NOVE"), {"T_NOVE": "two\nlines"}), ("reset", ("-", "T_NOVE"), {"T_NOVE": "tail\r"}),
+    ("reset", ("-", "MISSING"), {}), ("reset", ("-", "T_NOVE"), {"T_NOVE": "x" * 128}),
 ])
 def test_an_empty_same_multi_line_or_missing_value_is_refused(box, mode, names, env):
     result = box.mode(mode, *names, **env)
@@ -195,7 +216,7 @@ def test_a_bad_address_or_account_is_refused(box, ip, account):
 ])
 def test_the_host_key_file_must_hold_exactly_one_ed25519_key(box, text):
     box.key.write_text(text)
-    result = box.mode("change", "CUR", "NEXT")
+    result = box.mode("change", "T_SUCASNE", "T_NOVE")
     assert result.returncode == 2 and box.call is None and "host key" in result.stderr
 
 
@@ -210,30 +231,39 @@ def test_ssh_accepts_only_the_given_host_key(box):
     assert box.call["known_hosts"] == f"shop-pc {HOST_KEY}\n"
     argv = box.call["argv"]
     assert f"{ACCOUNT}@{IP}" in argv and "accept-new" not in " ".join(argv)
-    # What the real ssh client makes of these options (-G only prints them, it never connects)
-    parsed = subprocess.run(["/usr/bin/ssh", "-G", *argv], capture_output=True, text=True, timeout=30)
+    # What the real ssh client makes of these options against a hostile config (-G only prints, it never connects)
+    config = box.tmp / "config"
+    config.write_text(
+        "Host *\n StrictHostKeyChecking no\n UserKnownHostsFile /hostile\n GlobalKnownHostsFile /hostile\n"
+        " KnownHostsCommand /bin/hostile\n VerifyHostKeyDNS yes\n UpdateHostKeys yes\n HostKeyAlias hostile\n"
+        " ControlMaster auto\n ControlPath /hostile\n ForwardAgent yes\n HostKeyAlgorithms ssh-rsa\n"
+        " BatchMode no\n LogLevel QUIET\n")
+    parsed = subprocess.run(["/usr/bin/ssh", "-F", str(config), "-G", *argv], capture_output=True, text=True,
+                            timeout=30)
     assert parsed.returncode == 0, parsed.stderr
     options = dict(line.split(" ", 1) for line in parsed.stdout.splitlines() if " " in line)
     expected = {
         "stricthostkeychecking": "true", "globalknownhostsfile": "/dev/null", "hostkeyalias": "shop-pc",
         "userknownhostsfile": box.call["known_hosts_path"], "hostkeyalgorithms": "ssh-ed25519",
         "updatehostkeys": "false", "batchmode": "yes", "controlmaster": "false", "verifyhostkeydns": "false",
+        "forwardagent": "no", "loglevel": "INFO",
     }
     assert {key: options.get(key) for key in expected} == expected
     assert options.get("controlpath", "none") == "none"
     assert options.get("knownhostscommand", "none") == "none"
+    assert "hostile" not in parsed.stdout
 
 
 def test_the_work_directory_is_removed(box):
     box.answers("RESULT: FAILED\n", rc=1)
-    box.mode("change", "CUR", "NEXT")
+    box.mode("change", "T_SUCASNE", "T_NOVE")
     assert box.call is not None and list(box.tmp.iterdir()) == []
 
 
 def test_ssh_errors_are_shown_and_only_the_clixml_is_left_out(box):
     clixml = '#< CLIXML\r\n<Objs Version="1.1.0.1"><Obj S="progress">hidden</Obj></Objs>'
     box.answers("", rc=255, err=clixml + "Host key verification failed.\r\nConnection refused\n")
-    result = box.mode("change", "CUR", "NEXT")
+    result = box.mode("change", "T_SUCASNE", "T_NOVE")
     assert "Host key verification failed." in result.stderr and "Connection refused" in result.stderr
     assert "CLIXML" not in result.stderr and "Objs" not in result.stderr and "hidden" not in result.stderr
     assert "state UNKNOWN" in result.stderr and "255" in result.stderr and result.returncode == 3
@@ -255,7 +285,7 @@ UNKNOWN = [
 @pytest.mark.parametrize(("out", "rc"), UNKNOWN)
 def test_without_the_matching_final_marker_the_state_is_unknown(box, out, rc):
     box.answers(out, rc=rc)
-    result = box.mode("change", "CUR", "NEXT")
+    result = box.mode("change", "T_SUCASNE", "T_NOVE")
     assert result.returncode == 3
     for what in ("state UNKNOWN", "PasswordLastSet", "User may change password", "Winlogon"):
         assert what in result.stderr
@@ -264,15 +294,67 @@ def test_without_the_matching_final_marker_the_state_is_unknown(box, out, rc):
 @pytest.mark.parametrize("marker", ["RESULT: FAILED", "RESULT: REFUSED"])
 def test_a_failure_the_pc_reported_keeps_its_own_state_lines(box, marker):
     box.answers(f"STATE password: CHANGED\r\n{marker}\r\n\r\n", rc=1)
-    result = box.mode("change", "CUR", "NEXT")
+    result = box.mode("change", "T_SUCASNE", "T_NOVE")
     assert result.returncode == 1
     assert "STATE password: CHANGED" in result.stdout and "UNKNOWN" not in result.stderr
 
 
 def test_a_timeout_is_unknown_and_says_so(box):
     box.tool("timeout", FAKE_TIMEOUT)
-    result = box.mode("change", "CUR", "NEXT")
+    result = box.mode("change", "T_SUCASNE", "T_NOVE")
     assert result.returncode == 3 and "state UNKNOWN" in result.stderr and "time limit" in result.stderr
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_signal_after_sending_stops_ssh_and_says_unknown(box, number):
+    box.tool("ssh", f"""#!{sys.executable}
+import os, sys, time
+sys.stdin.read()
+open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sent"), "w").write(str(os.getpid()))
+time.sleep(60)
+""")
+    sent = box.bin / "sent"
+    process = subprocess.Popen(
+        ["bash", str(SCRIPT), "change", IP, ACCOUNT, str(box.key), "T_SUCASNE", "T_NOVE"], text=True,
+        env={"PATH": f"{box.bin}:/usr/bin:/bin", "HOME": str(box.tmp), "TMPDIR": str(box.tmp),
+             "T_SUCASNE": CURRENT, "T_NOVE": NEW},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 20
+        while not (sent.exists() and sent.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        process.send_signal(number)
+        _, err = process.communicate(timeout=20)
+    finally:
+        process.kill()
+    assert process.returncode == 3 and "state UNKNOWN" in err, err
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(sent.read_text()), 0)
+    assert list(box.tmp.iterdir()) == []
+
+
+def test_lost_output_is_unknown_never_a_result_of_the_pc(box):
+    box.answers("RESULT: OK change\n")
+    command = f'bash "{SCRIPT}" change {IP} {ACCOUNT} "{box.key}" T_SUCASNE T_NOVE'
+    env = {"PATH": f"{box.bin}:/usr/bin:/bin", "HOME": str(box.tmp), "TMPDIR": str(box.tmp),
+           "T_SUCASNE": CURRENT, "T_NOVE": NEW}
+    for redirect in ("> /dev/full", ">&-"):
+        result = subprocess.run(["bash", "-c", f"{command} {redirect}"], capture_output=True, text=True, env=env,
+                                timeout=60, stdin=subprocess.DEVNULL)
+        assert result.returncode == 3 and "state UNKNOWN" in result.stderr, (redirect, result.stderr)
+    reader, writer = os.pipe()
+    os.close(reader)  # the reader of the output is gone
+    result = subprocess.run(["bash", "-c", command], stdout=writer, stderr=subprocess.PIPE, text=True, env=env,
+                            timeout=60, stdin=subprocess.DEVNULL)
+    os.close(writer)
+    assert result.returncode == 3 and "state UNKNOWN" in result.stderr
+
+
+@pytest.mark.parametrize("tool", ["mktemp", "base64", "iconv"])
+def test_a_local_failure_before_sending_says_that_nothing_was_sent(box, tool):
+    box.tool(tool, "#!/bin/sh\nexit 1\n")
+    result = box.mode("change", "T_SUCASNE", "T_NOVE")
+    assert result.returncode == 2 and "nothing was sent" in result.stderr and box.call is None
 
 
 def test_the_wrapper_is_executable():

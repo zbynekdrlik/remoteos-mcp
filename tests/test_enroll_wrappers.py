@@ -164,7 +164,7 @@ def test_enroll_ps1_decides_with_install_ps1_s_own_checks(name):
 
 
 def test_enroll_ps1_takes_the_key_and_the_relaunch_mark_out_of_the_environment_first():
-    source = (ROOT / "enroll.ps1").read_text()
-    first_run = source.index("$enrollExit = Invoke-RemoteOSEnroll ")
+    flow = (ROOT / "enroll.ps1").read_text().split("# The flow, last", 1)[1]
+    before_run = flow.split("$enrollExit = Invoke-RemoteOSEnroll ", 1)[0]
     for name in ("REMOTEOS_MCP_AUTH_KEY", "REMOTEOS_MCP_RELAUNCHED"):
-        assert source.rindex(f"Remove-Item Env:{name} -ErrorAction SilentlyContinue", 0, first_run) < first_run
+        assert f"Remove-Item Env:{name} -ErrorAction SilentlyContinue" in before_run

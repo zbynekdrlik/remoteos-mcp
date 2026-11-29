@@ -156,6 +156,7 @@ def test_the_snapshot_holds_the_old_values_and_the_absent_ones(pc):
     assert [(task["name"], task["state"]) for task in snapshot["tasks"]] == [("OneDrive Reporting", "Ready")]
     assert snapshot["activeScheme"] == "381b4222-f694-41f0-9685-ff5bb260df2e"
     assert len(snapshot["power"]) == 8 and all(entry["seconds"] == 1800 for entry in snapshot["power"])
+    assert 0x1014 in [entry["action"] for entry in snapshot["animations"]]  # the selection fade
     assert snapshot["animations"] and all(entry["on"] for entry in snapshot["animations"])
     assert snapshot["hiberfil"] is False
 
@@ -189,6 +190,8 @@ def test_nothing_changes_when_the_snapshot_fails(pc, breaks):
     ("function Set-Service { throw 'denied' }\n", "WSearch"),
     ("function Stop-Service { }\n", "SysMain"),
     ("function Disable-ScheduledTask { }\n", "OneDrive Reporting"),
+    ("function Disable-ScheduledTask { $global:Tasks[0].State = 'Disabled'; throw (New-Object Exception '') }\n",
+     "OneDrive Reporting"),
     ("function Disable-ScheduledTask { throw 'denied' }\n", "OneDrive Reporting"),
     ("function New-ItemProperty { throw 'denied' }\n", "EnableFeeds"),
     ("function New-ItemProperty { }\n", "VisualFXSetting"),
@@ -207,6 +210,15 @@ def test_any_failure_is_listed_and_exits_1(pc, breaks, says):
 def test_an_autostart_entry_is_called_removed_only_when_it_is_gone(pc, remove):
     code, out = pc.run(f"function Remove-ItemProperty {{ {remove} }}\n")
     assert code == 1 and "removed autostart" not in out and "OneDrive" in pc.run_names()
+
+
+def test_the_snapshot_holds_the_services_that_a_forced_stop_also_stops(pc):
+    code, out = pc.run("$global:Services['SysMain'] | Add-Member NoteProperty DependentServices "
+                       "@([pscustomobject]@{ Name = 'Child'; Status = 'Running'; StartType = 'Manual' })\n")
+    assert code == 0, out
+    services = {entry["name"]: entry for entry in pc.snapshot()["services"]}
+    assert services["SysMain"]["dependents"] == [{"name": "Child", "status": "Running", "startType": "Manual"}]
+    assert services["WSearch"]["dependents"] == []
 
 
 def test_a_missing_service_is_already_off(pc):
@@ -249,6 +261,7 @@ Add-Type -Namespace T -Name Spi -MemberDefinition '[DllImport("user32.dll", SetL
 public static extern bool SystemParametersInfoW(uint a, uint p, IntPtr v, uint w);'
 $get = 0x1042; $set = 0x1043
 $was = [ShopPcSystem]::Animation($get)
+$existed = Test-Path {q(key)}
 $old = (Get-ItemProperty {q(key)} -ErrorAction SilentlyContinue).VisualFXSetting
 try {{
     if (-not [T.Spi]::SystemParametersInfoW($set, 0, [IntPtr]1, 0)) {{ throw 'cannot turn it on' }}
@@ -259,7 +272,8 @@ try {{
     $native = [ShopPcSystem]::Animation($get)
 }} finally {{
     [void][T.Spi]::SystemParametersInfoW($set, 0, [IntPtr][int]$was, 1)
-    if ($null -eq $old) {{ Remove-ItemProperty {q(key)} VisualFXSetting }}
+    if (-not $existed) {{ Remove-Item {q(key)} }}
+    elseif ($null -eq $old) {{ Remove-ItemProperty {q(key)} VisualFXSetting }}
     else {{ New-ItemProperty {q(key)} VisualFXSetting -Value $old -PropertyType DWord -Force | Out-Null }}
 }}
 "$value $native $([ShopPcSystem]::Animation($get) -eq $was)"

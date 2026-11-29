@@ -28,6 +28,11 @@ def b64(text: str) -> str:
     return base64.b64encode(text.encode()).decode()
 
 
+def core(password: str) -> str:
+    """The random ASCII end of a test password: the output's code page cannot change it (cp437 has no ž)."""
+    return password[-16:]
+
+
 def new_password() -> str:
     return "Aa1!ž" + secrets.token_hex(8)
 
@@ -151,12 +156,16 @@ class Account:
     def __init__(self) -> None:
         self.name = "rmtest" + secrets.token_hex(4)
         self.password = new_password()
+        self._create()
+
+    def _create(self) -> None:
         powershell(
             "$ErrorActionPreference='Stop'; $s = New-Object Security.SecureString; "
             "foreach ($c in [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:PW_B64)).ToCharArray())"
             " { $s.AppendChar($c) }; "
             f"New-LocalUser -Name {self.name} -Password $s -PasswordNeverExpires | Out-Null; "
-            f"Add-LocalGroupMember -SID S-1-5-32-544 -Member {self.name}", PW_B64=b64(self.password))
+            f"try {{ Add-LocalGroupMember -SID S-1-5-32-544 -Member {self.name} }} "
+            f"catch {{ Remove-LocalUser -Name {self.name}; throw }}", PW_B64=b64(self.password))
 
     def lock_flag(self) -> None:
         powershell(f"$ErrorActionPreference='Stop'; Set-LocalUser {self.name} -UserMayChangePassword $false")

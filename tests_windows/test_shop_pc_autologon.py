@@ -7,6 +7,7 @@ account calls and a registry key of the test's own, so nothing of the runner cha
 
 from __future__ import annotations
 
+import os
 import secrets
 import winreg
 
@@ -17,6 +18,7 @@ from shop_pc_harness import (
     Account,
     LsaSecret,
     b64,
+    core,
     new_password,
     powershell,
     read_values,
@@ -33,7 +35,7 @@ def _run(account: str, mode: str, current: str | None = None, new: str | None = 
     code, out, err = run_piped(kwargs.pop("script", SCRIPT), lines, **kwargs)
     for secret in (current, new):
         if secret:
-            assert secret not in out + err and b64(secret) not in out + err
+            assert core(secret) not in out + err and b64(secret) not in out + err
     return code, out
 
 
@@ -59,8 +61,10 @@ def machine():
         lsa.write(None)
         yield lsa
     finally:
-        write_values(winreg.HKEY_LOCAL_MACHINE, WINLOGON, before)
-        lsa.write(secret)
+        try:
+            write_values(winreg.HKEY_LOCAL_MACHINE, WINLOGON, before)
+        finally:
+            lsa.write(secret)
     assert read_values(winreg.HKEY_LOCAL_MACHINE, WINLOGON, VALUES) == before and lsa.read() == secret
 
 
@@ -127,6 +131,24 @@ def test_reset_needs_no_current_password_and_no_unlock(account, machine, signin)
         _signin_is_on(account, machine, new)
 
 
+def test_check_tells_whether_windows_accepts_the_stored_secret(account, machine):
+    assert _run(account.name, "signin", account.password)[0] == 0
+    code, out = _run(account.name, "check")
+    assert code == 0 and "Windows accepts the stored sign-in secret" in out, out
+    machine.write(new_password().encode("utf-16-le"))  # as after a change that ended before the store
+    code, out = _run(account.name, "check")
+    assert code == 1 and "do not restart" in out and out.rstrip().endswith("RESULT: FAILED"), out
+    machine.write(None)
+    code, out = _run(account.name, "check")
+    assert code == 1 and "do not restart" in out, out
+
+
+def test_the_list_of_other_enabled_administrators(account):
+    source = SCRIPT[SCRIPT.index("Add-Type -TypeDefinition"):SCRIPT.index("\n'@") + 3]
+    sids = powershell(f"$ErrorActionPreference='Stop'\n{source}\n[ShopPcAccount]::AdministratorSids() -join ' '")
+    assert powershell(f"(Get-LocalUser {account.name}).SID.Value") in sids.split()
+
+
 def test_a_wrong_current_password_changes_nothing(account, machine):
     code, out = _run(account.name, "change-signin", new_password(), new_password())
     assert code == 1 and "REFUSED" in out and "nothing was changed" in out
@@ -151,12 +173,13 @@ def test_a_password_alone_is_not_changed_under_an_automatic_sign_in(account, mac
 
 
 def test_no_password_reaches_the_powershell_event_log(account, machine):
-    """Module and script block logging on: the reset must not leave the password in events 4103/4104.
+    """Module and script block logging on: no mode may leave the password in events 4103/4104.
     The control shows that ConvertTo-SecureString does."""
     policies = r"SOFTWARE\Policies\Microsoft\Windows\PowerShell"
     existed = powershell(f"Test-Path 'HKLM:\\{policies}'") == "True"
     assert not existed, "the runner already has a PowerShell policy: this test would overwrite it"
-    new, control = new_password(), "Cc3!" + secrets.token_hex(8)
+    new, changed = new_password(), new_password()
+    control, marker = "Cc3!" + secrets.token_hex(8), "Dd4!" + secrets.token_hex(8)
     try:
         powershell(f"""$ErrorActionPreference='Stop'; $p = 'HKLM:\\{policies}'
 New-Item "$p\\ModuleLogging\\ModuleNames" -Force | Out-Null; New-Item "$p\\ScriptBlockLogging" -Force | Out-Null
@@ -164,16 +187,25 @@ New-ItemProperty "$p\\ModuleLogging" EnableModuleLogging -Value 1 -PropertyType 
 New-ItemProperty "$p\\ModuleLogging\\ModuleNames" '*' -Value '*' -PropertyType String | Out-Null
 New-ItemProperty "$p\\ScriptBlockLogging" EnableScriptBlockLogging -Value 1 -PropertyType DWord | Out-Null""")
         powershell("ConvertTo-SecureString $env:CONTROL -AsPlainText -Force | Out-Null", CONTROL=control)
-        code, out = _run(account.name, "reset", None, new)
+        code, out = _run(account.name, "reset-signin", None, new)
         assert code == 0, out
+        code, out = _run(account.name, "change-signin", new, changed)
+        assert code == 0, out
+        powershell("ConvertTo-SecureString $env:MARKER -AsPlainText -Force | Out-Null", MARKER=marker)
     finally:
         powershell(f"$ErrorActionPreference='Stop'; Remove-Item 'HKLM:\\{policies}' -Recurse")
     found = powershell("""$ErrorActionPreference='Stop'
 $filter = @{ LogName='Microsoft-Windows-PowerShell/Operational'; Id=4103,4104; StartTime=(Get-Date).AddMinutes(-10) }
-$text = (Get-WinEvent -FilterHashtable $filter | ForEach-Object { $_.Message }) -join ' '
-"$($text.Contains($env:CONTROL)) $($text.Contains($env:NEWPW)) $($text.Contains($env:NEWB64))"
-""", CONTROL=control, NEWPW=new, NEWB64=b64(new))
-    assert found == "True False False"
+for ($i = 0; $i -lt 30; $i++) {  # the marker was logged last: once it is there, the earlier events are too
+    $text = (Get-WinEvent -FilterHashtable $filter | ForEach-Object { $_.Message }) -join ' '
+    if ($text.Contains($env:MARKER)) { break }
+    Start-Sleep 1
+}
+$leaks = @($env:SECRETS.Split(' ') | Where-Object { $text.Contains($_) }).Count
+"$($text.Contains($env:MARKER)) $($text.Contains($env:CONTROL)) $leaks"
+""", CONTROL=control, MARKER=marker,
+                       SECRETS=" ".join([core(account.password), core(new), core(changed), b64(new), b64(changed)]))
+    assert found == "True True 0"
 
 
 # --- a failure at each step, against fakes -------------------------------------------------------
@@ -183,7 +215,10 @@ Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic;
 public static class ShopPcAccount {
   public static Queue<int> Checks = new Queue<int>();
-  public static int ChangeResult = 0, StoreResult = 0, MatchResult = 0;
+  public static int ChangeResult = 0, StoreResult = 0, MatchResult = 0, StoredResult = 0;
+  public static string[] Admins = new string[] { "S-1-5-21-1-1" };
+  public static string[] AdministratorSids() { return Admins; }
+  public static int CheckStored(string u, string k) { return StoredResult; }
   public static bool ChangeThrows = false, StoreThrows = false;
   public static int Check(string u, string p) { return Checks.Count > 0 ? Checks.Dequeue() : 0; }
   public static int Change(string u, string o, string n) {
@@ -198,6 +233,10 @@ $global:MayChange = $true
 $global:Reads = 0
 function Get-LocalUser { param($Name)
     $global:Reads++
+    if (-not $Name) {  # all local accounts
+        [pscustomobject]@{ Name = 'someone'; Enabled = $true; SID = 'S-1-5-21-1-1' }
+        [pscustomobject]@{ Name = 'x-1322'; Enabled = $true; SID = 'S-1-5-21-1-2' }
+        return }
     [pscustomobject]@{ Name = $Name; UserMayChangePassword = $global:MayChange
                        PasswordLastSet = [datetime]'2020-01-02 03:04:05'; PasswordExpires = $null } }
 function Set-LocalUser { param($Name, $Password, $UserMayChangePassword)
@@ -297,6 +336,14 @@ def test_the_last_administrator_error_is_tolerated_with_a_note(faked, error):
     assert "NOTE" in out and "1322" in out and "now True" in out
 
 
+@pytest.mark.parametrize("error", [
+    "(New-Object InvalidOperationException 'cannot for this user')", "(New-Object Exception 'account x-1322 failed')"])
+def test_an_unnumbered_error_is_not_tolerated_while_another_administrator_is_enabled(faked, error):
+    both = "[ShopPcAccount]::Admins = 'S-1-5-21-1-1', 'S-1-5-21-1-2'\n"
+    code, out = faked.run("change-unlock", both + _put_back(error))
+    assert code == 1 and "could not be put back" in out and "only enabled administrator" not in out, out
+
+
 def test_the_setting_is_put_back_when_the_change_throws(faked):
     code, out = faked.run("change-unlock", LOCKED + "[ShopPcAccount]::ChangeThrows = $true\n")
     assert code == 1 and "stage: changing the password" in out and "now False" in out
@@ -304,9 +351,48 @@ def test_the_setting_is_put_back_when_the_change_throws(faked):
 
 def test_a_failure_after_the_change_warns_about_the_old_secret(faked):
     faked.signin_on()
-    code, out = faked.run("change-signin", "0, 1327 | % { [ShopPcAccount]::Checks.Enqueue($_) }\n")
+    code, out = faked.run("change-signin", "0, 1327 | % { [ShopPcAccount]::Checks.Enqueue($_) }\n"
+                          "[ShopPcAccount]::StoredResult = 1326\n")
     assert code == 1 and "still ON" in out and "OLD secret" in out and "do not restart" in out
     assert "was not set" not in out
+
+
+def test_no_false_warning_when_windows_still_accepts_the_stored_secret(faked):
+    faked.signin_on()
+    code, out = faked.run("change-signin", "[ShopPcAccount]::ChangeResult = 2245\n")
+    assert code == 1 and "WARNING" not in out, out
+
+
+@pytest.mark.parametrize("result", [1326, -1, -5])
+def test_a_refused_rerun_and_check_warn_about_a_secret_that_is_not_accepted(faked, result):
+    faked.signin_on()
+    stored = f"[ShopPcAccount]::StoredResult = {result}\n"
+    code, out = faked.run("change-signin", "[ShopPcAccount]::Checks.Enqueue(1326)\n" + stored)
+    assert code == 1 and out.rstrip().endswith("RESULT: REFUSED") and "do not restart" in out, out
+    code, out, _ = run_piped(faked.script, ["someone", "check", "-", "-", "END"], faked.tmp, FAKES + stored)
+    assert code == 1 and out.rstrip().endswith("RESULT: FAILED") and "do not restart" in out, out
+    assert "not changed by this run" in out
+
+
+@pytest.mark.parametrize("user", ["someone", "other"])
+def test_an_unfinished_sign_in_always_says_not_to_restart(faked, user):
+    faked.signin_on(user)
+    code, out = faked.run("signin", "function New-ItemProperty { throw 'registry broke' }\n")
+    assert code == 1 and "(LSA): stored and read back" in out and "do not restart" in out, out
+
+
+def test_a_readable_password_with_the_sign_in_on_is_a_warning(faked):
+    faked.signin_on()
+    write_values(winreg.HKEY_CURRENT_USER, faked.key, {"DefaultPassword": ("x", winreg.REG_SZ)})
+    _, out, _ = run_piped(faked.script, ["someone", "check", "-", "-", "END"], faked.tmp, FAKES)
+    assert "WARNING" in out and "readable" in out
+
+
+@pytest.mark.parametrize("user", [".\\someone", "{computer}\\someone", "\\SOMEONE"])
+def test_a_qualified_user_name_is_the_same_account(faked, user):
+    faked.signin_on(user.format(computer=os.environ["COMPUTERNAME"]))
+    code, out = faked.run("change")
+    assert code == 1 and "change-signin" in out and out.rstrip().endswith("RESULT: REFUSED"), out
 
 
 def test_another_account_s_sign_in_is_not_called_stale(faked):
@@ -349,6 +435,7 @@ def test_bad_input_is_refused_with_nothing_changed(faked, lines):
 
 
 def test_an_error_text_never_shows_a_password(faked):
+    faked.new = "Ee5!" + secrets.token_hex(8)  # ASCII: the output's code page cannot hide a leak
     code, out = faked.run("change", "[ShopPcAccount]::ChangeThrows = $true\n")  # its message holds the new password
     assert code == 1 and "change broke" in out and faked.new not in out
 
