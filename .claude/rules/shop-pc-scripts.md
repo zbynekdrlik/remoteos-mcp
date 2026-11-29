@@ -84,13 +84,24 @@ paths:
   `DefaultNotificationsSetting`, `NotificationsAllowedForUrls` (values 1, 2, ... in a subkey, REG_SZ) and
   `PasswordManagerEnabled`. EdgeUpdate's `CreateDesktopShortcutDefault` has no effect when Edge is already installed.
 - **Allowed sites = `$ShopText`, `https://host:port` only:** a policy pattern without a port matches any port. Both
-  `run-settings.sh` and optimize.ps1 check them. A site that is already in a policy list but not given stops the run
-  before any change: it is never kept or removed silently. Values `1..n` come first in `$values`, before the block.
+  `run-settings.sh` and optimize.ps1 check them. `Get-SiteConflicts` reads
+  the allowed and blocked lists of both browsers in HKLM and HKCU, compares exact text, and stops the run before any
+  change: an allowed entry that was not given, or any blocked entry when sites were given (patterns are not worked out).
+  HKCU and the blocked lists are never changed. Cloud policies and other users are not seen. Values `1..n`
+  come first in `$values`, before the block.
 - **cleanup.ps1 is apart because an app does not come back from a snapshot.** Exact names, this user only, full names
   recorded first. A package is removed only when `IsFramework` and `NonRemovable` are both a real `$false`. An
-  empty package list is an error, or every app would look removed. No new removal after 100 s: a call that
-  reaches its 180 s loses its whole answer. The protected COPY of a shortcut is what is checked, and the original
-  must still equal it. Arguments other than one profile choice can open the shop's app, so that shortcut stays.
+  empty package list is an error, or every app would look removed. No new removal after 100 s, counted from before
+  the first package list: a call that reaches its 180 s loses its whole answer. The protected COPY of a shortcut is
+  what is checked. `ShopPcFile.DeleteIfSame` compares the original with it and removes it through one handle that
+  blocks writes and renames (`FILE_FLAG_OPEN_REPARSE_POINT`: a link's target is never touched). Arguments other than one
+  profile choice can open the shop's app, so that shortcut stays.
+- **An error's message is never the flag: it can be empty.** `$readProblem` held only the message, so
+  `New-Object Exception ''` made every app look removed. Use a boolean that becomes true only after the read
+  (`$readOk`), and put the exception's type in the text.
+- **Never print an error about a browser profile.** JavaScriptSerializer's message ends with the whole input
+  (`JavaScriptString.GetDebugString`). The skill's check catches each read, prints only fixed text, exits with 1, and
+  has no `$_`. A test runs it on cut-off JSON with a marker, and another shows that the .NET error really holds it.
 - **Taskbar pins: no supported method that can be checked was found (29.11.2026), so `NOT VERIFIED`, never ok.**
   `IStartMenuPinnedList::RemoveFromList` unpins shortcuts but returns S_OK for an item that was not pinned.
   `TaskbarManager` has no unpin for another app's normal pin. `IsAppListEntryPinnedAsync` does not document
@@ -106,4 +117,6 @@ paths:
   `ShopPcAccount` / `ShopPcSystem` class defined first: the scripts skip `Add-Type` when the type exists. The registry
   goes to the test's own HKCU key. The real-account tests put Winlogon and the LSA secret back and compare them.
   cleanup.ps1's app commands are always fakes, so a real removal is unproven in CI. Its shortcuts are real `.lnk` files
-  on the test's own desktops. The skill's check of allowed sites is run from SKILL.md (`<!-- notification sites -->`).
+  on the test's own desktops. When a case reads one through the shell, Windows' shell caches can appear in the fake
+  ProgramData (`Microsoft\Windows\Caches`): only that folder is ignored. Keep each check in its own assert: pytest
+  showed the shortcut's (equal) bytes, but the list of files was what failed. The skill's check of allowed sites is run from SKILL.md (`<!-- notification sites -->`).
