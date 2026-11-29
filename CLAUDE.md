@@ -12,6 +12,7 @@ Package: `remoteos-mcp` (forked from dddabtc/winremote-mcp, MIT). GitHub: zbynek
 | Install / upgrade / redeploy on any machine | `/remoteos-install` skill |
 | Per-box updater (rings, schedulers per OS), Windows rollback trap, ProgramData wheelhouse | `.claude/rules/installers.md` (auto-loads on its `paths:`) + README "The box updates itself" |
 | Installer code (generated parts incl. the enroll wrappers + `installers/enroll-values.conf`, Linux venv layout + swap/rollback, the sudoers drop-in, the key never in a unit/argv/output, key precedence, macOS preflight/rollback, the fake-box tests) and `SelfUpgrade` | `.claude/rules/installers.md` (auto-loads on its `paths:`) |
+| A new Slovnormal shop PC (pokladňa): every step, including RustDesk, optimization, rename, password and automatic sign-in | `/slovnormal-shop-pc` skill (do ALL its steps without being asked) |
 | `.mcp.json` setup, restore after clone, add new machine | `/remoteos-mcp-config` skill |
 | Linux X11 desktop provider (session detection, xdotool/scrot backends, deploy/test) | `.claude/skills/linux-desktop` |
 | One-command onboarding: the README line (`enroll.ps1` / `enroll-linux.sh` / `enroll.sh`), `enroll-listen` + its queue + `enroll-accept` (#101), the older `remoteos-gateway enroll` quick tunnel, `REMOTEOS_ENROLL` in the installers | `.claude/rules/gateway.md` + `.claude/rules/installers.md` + README "One-command onboarding" |
