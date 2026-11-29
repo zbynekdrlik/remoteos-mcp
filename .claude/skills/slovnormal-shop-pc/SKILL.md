@@ -1,6 +1,6 @@
 ---
 name: slovnormal-shop-pc
-description: The full setup of a Slovnormal shop PC (pokladňa), from the enroll line to the checks after the restart. Use when the owner adds a new predajňa/pokladňa PC ("pridaj počítač", "link na github pre pc predajna ...") or asks whether such a PC is fully set up (RustDesk, optimization, rename, password, automatic sign-in).
+description: The full setup of a Slovnormal shop PC (pokladňa), from the enroll line to the checks after the restart. Use when the owner adds a new predajňa/pokladňa PC ("pridaj počítač", "link na github pre pc predajna ...") or asks whether such a PC is fully set up (RustDesk, old remote access, optimization, keyboard, background, browser pop-ups, rename, password, automatic sign-in).
 ---
 
 # Shop PC: the full setup
@@ -24,8 +24,10 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 - [ ] 3. Final address confirmed
 - [ ] 4. enroll-accept with the approved grants, then `allow` for manual consumers, Shell checked for each
 - [ ] 5. Health: disk, RAM, antivirus
-- [ ] 6. Optimization + clean taskbar, `RESULT: OK`
+- [ ] 5a. Leftover remote access listed to the owner, the approved ones removed and checked
+- [ ] 6. Optimization, clean taskbar and browser pop-ups off, `RESULT: OK`
 - [ ] 6a. Idle sleep and hibernation off, read back
+- [ ] 6b. Keyboard: Slovak first, English added, `RESULT: OK`
 - [ ] 7. Copilot removed
 - [ ] 8. RustDesk 1.3.8 (hash checked) + its own password
 - [ ] 8a. SSH host key pinned, `check` mode OK
@@ -34,6 +36,7 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 - [ ] 11. Password expiry read, automatic sign-in set
 - [ ] 12. Renamed to the shop code, restarted
 - [ ] 13. Checked after the restart, password expiry read again
+- [ ] 14. Background with the shop code (only a shop type without its own wallpaper), `RESULT: OK`
 
 ## Steps
 
@@ -53,11 +56,18 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 5. **Health.** Disk model, `HealthStatus`, `disk` event 7 (bad block) count for 7 days, RAM, free space, and
    the antivirus that really runs (an installed entry can be a leftover). Bad blocks: tell the owner, no
    chkdsk or defrag, back up first, replace the disk.
-6. **Optimization + taskbar.** Check that OneDrive is not signed in (signed in = ask first, it may be the
+   **5a. Leftover remote access.** List every third-party remote-control program (VNC, TeamViewer, AnyDesk...):
+   its uninstall key, service, process, listening ports and inbound firewall rules (write down each rule's exact
+   `Name` and program path). **Never read its configuration or password.** Show the owner the list privately and
+   remove only what he OKs for that PC. Run the program's own uninstaller silently, then check that its
+   uninstall key, service, process and listening port are all gone. Remove only its own firewall rules: by the
+   program path, or by the exact names written down before, never by a name pattern. Report leftover files and
+   leave them. RustDesk and our own agent stay.
+6. **Optimization + taskbar + browser pop-ups.** Check that OneDrive is not signed in (signed in = ask first, it may be the
    backup). Then, from the repo folder:
 
    ```bash
-   remoteos-call <machine> Shell "$(cat .claude/skills/slovnormal-shop-pc/optimize.ps1)" --timeout 180
+   .claude/skills/slovnormal-shop-pc/run-settings.sh <machine> optimize
    ```
 
    It saves the old values, and which ones were absent, to a new file in `%ProgramData%\remoteos-shop-pc\` (it
@@ -68,12 +78,27 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    autostart, Edge background off, no animations or transparency (`VisualFXSetting` alone changes only the
    dialog's choice, so the effects themselves are set and read back), and no weather/news, search box,
    Task View, Cortana, People or Meet Now. OCR the screen: no weather or news. Leave the cash register
-   software alone. Other Store apps and the wallpaper change only if the owner says so.
+   software alone. Other Store apps change only if the owner says so. `Stop-Service -Force` also stops
+   the services that depend on those three; the snapshot lists them.
+   **Browser pop-ups.** The same script sets machine policies. Chrome: no translation offers, default-browser
+   check, promotions or surveys. Edge: no translation offers, default-browser check, first-run page or
+   recommendations. It never closes a browser, because the shop's app runs in one: the policies apply at the
+   next policy refresh or browser restart (`HideFirstRunExperience` needs the restart). The browser then shows
+   "Managed by your organization"; tell the owner that this is expected. Site notifications and password saving
+   stay as they are unless he asks. Chrome's four `PrivacySandbox*` policies are left out on purpose:
+   Chromium's policy definitions mark them as deprecated (checked 29.11.2026).
    **6a. Sleep.** A sleeping PC cannot be reached. The script sets the standby AND hibernate timeouts to 0 for
    AC and DC, then turns hibernation off, and reads all of it back. **Manual sleep is left as it is, on
    purpose:** someone who picks Sleep in the menu or presses the sleep button still puts the PC to sleep, and
    it stays unreachable until somebody wakes it. Tell the owner; hide that option only if he asks. The screen
    may still turn off.
+   **6b. Keyboard.** `run-settings.sh <machine> keyboard` (same folder), while the shop's user is signed in. It
+   puts the Slovak keyboard (`041B:0000041B`) first in the Slovak language, adds en-US (`0409:00000409`), keeps
+   every other language, makes the Slovak keyboard the default input, and sets Left Alt+Shift to switch
+   languages (Win+Space also works). It reads all of it back, including Preload, and checks that the display
+   language did not change. If Slovak is not the first language, it changes nothing and says so: moving it could
+   change the display language, so ask the owner. It only READS the sign-in screen's keyboard: tell the owner
+   about a `WARNING` there.
 7. **Copilot.** Read the `Microsoft Copilot` uninstall key (HKLM WOW6432Node): run its `copilot_setup.exe` with
    the key's arguments + `--force-uninstall` (exit 19 = removed; check that the key is gone), then set
    `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot` `TurnOffWindowsCopilot`=1. Check that Edge,
@@ -130,7 +155,11 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 
    `set-autologon.sh` accepts only that key (its own known_hosts, `StrictHostKeyChecking=yes`). `check` changes
    nothing: it proves the SSH login and prints the password dates, the expiry, the policy's maximum password
-   age, "User may change password" and Winlogon. It must end with `RESULT: OK check`. If the host key does not
+   age, "User may change password" and Winlogon. It must end with `RESULT: OK check`. The
+   `STATE ...: not changed by this run` lines are only about that run. When the automatic sign-in is on for the
+   account, `check` also asks Windows once whether it accepts the stored secret (a wrong one counts as one bad
+   sign-in, so do not repeat it needlessly). If it does not, `check` ends with `RESULT: FAILED` and a `WARNING`:
+   SSH works, but do not restart the PC before `signin` (or a `-signin` mode) ends with OK. If the host key does not
    match later, stop and find out why: never read it again just to get past the error.
 9. **The admin account's Windows password is always changed.** A `PasswordLastSet` from the onboarding day does
    NOT prove that it was. First check what depends on it: services and tasks with their own account, IIS pools, COM
@@ -159,7 +188,7 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
     so without this a restarted PC stays unreachable. First **read the expiry** with `check`: `STATE password
     expires` and the policy's maximum age. An expired password stops the automatic sign-in. If there is a date,
     tell the owner; change the expiry or the policy only with his OK. If step 9 used a `-signin` mode, this is
-    already done: read it back with `check`. Otherwise run `signin` with the valid password. Never put the
+    already done: run `check` again (it must end with OK, so Windows accepts the stored secret). Otherwise run `signin` with the valid password. Never put the
     password in an argument or in the registry, and do not use Sysinternals Autologon (it takes the password
     as an argument). After any later password change, run a `-signin` mode again.
 12. **Rename + restart.** Check domain membership, shares and SMB sessions, and services under a local account.
@@ -168,16 +197,27 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
     Set up step 11 before the restart, so the same restart proves it.
 13. **After the restart.** The new hostname, MCP `/health` back WITHOUT anyone signing in (this proves step 11),
     RustDesk running with the same ID, a Shell as each granted project, the cash register software installed,
-    the settings from step 6 kept, and Copilot not back. Run `check` again and report `password expires` and the
+    the settings from steps 6 and 6b kept, the keyboard Slovak at the sign-in screen and in the session, removed
+    remote access programs not back, and Copilot not back. Run `check` again and report `password expires` and the
     maximum password age, even when there is no limit.
+14. **Background** (after the rename and its restart, so the default text is the new name). The shop type comes
+    from the owner: a type with its own wallpaper keeps it, so skip this step. Any other type gets black with the
+    shop code: `run-settings.sh <machine> background`, or with the text as the last argument. Nothing else
+    ever sets it. It draws a PNG at the primary screen's real resolution and saves it in
+    `%ProgramData%\remoteos-shop-background\`, which only Administrators and SYSTEM can write to. Black stays as the
+    desktop color under it, and Windows Spotlight on the desktop is turned off, so it cannot bring a picture
+    back. It reads back the path, the file, its rights, the color and the policy. Take a Snapshot to see it.
 
 ## The password commands, one per mode
 
-One `secret exec` per name, nested. The names are arguments, the values never are. Run these from the repo
-folder, with `S` and `K` from step 8a:
+One `secret exec` per name, nested. The names are arguments, the values never are. They must end in `_SUCASNE`
+(the current password) and `_NOVE` (the new one); the new password is never taken from a `_SUCASNE` name. Run
+these from the repo folder, and set all three variables in the same call as the command:
 
 ```bash
 A=~/devel/airuleset/airuleset.py
+S=.claude/skills/slovnormal-shop-pc/set-autologon.sh
+K=~/.config/remoteos-shop-pc/<shop>.pub
 
 # change: the password only
 python3 "$A" secret exec <SHOP>_SUCASNE -- python3 "$A" secret exec <SHOP>_NOVE -- "$S" change <ip> <account> "$K" <SHOP>_SUCASNE <SHOP>_NOVE
@@ -208,3 +248,4 @@ python3 "$A" secret exec <SHOP>_NOVE -- "$S" signin <ip> <account> "$K" <SHOP>_N
 | 1 | `RESULT: FAILED` | Read the stage and every `STATE` line: some steps may be done. |
 | 2 | (the wrapper refused) | Nothing was sent: fix the arguments, the names or the host key file. |
 | 3 | `state UNKNOWN` | The PC gave no result; the password may have changed. Run `check` (or read `PasswordLastSet`, the flag and Winlogon over MCP) before anything else. Do not retry or restart first. |
+| anything else | any, or none | Also UNKNOWN: do the same. `secret exec` holds back the output until the end and has its own exit codes 1 and 2, so 1 or 2 **without** a `RESULT:` or `REFUSED` line is UNKNOWN too. |

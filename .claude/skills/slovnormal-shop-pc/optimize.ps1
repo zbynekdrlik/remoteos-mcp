@@ -1,12 +1,7 @@
-# Shop PC: performance settings, no idle sleep or hibernation, a clean taskbar. Deletes no files and no programs.
-# 1. Saves the old values (and which ones were absent) to a new file in %ProgramData%\remoteos-shop-pc.
-#    If that fails, nothing is changed.
-# 2. Applies every setting and restarts explorer (it can write its own values as it closes).
-# 3. Reads every setting back and only then prints its line. Any problem = a FAILED line and exit 1.
-# Run it through the MCP Shell as the desktop user. Before that, check that OneDrive is not signed in.
+# Shop PC: performance settings, no idle sleep or hibernation, a clean taskbar, no browser pop-ups. Deletes no
+# files and no programs, and never closes a browser (the shop's app runs in one). Sent after settings-lib.ps1,
+# which holds the contract: run-settings.sh <machine> optimize. Before that, check that OneDrive is not signed in.
 # ASCII only (Windows PowerShell 5.1).
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
 $high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
 $subSleep = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
 $idle = @{ standby = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'; hibernate = '9d7815a6-7ee4-497e-8888-515a05a02364' }
@@ -18,6 +13,15 @@ $v = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
 $values = @(
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'StartupBoostEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'BackgroundModeEnabled', 0),
+    @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'TranslateEnabled', 0),
+    @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'DefaultBrowserSettingEnabled', 0),
+    @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HideFirstRunExperience', 1),
+    @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'ShowRecommendationsEnabled', 0),
+    # Chrome's four ad-privacy prompt policies are not here: Chromium's definitions mark them as deprecated
+    @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'TranslateEnabled', 0),
+    @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'DefaultBrowserSettingEnabled', 0),
+    @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'PromotionsEnabled', 0),
+    @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'FeedbackSurveysEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableWindowsConsumerFeatures', 1),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection', 'AllowTelemetry', 1),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds', 'EnableFeeds', 0),
@@ -36,24 +40,6 @@ $animations = @(
     @(0x0048, 'window minimize/maximize'), @(0x1042, 'controls and windows'), @(0x1002, 'menus'),
     @(0x1004, 'combo boxes'), @(0x1006, 'list scrolling'), @(0x1014, 'selection fade'), @(0x1016, 'tooltips')
 )
-$failed = New-Object System.Collections.ArrayList
-$applyErrors = @{}
-$seen = 0
-
-function Get-RegValue([string]$Path, [string]$Name) {
-    # -> exists, kind, value (not expanded); an unreadable key is an error, only a missing one is "absent"
-    $found = @{ path = $Path; name = $Name; keyExists = $false; exists = $false; kind = $null; value = $null }
-    if (Test-Path -LiteralPath $Path) {
-        $key = Get-Item -LiteralPath $Path
-        $found.keyExists = $true
-        if (@($key.GetValueNames()) -contains $Name) {
-            $found.exists = $true
-            $found.kind = "$($key.GetValueKind($Name))"
-            $found.value = $key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames')
-        }
-    }
-    return $found
-}
 
 function Get-AutostartNames {
     if (-not (Test-Path -LiteralPath $run)) { return }
@@ -65,27 +51,6 @@ function Get-OneDriveTasks { Get-ScheduledTask | Where-Object { $_.TaskName -lik
 function Invoke-Powercfg {
     powercfg @args | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "powercfg $($args -join ' ') ended with exit code $LASTEXITCODE" }
-}
-
-# These two run a script block that reads the caller's $name, $item...: no parameter may have such a name
-function Invoke-Apply([string]$Label, [scriptblock]$Work) {
-    # Keeps an error for the read-back's line; the other settings are still applied
-    try { & $Work | Out-Null } catch { $applyErrors[$Label] = "$($_.Exception.GetType().Name): $($_.Exception.Message)" }
-}
-
-function Write-Result([string]$Label, [scriptblock]$Check, [string]$GoodLine) {
-    # $Check -> nothing when the setting is as wanted, else what is there instead
-    $problem = @()
-    if ($applyErrors.ContainsKey($Label)) { $problem += $applyErrors[$Label] }
-    try { $problem += @(& $Check) } catch { $problem += "could not be read back: $($_.Exception.Message)" }
-    if ($problem.Count) {
-        $text = (($problem -join '; ') -replace '\s+', ' ').Trim()
-        "FAILED ${Label}: $text"
-        [void]$failed.Add($Label)
-    } else {
-        if ($GoodLine) { $GoodLine } else { "ok $Label" }
-        $script:seen++
-    }
 }
 
 # --- 1. The snapshot: all of it, or nothing is changed ---
@@ -157,22 +122,8 @@ public static class ShopPcSystem {
             @{ action = $item[0]; name = $item[1]; on = [ShopPcSystem]::Animation($item[0]) }
         })
     }
-    $folder = Join-Path $env:ProgramData 'remoteos-shop-pc'
-    [void][IO.Directory]::CreateDirectory($folder)
-    $file = Join-Path $folder ("optimize-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6) + '.json')
-    $json = ConvertTo-Json -InputObject $snapshot -Depth 6
-    $stream = New-Object IO.FileStream($file, [IO.FileMode]::CreateNew)  # never over an older snapshot
-    try {
-        $bytes = [Text.Encoding]::UTF8.GetBytes($json)
-        $stream.Write($bytes, 0, $bytes.Length)
-        $stream.Flush($true)
-    } finally { $stream.Dispose() }
-    if ([IO.File]::ReadAllText($file) -cne $json) { throw 'the saved snapshot reads back differently' }
-} catch {
-    "FAILED snapshot: $(("$($_.Exception.Message)" -replace '\s+', ' ').Trim()); nothing was changed"
-    'RESULT: FAILED (1): snapshot'
-    exit 1
-}
+    $file = Save-Snapshot 'optimize' $snapshot
+} catch { Exit-Unchanged 'snapshot' $_ }
 "snapshot: $file"
 
 # --- 2. Apply ---
@@ -195,19 +146,8 @@ foreach ($name in $autostart) { Invoke-Apply "autostart $name" { Remove-ItemProp
 foreach ($task in $snapshot.tasks) {
     Invoke-Apply "task $($task.name)" { Disable-ScheduledTask -TaskName $task.name -TaskPath $task.path }
 }
-foreach ($item in $values) {
-    Invoke-Apply "$($item[0]) $($item[1])" {
-        if (-not (Test-Path -LiteralPath $item[0])) { New-Item -Path $item[0] -Force }
-        New-ItemProperty -LiteralPath $item[0] -Name $item[1] -Value $item[2] -PropertyType DWord -Force
-    }
-}
-foreach ($item in $animations) { Invoke-Apply "animation: $($item[1])" { [ShopPcSystem]::AnimationOff($item[0]) } }
-Invoke-Apply 'explorer' {
-    if (Get-Process -Name explorer -ErrorAction SilentlyContinue) { Stop-Process -Name explorer -Force }
-    Start-Sleep 6
-    if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
-    Start-Sleep 10
-}
+Set-RegValues $values
+foreach ($item in $animations) { Invoke-Apply "animation: $($item[1])" { [ShopPcSystem]::AnimationOff($item[0]) } }Restart-Explorer
 
 # --- 3. Read back, then print ---
 Write-Result 'power plan: High performance' {
@@ -245,17 +185,11 @@ foreach ($task in $snapshot.tasks) {
         foreach ($one in $now) { if ("$($one.State)" -ne 'Disabled') { "it is $($one.State)" } }
     }
 }
-foreach ($item in $values) {
-    Write-Result "$($item[0]) $($item[1])" {
-        $now = Get-RegValue $item[0] $item[1]
-        if (-not $now.exists) { 'it is absent' }
-        elseif ($now.kind -ne 'DWord' -or $now.value -ne $item[2]) { "it is $($now.value) ($($now.kind))" }
-    }
-}
+Write-RegResults $values
 foreach ($item in $animations) {
     Write-Result "animation: $($item[1])" { if ([ShopPcSystem]::Animation($item[0])) { 'it is still on' } }
 }
-Write-Result 'explorer' { if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { 'it is not running' } }
+Write-ExplorerResult
 
 # Information only: not a setting, so it cannot fail the run, but it says when it could not be read
 try {
@@ -264,6 +198,4 @@ try {
     "info: cpu $cpu %, free RAM $free MB"
 } catch { "info: cpu and RAM could not be read: $($_.Exception.Message)" }
 
-if ($failed.Count) { "RESULT: FAILED ($($failed.Count)): $($failed -join ', ')"; exit 1 }
-"RESULT: OK, $seen settings read back"
-exit 0
+Exit-WithResult
