@@ -17,6 +17,7 @@ evidence. "Added" means every line is done, not just the gateway entry. Examples
 - [ ] 4. enroll-accept, Shell checked as every granted project
 - [ ] 5. Health: disk, RAM, antivirus
 - [ ] 6. Optimization + clean taskbar
+- [ ] 6a. Sleep and hibernation off, read back
 - [ ] 7. Copilot removed
 - [ ] 8. RustDesk 1.3.8 + its own password
 - [ ] 9. Windows password of `adminusr` changed
@@ -48,6 +49,9 @@ evidence. "Added" means every line is done, not just the gateway entry. Examples
    People or Meet Now. It restarts explorer. OCR the screen: no weather or news. Leave PORTOS eKasa alone.
    Other Store apps (Solitaire, Xbox...) are removed only if the owner says so. Farmárske fajnoty (FF) shops
    get NO wallpaper.
+   **6a. Sleep off (owner, 29.11.2026).** A sleeping pokladňa cannot be reached. `optimize.ps1` turns sleep and
+   hibernation off; read them back afterwards (`powercfg /q SCHEME_CURRENT SUB_SLEEP`): sleep and hibernate are 0
+   for both AC and DC, and there is no `C:\hiberfil.sys`. The screen may still turn off.
 7. **Copilot.** Read the `Microsoft Copilot` uninstall key (HKLM WOW6432Node): run its `copilot_setup.exe` with
    the key's arguments + `--force-uninstall` (exit 19 = removed; check that the key is gone), then set
    `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot` `TurnOffWindowsCopilot`=1. Check that Edge,
@@ -58,24 +62,33 @@ evidence. "Added" means every line is done, not just the gateway entry. Examples
    own password per PC: `airuleset.py secret request RUSTDESK_<SHOP>_PW --ttl 3600 --persist
    ~/.config/remoteos-gateway/rustdesk-<shop>.pw`, then `rustdesk.exe --password` through `secret exec`
    (`Done!`). Put the ID on the ticket and in the report. Delete the downloaded exe.
-9. **Windows password.** `adminusr` must have a new password, not the one the PC came with. Read
-   `PasswordLastSet` (`Get-LocalUser`). On pjpoff and pjborzikff it was already from the day the PC was added.
-   Older than that: ask the owner whether to change it, and take the new one through the form. Never change
-   it on your own and never test guesses.
+9. **Windows password of `adminusr` is always changed** (owner, 29.11.2026). The PC comes with the old
+   technician's password; a `PasswordLastSet` from the onboarding day does NOT prove it was changed. First check
+   what depends on it: services and tasks with their own account, IIS pools, COM `RunAs`, EFS files, and how
+   PORTOS runs. Say which password each form field wants: ask for the CURRENT and the NEW one in ONE form
+   (`secret request --ttl 3600 <SHOP>_SUCASNE <SHOP>_NOVE`, no `--persist`). The owner's own sheet may hold the
+   current one (mikrotik-pz keeps it): never read it and never ask a peer for the value. Change it old->new
+   together with step 11, never as an admin reset (that loses the saved Chrome/Edge passwords).
 10. **Old accounts.** List the enabled local accounts, the administrators (`net localgroup Administrators`:
     `Get-LocalGroupMember` fails on an orphaned SID), and what runs as each account (services, tasks). Show the
     owner each account that is not `adminusr`, and remove it only after he says yes to that account. Refuse if
     it has a profile or anything still runs as it (disabled OneDrive tasks do not count). Old profile folders
     (`C:\Users\<name>`) are data: never delete them without his OK. Check shares too (pjpoff had `C:\Users`
     shared to Everyone): report them, do not change them.
+   `adminusr` has "User may not change password" on (`net user adminusr`), so the change fails with error 5. Windows
+   refuses to turn it back on while `adminusr` is the only enabled administrator (error 1322, seen on pjborzikff
+   after `agrobranisko` was removed). Tell the owner BEFORE the change that it may stay off, and pass `unlock` only
+   with his OK. Never enable another administrator just to get around it.
 11. **Automatic sign-in.** The MCP server starts only when `adminusr` signs in, so without this a restarted PC
     stays unreachable. The owner approved it on pjborzikff and pjpoff knowing that anyone at the PC then has
-    an administrator account. Ask for the current password with `secret request WIN_<SHOP>_ADMINUSR`
-    (no `--persist`). Only ONE form can be open at a time; one request can take several names. Then run
-    `airuleset.py secret exec WIN_<SHOP>_ADMINUSR -- .claude/skills/slovnormal-shop-pc/set-autologon.sh <ip>
-    WIN_<SHOP>_ADMINUSR`. Expect `autologon=1 ... readable password in registry=False`. Do not put the
-    password in an argument or in the registry, and do not use `netplwiz` or Sysinternals Autologon (it takes
-    the password as an argument). After a later password change, run it again.
+    an administrator account; for another PC, ask. Only ONE form can be open at a time. With the values from
+    step 9, run (one `secret exec` per name, nested; `A` = `~/devel/airuleset/airuleset.py`):
+    `python3 $A secret exec <SHOP>_SUCASNE -- python3 $A secret exec <SHOP>_NOVE --
+    .claude/skills/slovnormal-shop-pc/set-autologon.sh <ip> <SHOP>_SUCASNE <SHOP>_NOVE`.
+    Without the last argument it only sets the sign-in, with the current password. Expect `password changed`
+    and `autologon=1 ... readable password in registry=False`. A wrong current password prints `REFUSED ...
+    nothing was changed`. Do not put the password in an argument or in the registry, and do not use
+    Sysinternals Autologon (it takes the password as an argument). After a later change, run it again.
 12. **Rename + restart.** First check SSH with dev1's key (`ssh -o BatchMode=yes adminusr@<ip> hostname`), domain
     membership, shares and SMB sessions, and services under a local account. `Rename-Computer -NewName <shop>`
     (e.g. `pjborzikff`). The restart needs the owner's OK for that PC each time; with a failing disk, back up the
