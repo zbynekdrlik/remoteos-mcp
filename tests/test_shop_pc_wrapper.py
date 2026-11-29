@@ -1,0 +1,286 @@
+"""The shop PC skill's set-autologon.sh (#141), run whole with a fake ssh on PATH.
+
+It carries Windows passwords, so these tests pin what reaches ssh: only the values of the named
+environment variables, only on stdin, only to the host whose key was given. They also pin that the
+wrapper never reports a success, or a known state, that the PC did not report itself.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SKILL = Path(__file__).resolve().parent.parent / ".claude" / "skills" / "slovnormal-shop-pc"
+SCRIPT = SKILL / "set-autologon.sh"
+IP = "192.0.2.10"
+ACCOUNT = "testadmin"
+HOST_KEY = "ssh-ed25519 " + base64.b64encode(
+    b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))).decode()
+CURRENT = "Old Žltý $(id) `x` \"q\" 1"
+NEW = "New-kôň-2!"
+
+FAKE_SSH = """#!{python}
+import json, os, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+plan = json.loads((here / "plan.json").read_text())
+argv = sys.argv[1:]
+known = [a.split("=", 1)[1] for a in argv if a.startswith("UserKnownHostsFile=")]
+stdin = sys.stdin.read()
+(here / "call.json").write_text(json.dumps({{
+    "argv": argv, "env": dict(os.environ), "stdin": stdin,
+    "known_hosts": Path(known[0]).read_text() if known else None,
+    "known_hosts_path": known[0] if known else None,
+}}))
+sys.stdout.write(plan["out"])
+sys.stderr.write(plan["err"])
+sys.exit(plan["rc"])
+"""
+
+FAKE_TIMEOUT = "#!/bin/sh\nexit 124\n"
+
+
+class Box:
+    def __init__(self, tmp_path: Path) -> None:
+        self.bin = tmp_path / "bin"
+        self.tmp = tmp_path / "tmp"
+        self.bin.mkdir()
+        self.tmp.mkdir()
+        self.key = tmp_path / "host_key.pub"
+        self.key.write_text(HOST_KEY + " comment@pc\r\n")
+        self.tool("ssh", FAKE_SSH.format(python=sys.executable))
+        self.answers("")
+
+    def tool(self, name: str, text: str) -> None:
+        path = self.bin / name
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def answers(self, out: str, rc: int = 0, err: str = "") -> None:
+        (self.bin / "plan.json").write_text(json.dumps({"out": out, "rc": rc, "err": err}))
+
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        base = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp), "TMPDIR": str(self.tmp)}
+        return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, timeout=60,
+                              env={**base, **env}, stdin=subprocess.DEVNULL)
+
+    def mode(self, mode: str, *names: str, **env: str) -> subprocess.CompletedProcess:
+        return self.run(mode, IP, ACCOUNT, str(self.key), *names, **{"CUR": CURRENT, "NEXT": NEW, **env})
+
+    @property
+    def call(self) -> dict | None:
+        path = self.bin / "call.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+
+@pytest.fixture
+def box(tmp_path):
+    return Box(tmp_path)
+
+
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode()).decode()
+
+
+MODES = [
+    ("check", (), "-", "-"),
+    ("signin", ("CUR",), _b64(CURRENT), "-"),
+    ("change", ("CUR", "NEXT"), _b64(CURRENT), _b64(NEW)),
+    ("change-unlock", ("CUR", "NEXT"), _b64(CURRENT), _b64(NEW)),
+    ("change-signin", ("CUR", "NEXT"), _b64(CURRENT), _b64(NEW)),
+    ("change-unlock-signin", ("CUR", "NEXT"), _b64(CURRENT), _b64(NEW)),
+    ("reset", ("-", "NEXT"), "-", _b64(NEW)),
+    ("reset-signin", ("-", "NEXT"), "-", _b64(NEW)),
+]
+
+
+@pytest.mark.parametrize(("mode", "names", "current", "new"), MODES)
+def test_each_mode_sends_the_script_the_account_the_mode_the_values_and_an_end_line(box, mode, names, current, new):
+    box.answers(f"STATE something\r\nRESULT: OK {mode}\r\n")
+    result = box.mode(mode, *names)
+    assert result.returncode == 0, result.stdout + result.stderr
+    script, *rest = box.call["stdin"].split("\n")
+    assert base64.b64decode(script) == (SKILL / "autologon.ps1").read_bytes()
+    assert rest == [ACCOUNT, mode, current, new, "END", ""]
+    assert "STATE something" in result.stdout
+
+
+@pytest.mark.parametrize(("mode", "names"), [(m, n) for m, n, _, _ in MODES])
+def test_no_password_is_in_the_argv_the_environment_or_the_output(box, mode, names):
+    box.answers(f"RESULT: OK {mode}\n", err="Warning: something\n")
+    result = box.mode(mode, *names)
+    seen = json.dumps(box.call["argv"]) + json.dumps(box.call["env"]) + result.stdout + result.stderr
+    for secret in (CURRENT, NEW):
+        assert secret not in seen and _b64(secret) not in seen and json.dumps(secret)[1:-1] not in seen
+    assert "CUR" not in box.call["env"] and "NEXT" not in box.call["env"]
+
+
+def test_the_remote_command_fits_cmd_exe(box):
+    box.answers("RESULT: OK check\n")
+    box.mode("check")
+    assert len(box.call["argv"][-1]) < 8191 // 2
+    assert "-EncodedCommand" in box.call["argv"][-1]
+
+
+@pytest.mark.parametrize("name", ["-", "1", "@", "*", "#", "?", "$", "!", "_x-y", "a b", "a[0]", "", "é", "x=1",
+                                  "a[$(touch pwned)]"])
+def test_only_a_plain_variable_name_is_taken(box, name):
+    for args in [("change", name, "NEXT"), ("change", "CUR", name), ("signin", name), ("reset", "-", name)]:
+        result = box.mode(*args)
+        assert result.returncode == 2, (args, result.stdout, result.stderr)
+        assert "nothing was sent" in result.stderr
+    assert box.call is None
+
+
+# What the script sets itself, what bash computes, and what every process has anyway
+@pytest.mark.parametrize("name", ["new", "cur", "unlock", "mode", "ip", "account", "name", "value", "work", "script",
+                                  "RANDOM", "BASH_VERSION", "SECONDS", "BASHPID", "IFS", "PATH", "HOME", "PWD", "_"])
+def test_a_shell_or_session_variable_is_never_sent_as_a_password(box, name):
+    result = box.mode("change", "CUR", name)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert box.call is None
+
+
+@pytest.mark.parametrize("name", ["new", "unlock", "mode", "work", "value", "REPLY"])
+def test_a_secret_with_the_name_of_a_script_variable_sends_its_own_value(box, name):
+    box.answers("RESULT: OK change\n")
+    result = box.run("change", IP, ACCOUNT, str(box.key), "CUR", name, **{"CUR": CURRENT, name: NEW})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert box.call["stdin"].split("\n")[4] == _b64(NEW)
+
+
+@pytest.mark.parametrize("args", [
+    (), ("change",), ("CUR", "unlock"), ("change", "CUR"), ("change", "CUR", ""), ("change", "CUR", "NEXT", "unlock"),
+    ("change", "", "NEXT"), ("change", "-", "NEXT"), ("signin",), ("signin", "-"), ("signin", "CUR", "NEXT"),
+    ("reset", "NEXT"), ("reset", "CUR", "NEXT"), ("reset", "-", "-"), ("check", "CUR"), ("unlock", "CUR", "NEXT"),
+    ("Change", "CUR", "NEXT"), ("reset-unlock", "-", "NEXT"), ("signin-change", "CUR", "NEXT"),
+])
+def test_wrong_arguments_are_refused_before_any_connection(box, args):
+    result = box.mode(*args) if args else box.run()
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert box.call is None
+
+
+@pytest.mark.parametrize(("mode", "names", "env"), [
+    ("signin", ("CUR",), {"CUR": ""}), ("change", ("CUR", "NEXT"), {"NEXT": ""}),
+    ("change", ("CUR", "NEXT"), {"NEXT": CURRENT}), ("change", ("CUR", "CUR"), {}),
+    ("change", ("CUR", "NEXT"), {"NEXT": "two\nlines"}), ("reset", ("-", "NEXT"), {"NEXT": "tail\r"}),
+    ("reset", ("-", "MISSING"), {}), ("reset", ("-", "NEXT"), {"NEXT": "x" * 128}),
+])
+def test_an_empty_same_multi_line_or_missing_value_is_refused(box, mode, names, env):
+    result = box.mode(mode, *names, **env)
+    assert result.returncode == 2 and box.call is None
+    assert CURRENT not in result.stderr and "nothing was sent" in result.stderr
+
+
+@pytest.mark.parametrize(("ip", "account"), [
+    ("-oProxyCommand=x", ACCOUNT), ("192.0.2", ACCOUNT), ("host name", ACCOUNT), ("", ACCOUNT),
+    (IP, "-x"), (IP, "a b"), (IP, ""), (IP, "x" * 21), (IP, "a'b"),
+])
+def test_a_bad_address_or_account_is_refused(box, ip, account):
+    result = box.run("check", ip, account, str(box.key))
+    assert result.returncode == 2 and box.call is None
+
+
+@pytest.mark.parametrize("text", [
+    "", "not a key\n", "ssh-rsa AAAAB3NzaC1yc2EAAAA\n", HOST_KEY + "\n" + HOST_KEY + "\n", "* " + HOST_KEY + "\n",
+    HOST_KEY[:-6] + "\n", "@cert-authority " + HOST_KEY + "\n",
+])
+def test_the_host_key_file_must_hold_exactly_one_ed25519_key(box, text):
+    box.key.write_text(text)
+    result = box.mode("change", "CUR", "NEXT")
+    assert result.returncode == 2 and box.call is None and "host key" in result.stderr
+
+
+def test_a_missing_host_key_file_is_refused(box):
+    result = box.run("check", IP, ACCOUNT, str(box.key) + ".missing")
+    assert result.returncode == 2 and box.call is None and "host key" in result.stderr
+
+
+def test_ssh_accepts_only_the_given_host_key(box):
+    box.answers("RESULT: OK check\n")
+    assert box.mode("check").returncode == 0
+    assert box.call["known_hosts"] == f"shop-pc {HOST_KEY}\n"
+    argv = box.call["argv"]
+    assert f"{ACCOUNT}@{IP}" in argv and "accept-new" not in " ".join(argv)
+    # What the real ssh client makes of these options (-G only prints them, it never connects)
+    parsed = subprocess.run(["/usr/bin/ssh", "-G", *argv], capture_output=True, text=True, timeout=30)
+    assert parsed.returncode == 0, parsed.stderr
+    options = dict(line.split(" ", 1) for line in parsed.stdout.splitlines() if " " in line)
+    expected = {
+        "stricthostkeychecking": "true", "globalknownhostsfile": "/dev/null", "hostkeyalias": "shop-pc",
+        "userknownhostsfile": box.call["known_hosts_path"], "hostkeyalgorithms": "ssh-ed25519",
+        "updatehostkeys": "false", "batchmode": "yes", "controlmaster": "false", "verifyhostkeydns": "false",
+    }
+    assert {key: options.get(key) for key in expected} == expected
+    assert options.get("controlpath", "none") == "none"
+    assert options.get("knownhostscommand", "none") == "none"
+
+
+def test_the_work_directory_is_removed(box):
+    box.answers("RESULT: FAILED\n", rc=1)
+    box.mode("change", "CUR", "NEXT")
+    assert box.call is not None and list(box.tmp.iterdir()) == []
+
+
+def test_ssh_errors_are_shown_and_only_the_clixml_is_left_out(box):
+    clixml = '#< CLIXML\r\n<Objs Version="1.1.0.1"><Obj S="progress">hidden</Obj></Objs>'
+    box.answers("", rc=255, err=clixml + "Host key verification failed.\r\nConnection refused\n")
+    result = box.mode("change", "CUR", "NEXT")
+    assert "Host key verification failed." in result.stderr and "Connection refused" in result.stderr
+    assert "CLIXML" not in result.stderr and "Objs" not in result.stderr and "hidden" not in result.stderr
+    assert "state UNKNOWN" in result.stderr and "255" in result.stderr and result.returncode == 3
+
+
+def test_a_hidden_powershell_error_record_is_mentioned(box):
+    box.answers("", rc=1, err='#< CLIXML\n<Objs Version="1.1.0.1"><S S="Error">may quote input</S></Objs>')
+    result = box.mode("check")
+    assert "PowerShell error" in result.stderr and "may quote input" not in result.stderr
+
+
+UNKNOWN = [
+    ("", 0), ("password changed\n", 0), ("password changed\n", 1), ("RESULT: OK change\n", 1),
+    ("RESULT: OK signin\n", 0), ("RESULT: OK change\nmore output\n", 0), ("RESULT: FAILED\n", 0),
+    ("RESULT: REFUSED\n", 0), ("x RESULT: OK change\n", 0), ("RESULT: FAILED\n", 255), ("RESULT: OK change2\n", 0),
+]
+
+
+@pytest.mark.parametrize(("out", "rc"), UNKNOWN)
+def test_without_the_matching_final_marker_the_state_is_unknown(box, out, rc):
+    box.answers(out, rc=rc)
+    result = box.mode("change", "CUR", "NEXT")
+    assert result.returncode == 3
+    for what in ("state UNKNOWN", "PasswordLastSet", "User may change password", "Winlogon"):
+        assert what in result.stderr
+
+
+@pytest.mark.parametrize("marker", ["RESULT: FAILED", "RESULT: REFUSED"])
+def test_a_failure_the_pc_reported_keeps_its_own_state_lines(box, marker):
+    box.answers(f"STATE password: CHANGED\r\n{marker}\r\n\r\n", rc=1)
+    result = box.mode("change", "CUR", "NEXT")
+    assert result.returncode == 1
+    assert "STATE password: CHANGED" in result.stdout and "UNKNOWN" not in result.stderr
+
+
+def test_a_timeout_is_unknown_and_says_so(box):
+    box.tool("timeout", FAKE_TIMEOUT)
+    result = box.mode("change", "CUR", "NEXT")
+    assert result.returncode == 3 and "state UNKNOWN" in result.stderr and "time limit" in result.stderr
+
+
+def test_the_wrapper_is_executable():
+    assert os.access(SCRIPT, os.X_OK)
+
+
+def test_the_skill_files_hold_no_customer_facts():
+    for path in SKILL.iterdir():
+        text = path.read_text(encoding="utf-8")
+        assert all(n[0] == "$" for n in re.findall(r"(?m)^[^#\n]*?[GS]et-LocalUser (?:-Name )?(\S+)", text)), path.name
+        assert not set(re.findall(r"\b(?:10|172|192)\.\d+\.", text)), path.name
