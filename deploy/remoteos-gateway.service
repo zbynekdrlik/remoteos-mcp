@@ -59,6 +59,8 @@ TasksMax=64
 # manager that can honour them. Do NOT count them as isolation the gateway has now.
 ProtectSystem=strict
 ProtectHome=read-only
+# The call counter for airuleset's preflight (#151), in this account's own folder ("-" = may be missing).
+ReadWritePaths=-/var/lib/airuleset/measure/%u
 PrivateTmp=yes
 
 [Install]

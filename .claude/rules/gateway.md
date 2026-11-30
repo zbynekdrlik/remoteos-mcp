@@ -5,6 +5,8 @@ paths:
   - "tests/gateway_harness.py"
   - "tests/conftest.py"
   - "tests/fleet_harness.py"
+  - "tests/measure_harness.py"
+  - "tests/test_measure_registry.py"
   - "src/remoteos/release_channel.py"
   - "tests/test_release_channel.py"
   - "scripts/create-release.sh"
@@ -453,6 +455,42 @@ paths:
 - `check` needs nothing: its status and fleet notices come from the key store, so the next run
   forgets the box (`test_after_remove_check_forgets_the_box_in_the_status_and_the_fleet_down_item`).
 - Tests (`tests/test_gateway_machine_remove.py`) never touch a live machine: temp copies only.
+
+## Measurement windows (#151): `measure_registry.py`, `measure.py`, `check.held_machines`
+
+- **Flag only.** Refusing, delaying or changing a call because of a window needs the owner's direct OK
+  (airuleset#1419). Never add a switch for it.
+- airuleset owns the registry format (`cli_measure.py`). The folder is the account and the file name is
+  the box, never the fields. We write only `<our account>/mcp-calls.json` and never create a folder.
+- **One place:** `Gateway.contact` flags and counts. Whatever sends a request to a box must go through
+  it. `handle` covers both paths, so the outer `/fleet/mcp` request is never counted.
+  `FleetEndpoint._list_machines` has its own `/health` probes and calls it itself.
+- A POST is `begin` + `entry.end_call`. `_record` ends it on every path, also when the call is cancelled
+  before the headers: one missed end makes a box look busy until the next restart.
+- **Consumer -> account** is the manifest's `account`, only for a `managed_by` consumer of a project whose
+  `host` is this host. There is no second mapping to keep in step. `account_of` never uses a name: the same
+  account name on another host is another account.
+- **Untrusted files:** open relative to the parent folder with `O_NOFOLLOW | O_NONBLOCK`, then check
+  `S_ISREG`. `open(fd)` on a folder raises WITHOUT closing the descriptor (one leaked per read, so the
+  gateway would run out of them): always `closefd=False` and `os.close` in `finally`. JSON accepts
+  `Infinity`, `1e999` and integers too big for a float.
+- Limits and logged problems are per account, so no account can use up another's share. `ProblemLog`
+  texts hold no value from a file. The manifest's own error texts repeat values: log only the type.
+- `--measure-root` is a `click.Path` with NO checks (`readable=False` too): click would refuse to start
+  the gateway, and every command, on an unreadable registry.
+- A machine with several boxes is flagged for each held one but never counted. Otherwise one wrong
+  `boxes.json` could hide another project's window.
+- **The counter never claims history it does not have:** the old file is deleted at the start (it would
+  look fresh for two periods), the first one waits a whole period, and nothing is written after the stop
+  (`_closed` under `_file_lock`). Counts use the monotonic clock only.
+- `check`: a skipped machine is in `status["machines"]` but not in `checked`. Anything that judges or
+  announces takes `checked`. `fleet_notice._waits` keeps an owed alert back and a delivered one open,
+  so a skip never changes a kind's box set. `sleep_rule.keep` copies `asleep` and never judges it again.
+- `current_account()` (the effective user, as in airuleset) decides which windows are our own. Limit:
+  `check` runs as the same account as some projects, so THEIR windows do not stop it.
+- **Tests:** the registry's default path is absolute, and a started gateway deletes and writes its file
+  there. `conftest` and `hermetic_child_env` both set `REMOTEOS_GATEWAY_MEASURE_ROOT`; a new child
+  process must set it too. `measure_harness.Clock` moves the wall and the monotonic clock separately.
 
 ## Enrollment (#26): `enroll.py`, `cli_enroll.py`, `manifest.add_machine`
 

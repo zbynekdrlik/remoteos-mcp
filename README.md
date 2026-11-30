@@ -666,8 +666,9 @@ logged. A deleted registry denies everything.
 
 - `journalctl --user -u remoteos-gateway` — operational log: decisions, reloads, errors.
 - `~/.local/state/remoteos-gateway/access.jsonl` — one line per request: time, consumer,
-  machine, JSON-RPC method, tool name, status, duration. It never holds a token, a key, or
-  tool arguments. It rotates to `.1` at 20 MiB.
+  machine, JSON-RPC method, tool name, status, duration, and a
+  [measurement flag](#measurement-windows-and-the-call-counter-151) when there is one. It never
+  holds a token, a key, or tool arguments. It rotates to `.1` at 20 MiB.
 
 ### Every project through the gateway (#51)
 
@@ -952,6 +953,63 @@ each one first. A key store without the key reads exactly as before.
 version rejects the registry's `managed_by` field (an unknown key) and refuses to start. Drop
 the field from `~/.config/remoteos-gateway/registry.json` first, and point `--machines` back
 at `~/.claude/mcp-configs/remoteos-mcp.mcp.json` (the old default).
+
+### Measurement windows and the call counter (#151)
+
+The projects on dev1 tell each other when they measure on a box: airuleset's registry,
+`/var/lib/airuleset/measure/<account>/` (airuleset#1419), holds each account's boxes and open
+windows. The gateway reads it and writes one file there. **It only flags. A window never refuses,
+delays or changes a call, and no setting turns that on.**
+
+**The flag.** A request sent to a box that ANOTHER account holds is flagged, on `/<machine>/mcp` and
+through `fleet` alike (a `ListMachines` `/health` read too):
+
+- in the access log: `"measure_window": [{"box": "...", "account": "...", "kind": "..."}]`, only when
+  there is a flag; `remoteos-gateway log` shows it as `window: foreign rig-a (some-account)`;
+- in the service log, when the request is sent: `call to a held box: machine=... kind=...`.
+
+| Kind | Meaning |
+|---|---|
+| `foreign` | the consumer belongs to another account on this host |
+| `unmapped` | the gateway knows no account for the consumer, so it is never treated as the window's owner |
+
+- **Whose call it is** comes from `projects.toml`: the project's `account`, when its `host` is this
+  host (`serve --local-host`, default: the hostname) and `sync-configs` manages its consumer. Nothing
+  else has to be set. A hand-made consumer, or a project on another host, is `unmapped`. An edit is
+  picked up within seconds. A broken manifest keeps the last good mapping (none after a start).
+- **Limit:** projects that share an account cannot be told apart. A call from the window's own
+  account is never flagged, even when another project makes it.
+- A window that opens during a call does not flag that call afterwards.
+
+**The counter**, `/var/lib/airuleset/measure/<the gateway's account>/mcp-calls.json` (`0644`):
+
+```json
+{"updated": 1800000000.0, "period_s": 60, "boxes": {"rig-a": 3, "rig-b": 0}}
+```
+
+- The number is how many requests were active at the box in the last `period_s` seconds. Every request
+  sent on counts (`initialize`, `tools/list`, `tools/call`, ...). Refused ones do not. One `fleet` call
+  is the few requests that the box really gets.
+- A POST counts while it runs, however long, and for one period after it ends. The GET stream counts
+  only when it starts: it sits idle.
+- **A missing box or file means unknown, never 0.** A box is listed only when it matches exactly one
+  machine and that machine matches only it. The host in the machine's url must be one of the declared
+  addresses: the text is compared and there is no DNS lookup, so declare the address that the gateway
+  uses. A double match is a configuration error in the service log.
+- It is written every 10 s, also when idle. The first file comes one period after a start, which also
+  deletes the old file. A clean stop deletes it too.
+- Not seen: direct entries, SSH, `remoteos-gateway check` and the other commands.
+
+**`check`** does not contact a box that another account holds: no `initialize`, no `/health`, no
+repair over SSH. The machine keeps its last record, marked `skipped`, and causes no alert. An alert
+still owed waits for the next real check. Windows of the account that runs `check` do not stop it, and
+neither does one that ends more than 24 h from now (airuleset allows 12 h). A box that sleeps after
+hours may be reported after a long skip if it is off by then, because nobody saw it up that day.
+
+The registry's files are untrusted input. Limits are per account, links are never followed, and a bad
+file is ignored on its own and logged once. Without a usable registry nothing is flagged, every count
+is unknown, and `check` checks every box. `--measure-root` (env `REMOTEOS_GATEWAY_MEASURE_ROOT`)
+moves the registry.
 
 ## Scripts: `remoteos-call` (#70)
 
