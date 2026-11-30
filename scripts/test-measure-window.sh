@@ -81,9 +81,10 @@ HASH=$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)
 GW_CMD=("$GATEWAY" --measure-root "$ROOT" --machines "$T/machines.json" --registry "$T/registry.json"
     --manifest "$T/projects.toml" --access-log "$T/access.jsonl")
 {
-    "${GW_CMD[@]}" consumer add tester --sha256 "$HASH"
-    "${GW_CMD[@]}" expose fake-pc
-    "${GW_CMD[@]}" allow tester fake-pc
+    # joined with &&: before "||", set -e does not stop at a failed command
+    "${GW_CMD[@]}" consumer add tester --sha256 "$HASH" &&
+        "${GW_CMD[@]}" expose fake-pc &&
+        "${GW_CMD[@]}" allow tester fake-pc
 } >"$T/setup.log" 2>&1 || fail "the setup: $(cat "$T/setup.log")"
 
 # It writes a counter only with this option, and here only in its own --measure-root.
@@ -94,7 +95,8 @@ is_ours || fail "our gateway (PID $GW_PID) is not the listener on port $PORT"
 echo "gateway PID $GW_PID listens on 127.0.0.1:$PORT; waiting for the first counter (one minute)"
 wait_for 90 "before its first counter" test -s "$COUNTER" || fail "no counter file"
 
-STATUS=$(curl -sS --noproxy '*' -m 30 -o "$T/reply.json" -w '%{http_code}' \
+# -q must come first: it keeps curl from reading a .curlrc
+STATUS=$(curl -q -sS --noproxy '*' -m 30 -o "$T/reply.json" -w '%{http_code}' \
     -H "Authorization: Bearer $TOKEN" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
     "http://127.0.0.1:$PORT/fake-pc/mcp") || fail "the call"
 echo "status $STATUS"
