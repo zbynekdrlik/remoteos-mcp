@@ -51,8 +51,11 @@ function Get-ShortcutProblem([string]$Path) {
         Join-Path ([Environment]::GetFolderPath($root)) 'Microsoft\Edge\Application\msedge.exe'
     })
     if ($edge -notcontains $link.TargetPath) { return 'it opens another program, or is no shortcut' }
-    # Each of these at most once, in either order, and nothing else. No backslash: Windows reads \" as part of a value
-    $one = '--profile-directory=("[^"\\]*"|[^\s"\\]+)'
+    # A failed read of a COM property is only a $null, not "no arguments"
+    if ($null -eq $link.Arguments) { return 'its arguments could not be read' }
+    # Each of these at most once, in either order, and nothing else. No backslash: Windows reads \" as part of a value.
+    # No %: the shell can expand %NAME% to something else when the shortcut is opened.
+    $one = '--profile-directory=("[^"\\%]*"|[^\s"\\%]+)'
     $from = '--source-shortcut-location=desktop'
     if ("$($link.Arguments)" -cnotmatch "^ *($one( +$from)?|$from( +$one)?)? *\z") { return 'it has other arguments' }
     return ''

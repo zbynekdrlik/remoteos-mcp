@@ -32,7 +32,7 @@ $values += @(
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'DefaultNotificationsSetting', 2),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'PasswordManagerEnabled', 0),  # saved passwords stay
     @('HKLM:\SOFTWARE\Policies\Microsoft\EdgeUpdate', 'CreateDesktopShortcutDefault', 0),  # only for a new install
-    # Chrome's four ad-privacy prompt policies are not here: Chromium's definitions mark them as deprecated
+    # Not here: Chrome's four ad-privacy prompt policies (deprecated in Chromium's definitions)
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'TranslateEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'DefaultBrowserSettingEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'PromotionsEnabled', 0),
@@ -76,8 +76,7 @@ function Get-Sites([string]$List) {
 }
 
 function Get-SiteConflicts {
-    # Exact text only: another form is another entry. Which sites a pattern covers is not worked out, so with
-    # approved sites any blocked entry is a conflict.
+    # Exact text only; patterns are not worked out, so with approved sites any blocked entry is a conflict
     foreach ($one in @(Get-Sites 'Allowed')) { if ($sites -cnotcontains $one.value) { $one } }
     if ($sites.Count) { Get-Sites 'Blocked' }
 }
@@ -110,6 +109,7 @@ function Get-TaskRoot {
 }
 
 function Get-FolderTasks($Folder) {
+    $script:at = $Folder.Path
     $list = $Folder.GetTasks(1)  # also hidden ones
     foreach ($task in Get-TaskItems $list) {
         $name = Get-TaskValue $task 'Name'
@@ -123,8 +123,9 @@ function Get-FolderTasks($Folder) {
 }
 
 function Get-OneDriveTasks {
+    $script:at = 'connecting'
     try { Get-FolderTasks (Get-TaskRoot) }
-    catch { throw "the scheduled tasks could not be read: $($_.Exception.Message)" }
+    catch { throw "the scheduled tasks could not be read ($at): $($_.Exception.GetType().Name): $($_.Exception.Message)" }
 }
 
 function Disable-OneDriveTask($Path) {
@@ -299,7 +300,7 @@ foreach ($item in $animations) {
 }
 Write-ExplorerResult
 
-# Information only: not a setting, so it cannot fail the run, but it says when it could not be read
+# Information only: it cannot fail the run, but it says when it could not be read
 try {
     $cpu = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
     $free = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1KB)
