@@ -95,9 +95,8 @@ paths:
   the first package list: a call that reaches its 180 s loses its whole answer. The protected COPY of a shortcut is
   what is checked. `ShopPcFile.DeleteIfSame` compares the original with it and removes it through one handle that
   blocks writes and renames (`FILE_FLAG_OPEN_REPARSE_POINT`: a link's target is never touched). Only two arguments are
-  allowed, each once: a profile choice and exactly `--source-shortcut-location=desktop`. A public Edge shortcut had the
-  second one (30.11.2026). Its name suggests that it only says where Edge was started, but no official documentation
-  was found. Any other argument can open the shop's app, so that shortcut stays. It is one anchored, case-sensitive
+  allowed, each once: a profile choice and exactly `--source-shortcut-location=desktop`. The name of
+  the second one suggests that it only says where Edge was started, but no official documentation was found. Any other argument can open the shop's app, so that shortcut stays. It is one anchored, case-sensitive
   pattern with plain spaces between arguments. It allows no backslash in the profile, because Windows reads `\"` as
   part of the value, so a pattern could see other arguments than Windows does.
 - **An error's message is never the flag: it can be empty.** `$readProblem` held only the message, so
