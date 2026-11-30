@@ -7,8 +7,8 @@ script relies on. The shortcuts are real .lnk files on two desktops of the test'
 
 OneDrive is a fake profile: its folders are below the test's own folder, its registry below the test's own key, and
 its processes, signature and uninstaller are fakes. No test reads or changes the runner's OneDrive. Unproven: what the
-real uninstaller does, how long it takes, its exit codes, and what it leaves behind. Only the signature check also
-runs for real, read-only, on two files of other programs.
+real uninstaller does, how long it takes, its exit codes, and what it leaves behind. Two parts also run for real: the
+signature check, read-only, on two other programs, and the start of a locked file, on a copy of cmd.exe.
 """
 
 from __future__ import annotations
@@ -633,6 +633,28 @@ foreach ($file in {q(edge())}, {q(Path(sys.base_prefix) / 'python.exe')}) {{
 }}""")
     good, other = out.splitlines()
     assert good == "<>" and ("somebody else" in other or "signature of its uninstaller is" in other), out
+
+
+def test_a_locked_program_really_starts_and_its_exit_code_is_read(tmp_path):
+    """The same calls as in the script, on a copy of cmd.exe in the test's own folder."""
+    start, end = "        $lock = [IO.File]::Open", "        $oneDrive.exitCode = 'unknown'"
+    assert SCRIPT.count(start) == SCRIPT.count(end) == 1
+    calls = SCRIPT[SCRIPT.index(start):SCRIPT.index(end)]
+    for old, new in {"-ArgumentList '/uninstall'": "-ArgumentList '/c exit -2147219813'",
+                     "$problem = Get-SignatureProblem $setup":
+                     "$problem = ''; try { [IO.File]::WriteAllText($setup, 'x'); 'CHANGED' } catch { 'LOCKED' }",
+                     "(150 - (Get-Age))": "60"}.items():
+        assert calls.count(old) == 1, old
+        calls = calls.replace(old, new)
+    path = tmp_path / "copied program.exe"
+    out = powershell(f"""$ErrorActionPreference='Stop'
+$oneDrive = @{{}}
+$setup = {q(path)}
+[IO.File]::Copy((Join-Path $env:SystemRoot 'System32\\cmd.exe'), $setup)
+{calls}
+"$($process.ExitCode) $($oneDrive.ran)"
+[IO.File]::Delete($setup)""")
+    assert out.splitlines() == ["LOCKED", "-2147219813 True"] and not path.exists()
 
 
 # --- the taskbar ----------------------------------------------------------------------------------

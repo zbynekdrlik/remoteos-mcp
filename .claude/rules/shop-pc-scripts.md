@@ -162,8 +162,9 @@ paths:
     number of entries is compared, not their content. A path or an account is never printed.
   - `Start-Process` gives no exit code in 5.1 unless `Handle` was read first.
   - The tests use a fake profile and fake processes, signature and uninstaller. Unproven in CI: the real uninstaller,
-    its time, its exit codes, what it leaves behind, and whether Windows can start the file while it is locked
-    (the lock was never used in the field). Only the signature check on a locked file is real, on two other programs.
+    its time, its exit codes and what it leaves behind. Two parts are real: the signature check on two other locked
+    programs, and the script's own lock, start and exit code on a copy of cmd.exe. The lock was never used in the field
+    on the uninstaller itself.
 - **180 s is the limit in run-settings.sh, not in Shell (#148).** Shell has no upper limit, and the gateway's read
   timeout is 3700 s. When time runs out, Shell kills the script's processes and the output is lost. Do not just raise
   it: that hides the cause and makes a run that hangs take longer. It also has to change together with the cleanup limits
