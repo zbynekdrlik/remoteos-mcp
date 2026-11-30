@@ -49,7 +49,6 @@ from gateway_harness import (
     FakeMachine,
 )
 from measure_harness import DECISION, Clock, MeasureDir
-from remoteos.gateway.counter_file import CounterFile
 
 from remoteos.gateway import cli as gateway_cli
 from remoteos.gateway import counter_file as counter_module
@@ -57,6 +56,7 @@ from remoteos.gateway import measure as measure_module
 from remoteos.gateway.accesslog import AccessLog, read_access_log
 from remoteos.gateway.app import create_app
 from remoteos.gateway.check import hold_machines
+from remoteos.gateway.counter_file import CounterFile
 from remoteos.gateway.keystore import load_keystore
 from remoteos.gateway.manifest import load_manifest
 from remoteos.gateway.measure import CallCounter, Measurement
@@ -781,7 +781,9 @@ def test_an_idle_gateway_keeps_writing(rig):
 def test_a_clean_stop_ends_both_tasks_and_removes_the_file(rig, caplog):
     async def go():
         async with rig.running(write_s=0.01, refresh_s=0.01) as gateway:
-            rig.clock.pass_time(PERIOD)
+            for _ in range(3):  # never over 30 s without a finished read, which would be logged
+                rig.clock.pass_time(PERIOD / 3)
+                await gateway.measurement.refresh()
             await _until(rig.counter_file.exists)
         left = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
         await gateway.measurement.write()  # too late: nothing comes back after the stop
