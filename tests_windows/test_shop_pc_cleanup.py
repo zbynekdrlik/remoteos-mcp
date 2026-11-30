@@ -623,7 +623,7 @@ def test_folders_that_take_too_long_to_count_stop_it(pc):
 
 def test_the_real_signature_check_on_a_locked_file():
     """Read only, on Edge (Microsoft) and this Python (not Microsoft, signed or not). The check starts neither."""
-    start, end = "function Get-SignatureProblem", "# End of the signature check"
+    start, end = "function Get-SignatureProblem", "function Initialize-FileClass"
     assert SCRIPT.count(start) == SCRIPT.count(end) == 1
     helper = SCRIPT[SCRIPT.index(start):SCRIPT.index(end)]
     out = powershell("$ErrorActionPreference='Stop'\n" + helper + f"""

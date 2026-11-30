@@ -9,12 +9,15 @@ set -euo pipefail
 #   run-settings.sh MACHINE keyboard            keyboard.ps1: Slovak first, English added
 #   run-settings.sh MACHINE background [TEXT]   background.ps1: black with TEXT (default: the computer's name)
 #   run-settings.sh MACHINE cleanup             cleanup.ps1: removes the listed apps (no undo: the owner's OK for
-#                                               that PC first) and the Edge desktop shortcuts. The taskbar pins are
-#                                               NOT VERIFIED, also after RESULT: OK
+#                                               that PC first), the Edge desktop shortcuts and OneDrive (not its
+#                                               folders). The taskbar pins are NOT VERIFIED, also after RESULT: OK
 #
 # Exit: 0 = every setting was read back (the last line is "RESULT: OK, N settings read back"); 1 = the last
 # line is "RESULT: FAILED (N): ..."; 2 = refused here, nothing was sent; 3, or anything else = no result line
 # that matches the exit code: UNKNOWN, the script may have run, so look at the PC before running it again.
+#
+# The call gets 180 s. Shell has no upper limit, but when the time runs out it stops the script and all of its output
+# is lost. A higher limit would only hide why a run is slow. The snapshot keeps the PC's own times.
 LC_ALL=C
 work='' sent=0 planned='' why='the script ended early' call_pid=''
 
@@ -24,6 +27,9 @@ on_exit() {
     trap - EXIT
     trap '' INT TERM HUP
     if [[ -n $work ]]; then rm -rf -- "$work" || true; fi
+    if [[ $sent -eq 1 ]]; then
+        echo "info: the call started at $started (this computer) and took $((SECONDS - begun)) s" >&2 || true
+    fi
     if [[ -n $planned ]]; then exit "$planned"; fi
     if [[ $sent -eq 0 ]]; then
         echo "REFUSED: $why; nothing was sent" >&2 || true
@@ -99,6 +105,8 @@ work=$(mktemp -d)
 
 # In the background + wait: a signal is handled at once, and the call is stopped before the script ends
 rc=0
+printf -v started '%(%T)T' -1
+begun=$SECONDS
 sent=1
 remoteos-call "$machine" Shell "\$ShopMode = '$choice'; \$ShopText = '$text'
 $body" --timeout 180 > "$work/out" &

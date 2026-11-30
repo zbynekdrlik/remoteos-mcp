@@ -11,6 +11,7 @@ $applyErrors = @{}
 $seen = 0
 $made = New-Object System.Collections.ArrayList  # the files this run made: see Exit-Unchanged
 $folders = New-Object System.Collections.ArrayList  # open handles: see Get-ProtectedFolder
+$times = @([Diagnostics.Process]::GetCurrentProcess().StartTime, [DateTime]::Now)
 
 function Get-RegValue([string]$Path, [string]$Name) {
     # -> exists, kind, value (not expanded); an unreadable key is an error, only a missing one is "absent"
@@ -47,8 +48,7 @@ public static class ShopPcFolder {
     bool made = CreateDirectoryW(path, ref a); int error = Marshal.GetLastWin32Error();
     LocalFree(a.Descriptor);
     if (!made && error != 183) throw new Win32Exception(error); }
-  // The path itself, never a link's target. While it is open (read, but no sharing of delete) nobody can
-  // rename, delete or replace it.
+  // The path itself, never a link's target. While it is open, nobody can rename, delete or replace it
   public static SafeFileHandle Open(string path) {
     SafeFileHandle h = CreateFileW(path, 0x20081, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
     if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -84,9 +84,8 @@ function Get-RightsProblem($Security, [bool]$UsersRead) {
 }
 
 function Get-ProtectedFolder([string]$Name, [bool]$UsersRead) {
-    # -> the path of %ProgramData%\$Name. Any account may create a folder there, so this one is made with its
-    # rights in one call, or must already have them. Anything else is refused, never taken over: a handle
-    # opened before would keep its rights. The checked handle stays open until the end.
+    # -> the path of %ProgramData%\$Name. Any account may create a folder there, so it is made with its rights in one
+    # call or must have them. Never taken over: an older handle keeps its rights. Our handle stays open.
     Initialize-FolderClass
     $path = Join-Path $env:ProgramData $Name
     $sddl = 'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
@@ -136,8 +135,9 @@ function Get-NewName([string]$Prefix) {
 function Get-SnapshotFolder { Get-ProtectedFolder 'remoteos-shop-pc-snapshots' $false }
 
 function Save-Snapshot([string]$Prefix, $Data) {
-    # -> the new file's path
     $file = Join-Path (Get-SnapshotFolder) ((Get-NewName $Prefix) + '.json')
+    # Kept here: a call that runs out of time loses its output
+    $Data.times = @($times + [DateTime]::Now | ForEach-Object { "$_" })
     Save-ProtectedFile $file ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Data -Depth 6))) $false
     return $file
 }
