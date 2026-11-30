@@ -88,18 +88,18 @@ class Rounds:
     that: a background read from before a clock jump could end after the test's own newer one and set
     its time back, and two first tries for the lock could make the gateway refuse itself.
 
-    So all rounds of a kind wait for each other, and ``first_ones_are_over`` waits until the first
+    So all rounds of a kind wait for each other, and ``first_are_over`` waits until the first
     BACKGROUND rounds have really ended. Nothing may call them before that. Make this before the start.
     """
 
     def __init__(self, measurement: Measurement, *, writes: bool = True) -> None:
-        self._over: list[threading.Event] = []  # not asyncio's: a test's server may run in another thread
+        self._over: dict[str, threading.Event] = {}  # not asyncio's: a test's server may run in another thread
         for name in ("refresh", "write") if writes else ("refresh",):
-            setattr(measurement, name, self._one_at_a_time(getattr(measurement, name)))
+            setattr(measurement, name, self._one_at_a_time(name, getattr(measurement, name)))
 
-    def _one_at_a_time(self, real):
+    def _one_at_a_time(self, name: str, real):
         turn, over = asyncio.Lock(), threading.Event()
-        self._over.append(over)
+        self._over[name] = over
 
         async def round_() -> None:
             try:
@@ -110,9 +110,10 @@ class Rounds:
 
         return round_
 
-    async def first_ones_are_over(self) -> None:
-        for over in self._over:
-            assert await asyncio.to_thread(over.wait, 30), "a first background round did not end"
+    async def first_are_over(self, *names: str) -> None:
+        """Of the kinds in *names* ("refresh", "write"), or of all."""
+        for name in names or self._over:
+            assert await asyncio.to_thread(self._over[name].wait, 30), f"the first background {name} did not end"
 
 
 class Rig:
@@ -173,7 +174,8 @@ class Rig:
     async def running(self, **timing):
         """The started gateway. Its two tasks run once at the start and then an hour apart, so a test
         decides when the registry is read and the counter is written. *timing* changes that, and
-        ``ready=False`` does not wait for those first rounds."""
+        ``ready=False`` does not wait for those first rounds. Such a test waits for what it needs
+        itself (``Running.rounds``), before it moves the clock."""
         ready = timing.pop("ready", True)
         timing = {"refresh_s": 3600, "write_s": 3600, "write_counter": True, **timing}
         config = LiveConfig(self.registry, self.keystore)
@@ -192,8 +194,8 @@ class Rig:
             transport = httpx2.ASGITransport(app=app)
             async with httpx2.AsyncClient(transport=transport, base_url="http://gateway.test") as client:
                 if ready:
-                    await rounds.first_ones_are_over()
-                yield Running(self, measurement, client)
+                    await rounds.first_are_over()
+                yield Running(self, measurement, client, rounds)
 
     def log(self) -> list[dict]:
         return read_access_log(self.access_log, tail=1000)
@@ -203,7 +205,10 @@ class Rig:
 
 
 class Running:
-    def __init__(self, rig: Rig, measurement: Measurement, client: httpx2.AsyncClient) -> None:
+    def __init__(
+        self, rig: Rig, measurement: Measurement, client: httpx2.AsyncClient, rounds: Rounds
+    ) -> None:
+        self.rounds = rounds
         self.rig = rig
         self.measurement = measurement
         self.client = client
@@ -905,6 +910,7 @@ def test_a_stuck_registry_read_holds_up_neither_the_start_nor_a_call_nor_the_sto
         async with rig.running(ready=False, refresh_s=0.01, write_s=0.01) as gateway:
             await _until(stuck.reached.is_set)
             response = await gateway.call(BETA)
+            await gateway.rounds.first_are_over("write")  # the 60 s start with the lock
             rig.clock.pass_time(PERIOD)
             await _until(lambda: "no finished read" in caplog.text)
             await asyncio.sleep(0.1)
@@ -1527,7 +1533,7 @@ def test_the_fleet_path_is_flagged_and_counted_once_per_request_the_box_gets(rig
         with LoopbackServer(app) as server:
 
             async def go():
-                await rounds.first_ones_are_over()
+                await rounds.first_are_over()
                 auth = BearerAuth(rig.tokens[BETA])
                 async with Client(f"{server.base_url}/fleet/mcp", auth=auth, mode="legacy") as client:
                     rig.clock.pass_time(PERIOD)
@@ -1601,7 +1607,7 @@ def test_serve_uses_the_registry_the_manifest_and_its_own_folder(rig, monkeypatc
             measurement = app.state.gateway.measurement
             rounds = Rounds(measurement)
             async with app.router.lifespan_context(app):
-                await rounds.first_ones_are_over()
+                await rounds.first_are_over()
                 seen["old file"] = rig.counter_file.exists()
                 seen["windows"] = [(w.account, w.box) for w in measurement.registry.windows]
                 registry = load_registry(rig.registry)
