@@ -572,8 +572,8 @@ def check_command(
 ) -> CheckReport:
     """Probe every machine directly with its stored key + the gateway's /healthz; record the
     states and versions, announce each change ONCE, and report a box older than stable.
-    A 401 is repaired only by an explicit recipe. A box that another account holds in a
-    measurement window is not contacted (#151)."""
+    A 401 is repaired only by an explicit recipe. A box in an open measurement window, whoever
+    opened it, is not contacted (#151)."""
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     gateway_url = _gateway_url(paths, gateway_url, strict=False)  # the watchdog never stops on the manifest
@@ -602,8 +602,11 @@ def check_command(
         click.echo(f"  {name:24} {record['state']:12} since {record['since']}  {record['detail']}{mark}")
     for name in sorted(set(report.skipped) - set(status["machines"])):
         click.echo(f"  {name:24} never checked  skipped ({describe_hold(report.skipped[name])})")
-    bad = [n for n, r in status["machines"].items() if r["state"] != STATE_OK]
-    click.echo(f"{len(status['machines']) - len(bad)} ok, {len(bad)} not ok" + (f": {', '.join(bad)}" if bad else ""))
+    checked = {n: r for n, r in status["machines"].items() if n not in report.skipped}
+    bad = [n for n, r in checked.items() if r["state"] != STATE_OK]
+    skipped = f", {len(report.skipped)} skipped" if report.skipped else ""
+    names = f"; not ok: {', '.join(bad)}" if bad else ""
+    click.echo(f"{len(checked) - len(bad)} ok, {len(bad)} not ok{skipped}{names}")
     sleeping = [n for n, r in status["machines"].items() if r.get("asleep") is True]
     if sleeping:
         click.echo(f"asleep (not in the owner notice): {', '.join(sleeping)}")

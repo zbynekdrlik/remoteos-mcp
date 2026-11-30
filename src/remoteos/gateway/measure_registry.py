@@ -122,6 +122,9 @@ class MeasureRegistry:
             windows[window.box] = (*windows.get(window.box, ()), window)
         object.__setattr__(self, "_windows_on", windows)
 
+    def is_declared(self, address: str | None) -> bool:
+        return address in self._boxes_at
+
     def holders(self, host: str | None, now: float, latest: float = math.inf) -> dict[str, Window]:
         """Who holds the box at *host* at *now*: one window per account, the first by box name, so an
         account that declares many names for one address still counts once. A window that ends after

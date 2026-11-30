@@ -48,7 +48,7 @@ def local_midnight(moment: _dt.datetime) -> _dt.datetime:
     return _dt.datetime.combine(moment.astimezone(LOCAL_ZONE).date(), _dt.time(0), tzinfo=LOCAL_ZONE)
 
 
-def _stamp(value: object) -> _dt.datetime | None:
+def parse_stamp(value: object) -> _dt.datetime | None:
     """A stamp ``check`` wrote (ISO 8601 with an offset); anything else (a hand edit) is None."""
     if not isinstance(value, str):
         return None
@@ -70,7 +70,7 @@ def excused(record: dict, moment: _dt.datetime, *, occasional: bool = False) -> 
         return True
     if moment.astimezone(LOCAL_ZONE).time() < REPORT_FROM:
         return True
-    last_ok = _stamp(record.get(LAST_OK))
+    last_ok = parse_stamp(record.get(LAST_OK))
     return last_ok is not None and last_ok >= local_midnight(moment)
 
 
@@ -81,9 +81,9 @@ def carried_last_ok(previous: object, previous_checked_at: object) -> str | None
     over the older records)."""
     if not isinstance(previous, dict):
         return None
-    if _stamp(previous.get(LAST_OK)) is not None:
+    if parse_stamp(previous.get(LAST_OK)) is not None:
         return previous[LAST_OK]
-    if previous.get("state") == "ok" and _stamp(previous_checked_at) is not None:
+    if previous.get("state") == "ok" and parse_stamp(previous_checked_at) is not None:
         return str(previous_checked_at)
     return None
 
