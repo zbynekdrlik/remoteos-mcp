@@ -150,31 +150,18 @@ paths:
   settings of `$idle` through the real API and refuses `-1`: correct GUIDs in the wrong pair would fail there.
   **A `-1` for hibernate in an old snapshot means that the old value was not saved:** never restore it. The plan that
   was active before should still have its own value, because only High performance was changed (not tested).
-- **OneDrive: what is left decides, never the exit code (#148).** On two PCs the uninstaller returned -2147219813
-  although the entry, `OneDrive.exe`, the process and the autostart were gone. So cleanup.ps1 prints the code and reads
-  those four back, for up to 30 s after the uninstaller ends and never past second 150.
-  - It runs only the HKCU entry's command, and only if it has exactly the expected form. Then it starts the file itself
-    with `/uninstall`, never the command text. The refusals are checked again right before the start. `Open` with
-    `FileShare.Read` keeps the file unchanged from the signature check until the start. It is closed right after
-    that, because the uninstaller removes itself.
-  - Any `UserEmail` or `UserCID` value counts as signed in, also an empty one. `UserFolder` alone does not.
-  - Its folders are `UserFolder`, the user's `OneDrive*` environment values and `OneDrive*` in the profile. Only the
-    number of entries is compared, not their content. A path or an account is never printed.
-  - `Start-Process` gives no exit code in 5.1 unless `Handle` was read first.
-  - The tests use a fake profile and fake processes, signature and uninstaller. Unproven in CI: the real uninstaller,
-    its time, its exit codes and what it leaves behind. Two parts are real: the signature check on two other locked
-    programs, and the script's own lock, start and exit code on a copy of cmd.exe. The lock was never used in the field
-    on the uninstaller itself.
 - **180 s is the limit in run-settings.sh, not in Shell (#148).** Shell has no upper limit, and the gateway's read
   timeout is 3700 s. When time runs out, Shell kills the script's processes and the output is lost. Do not just raise
-  it: that hides the cause and makes a run that hangs take longer. It also has to change together with the cleanup limits
-  (60 s to count, 100 s for the last start, 150 s to wait, 165 s for the last count). The first slow run wrote its
+  it: that hides the cause and makes a run that hangs take longer. It also has to change together with the limits in
+  cleanup.ps1 (100 s) and onedrive.ps1 (60, 120 and 150 s). The first slow run wrote its
   snapshot after about 85 s. The cause is not known. So each snapshot has `times` (local time, whole seconds): process
   start, script start, what the script adds (optimize: class compiled, values read) and snapshot folder ready.
   They do not cover the changes after the snapshot. run-settings.sh prints its own start time and the length of the call.
-- **cleanup.ps1 and optimize.ps1 are both right at the margin.** The next addition to either needs a split. Comments
-  were shortened for it, so their reasons are here: `%` and `\"` in a shortcut's arguments, the protected copy that is
-  checked, and the app and taskbar lists in the snapshot, which are only records. Those cannot restore anything.
+- **optimize.ps1 is right at the margin:** the next addition to it needs a split. onedrive.ps1 is apart for its own OK,
+  time and later runs (`.claude/rules/shop-pc-onedrive.md`).
+- **The scripts share their variables with settings-lib.ps1.** A new `$folders` in onedrive.ps1 would have replaced the
+  library's list of open folder handles, and `Save-Snapshot` would have failed. A Linux test compares the names. Only
+  `$times +=` is allowed.
 - **Sources of the names in `$values` and `$tips` (checked 30.11.2026).** Reading a value back proves only that it was
   stored, not what it does.
   - Official: the 8 Edge policies (Microsoft's Edge policy pages), `CreateDesktopShortcutDefault` (EdgeUpdate policies),
