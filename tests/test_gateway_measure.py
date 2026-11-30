@@ -988,6 +988,9 @@ def test_a_second_process_with_the_setting_never_gets_the_counter_not_even_later
                 rig.clock.pass_time(PERIOD)
                 await second.write()
             later = rig.counter_file.exists()
+            managed = CounterFile(rig.counter_file, ProblemLog(logging.getLogger("remoteos.test")))
+            assert managed.take() is True  # and it does not hold the lock against the real one
+            managed.close(busy=False)
             status = (await second.call(BETA)).status_code
         async with rig.running() as restarted:
             rig.clock.pass_time(PERIOD)
@@ -1039,6 +1042,19 @@ def test_a_lock_file_that_is_not_ours_any_more_ends_the_writing(rig, caplog, cha
     asyncio.run(go())
     assert rig.counter_file.read_text() == "the other process's"  # also not deleted by the stop
     assert caplog.text.count("its lock file was deleted or replaced") == 1
+
+
+def test_the_stop_deletes_nothing_when_the_lock_file_was_just_replaced(rig):
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            assert await gateway.count() == 0
+            (rig.own / LOCK).unlink()
+            (rig.own / LOCK).touch()
+            rig.counter_file.write_text("the other process's")  # no round of ours has seen this yet
+
+    asyncio.run(go())
+    assert rig.counter_file.read_text() == "the other process's"
 
 
 def test_a_lock_file_replaced_while_it_is_locked_is_not_a_lock(rig, monkeypatch):
