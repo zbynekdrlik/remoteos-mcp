@@ -9,12 +9,18 @@ injected, so nothing here waits for a minute to pass.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
 import os
+import signal
 import stat
+import subprocess
+import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from contextlib import asynccontextmanager
 
 import httpx2
@@ -22,7 +28,15 @@ import pytest
 from click.testing import CliRunner
 from fastmcp import Client
 from fastmcp.client.auth import BearerAuth
-from fleet_harness import LoopbackServer, RealMachine, closed_port_url, fresh_secret, write_private_json
+from fleet_harness import (
+    LoopbackServer,
+    RealMachine,
+    closed_port_url,
+    free_port,
+    fresh_secret,
+    hermetic_child_env,
+    write_private_json,
+)
 from gateway_harness import (
     MACHINE,
     MACHINE_KEY_VALUE,
@@ -34,14 +48,18 @@ from gateway_harness import (
     FakeMachine,
 )
 from measure_harness import DECISION, Clock, MeasureDir
+from remoteos.gateway.counter_file import CounterFile
 
 from remoteos.gateway import cli as gateway_cli
+from remoteos.gateway import counter_file as counter_module
 from remoteos.gateway import measure as measure_module
 from remoteos.gateway.accesslog import AccessLog, read_access_log
 from remoteos.gateway.app import create_app
+from remoteos.gateway.check import hold_machines
+from remoteos.gateway.keystore import load_keystore
 from remoteos.gateway.manifest import load_manifest
 from remoteos.gateway.measure import CallCounter, Measurement
-from remoteos.gateway.measure_registry import current_account
+from remoteos.gateway.measure_registry import ProblemLog, current_account
 from remoteos.gateway.registry import LiveConfig, load_registry, token_sha256
 
 HOST = "gw-test-host"
@@ -51,6 +69,7 @@ OTHER_IP = "192.0.2.20"
 ALPHA, BETA = "proj-alpha@gw-test-host", "proj-beta@gw-test-host"
 AWAY, HAND = "proj-away@other-host", "alpha@gw-test-host"
 PERIOD = 60
+LOCK = ".mcp-calls.lock"
 SECRET_ARGUMENT = "secret-argument-value"
 TOOL_CALL = {
     "jsonrpc": "2.0",
@@ -116,8 +135,10 @@ class Rig:
 
     @asynccontextmanager
     async def running(self, **timing):
-        """The started gateway. Its two tasks do not run on their own here (an hour apart), so a
-        test decides when the registry is read and the counter is written; *timing* changes that."""
+        """The started gateway. Its two tasks run once at the start and then an hour apart, so a test
+        decides when the registry is read and the counter is written. *timing* changes that, and
+        ``ready=False`` does not wait for that first round."""
+        ready = timing.pop("ready", True)
         config = LiveConfig(self.registry, self.keystore)
         measurement = Measurement(
             config,
@@ -132,7 +153,10 @@ class Rig:
         async with app.router.lifespan_context(app):
             transport = httpx2.ASGITransport(app=app)
             async with httpx2.AsyncClient(transport=transport, base_url="http://gateway.test") as client:
-                yield Running(self, measurement, client)
+                gateway = Running(self, measurement, client)
+                if ready:
+                    await gateway.write()
+                yield gateway
 
     def log(self) -> list[dict]:
         return read_access_log(self.access_log, tail=1000)
@@ -152,9 +176,14 @@ class Running:
         headers = {"Authorization": f"Bearer {token or self.rig.tokens[consumer]}"}
         return await self.client.request(method, f"/{machine}/mcp", json=body, headers=headers)
 
+    async def write(self) -> None:
+        """A whole round: the counter needs a recent read of the registry."""
+        await self.measurement.refresh()
+        await self.measurement.write()
+
     async def count(self, box: str = BOX) -> int | None:
         """What the counter file says now (None = the box is not in it)."""
-        await self.measurement.write()
+        await self.write()
         return self.rig.counted()["boxes"].get(box)
 
 
@@ -235,6 +264,23 @@ def test_another_project_of_the_same_account_cannot_be_told_apart(rig):
 
     asyncio.run(go())
     assert _flags(rig) == [None]
+
+
+def test_a_call_from_the_windows_own_account_is_not_flagged_although_check_skips_the_box(rig):
+    """The two rules differ on purpose: ``check`` is never part of a measurement, a call may be."""
+    own = current_account()
+    rig.projects({"proj-alpha": (HOST, own), "proj-beta": (HOST, "beta")})
+    rig.hold(own)
+
+    async def go():
+        async with rig.running() as gateway:
+            await gateway.call(ALPHA)
+            await gateway.call(BETA)
+
+    asyncio.run(go())
+    assert _flags(rig) == [None, [_flag("foreign", own)]]
+    moment = dt.datetime.fromtimestamp(rig.clock.wall, dt.timezone.utc)
+    assert set(hold_machines(load_keystore(rig.keystore), rig.measure.root, moment).machines) == {MACHINE}
 
 
 def test_closed_and_expired_windows_do_not_flag_and_one_ends_on_time_without_a_new_read(rig):
@@ -379,6 +425,29 @@ def test_a_machine_with_several_boxes_is_flagged_but_never_counted(rig, caplog):
     assert len(errors) == 2  # once for each account that declares one of the boxes
     assert all(MACHINE in error and "alias" in error and BOX in error for error in errors)
     assert any(" alpha: " in error for error in errors) and any(" evil: " in error for error in errors)
+
+
+def test_list_machines_records_one_flag_for_two_machines_on_one_held_box(rig, caplog):
+    with RealMachine(MACHINE_KEY_VALUE) as box:
+        entry = {"url": box.url, "key": MACHINE_KEY_VALUE}
+        write_private_json(rig.keystore, {MACHINE: entry, OTHER_MACHINE: entry})
+        rig.measure.declare("alpha", {BOX: ["127.0.0.1"]})
+        rig.hold("alpha")
+
+        async def go():
+            async with rig.running() as gateway:
+                headers = {"Authorization": f"Bearer {rig.tokens[BETA]}",
+                           "Accept": "application/json, text/event-stream"}
+                body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "ListMachines", "arguments": {}}}
+                return await gateway.client.post("/fleet/mcp", json=body, headers=headers)
+
+        assert asyncio.run(go()).status_code == 200
+
+    [record] = rig.log()
+    assert (record["tool"], record["measure_window"]) == ("ListMachines", [_flag("foreign", "alpha")])
+    lines = _window_lines(caplog)  # the service log still names each machine
+    assert len(lines) == 2 and all(any(name in line for line in lines) for name in (MACHINE, OTHER_MACHINE))
 
 
 def test_a_fault_in_the_flag_or_the_counter_never_reaches_the_call(rig, caplog, monkeypatch):
@@ -620,7 +689,7 @@ def test_a_clock_jump_does_not_bring_the_first_file_forward(rig):
     async def go():
         async with rig.running() as gateway:
             rig.clock.wall += 86_400
-            await gateway.measurement.write()
+            await gateway.write()
             return rig.counter_file.exists()
 
     assert asyncio.run(go()) is False
@@ -663,7 +732,7 @@ def test_the_file_has_exactly_the_agreed_shape_and_everyone_can_read_it(rig):
             async with rig.running() as gateway:
                 rig.clock.pass_time(PERIOD)
                 await gateway.call()
-                await gateway.measurement.write()
+                await gateway.write()
                 return rig.counted(), stat.S_IMODE(rig.counter_file.stat().st_mode), sorted(os.listdir(rig.own))
 
         data, mode, files = asyncio.run(go())
@@ -673,7 +742,8 @@ def test_the_file_has_exactly_the_agreed_shape_and_everyone_can_read_it(rig):
     # a box no machine matches is left out: missing = unknown, never 0
     assert data == {"updated": rig.clock.wall, "period_s": PERIOD, "boxes": {BOX: 1, "rig-quiet": 0}}
     assert mode == 0o644
-    assert files == ["mcp-calls.json"]  # no temp file left
+    assert files == [LOCK, "mcp-calls.json"]  # no temp file left
+    assert stat.S_IMODE((rig.own / LOCK).stat().st_mode) == 0o600  # no other account can take the lock
 
 
 def test_the_first_file_waits_for_a_whole_period_and_an_old_one_is_gone_at_the_start(rig):
@@ -684,10 +754,10 @@ def test_the_first_file_waits_for_a_whole_period_and_an_old_one_is_gone_at_the_s
         async with rig.running() as gateway:
             seen = [rig.counter_file.exists()]
             rig.clock.pass_time(PERIOD - 1)
-            await gateway.measurement.write()
+            await gateway.write()
             seen.append(rig.counter_file.exists())
             rig.clock.pass_time(1)
-            await gateway.measurement.write()
+            await gateway.write()
             seen.append(rig.counter_file.exists())
             return seen
 
@@ -696,7 +766,7 @@ def test_the_first_file_waits_for_a_whole_period_and_an_old_one_is_gone_at_the_s
 
 def test_an_idle_gateway_keeps_writing(rig):
     async def go():
-        async with rig.running(write_s=0.01) as gateway:
+        async with rig.running(write_s=0.01, refresh_s=0.01) as gateway:
             rig.clock.pass_time(PERIOD)
             await _until(rig.counter_file.exists)
             rig.clock.pass_time(500)
@@ -718,49 +788,310 @@ def test_a_clean_stop_ends_both_tasks_and_removes_the_file(rig, caplog):
         return left
 
     assert asyncio.run(go()) == []
-    assert os.listdir(rig.own) == []
+    assert os.listdir(rig.own) == [LOCK]
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-def test_the_stop_waits_for_a_read_in_progress(rig, monkeypatch):
-    real, reading = measure_module.read_registry, threading.Event()
+class _Stuck:
+    """A file call that hangs until ``release``. Then it goes on as if nothing had happened."""
 
-    def slow(*args):
-        reading.set()
-        time.sleep(0.3)
-        return real(*args)
+    def __init__(self, real) -> None:
+        self.real = real
+        self.calls = 0
+        self.finished = 0
+        self.reached = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, *args, **kwargs):
+        self.calls += 1
+        self.reached.set()
+        assert self.release.wait(30)
+        try:
+            return self.real(*args, **kwargs)
+        finally:
+            self.finished += 1
+
+
+def test_a_stuck_registry_read_holds_up_neither_the_start_nor_a_call_nor_the_stop(rig, caplog, monkeypatch):
+    stuck = _Stuck(measure_module.read_registry)
+    monkeypatch.setattr(measure_module, "read_registry", stuck)
+    monkeypatch.setattr(measure_module, "STOP_WAIT_S", 0.2)
+    rig.hold("alpha")
+    started = time.monotonic()
 
     async def go():
-        async with rig.running(refresh_s=0.01):
-            monkeypatch.setattr(measure_module, "read_registry", slow)
-            await _until(reading.is_set)
-        return [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
-
-    assert asyncio.run(go()) == []
-
-
-def test_a_write_in_progress_at_the_stop_cannot_bring_the_file_back(rig, monkeypatch):
-    real, started, go_on = measure_module.atomic_write, asyncio.Event(), None
-
-    async def go():
-        nonlocal go_on
-        loop = asyncio.get_running_loop()
-        go_on = asyncio.Event()
-
-        def slow(path, data, **kwargs):  # a slow disk: the real write, later
-            loop.call_soon_threadsafe(started.set)
-            asyncio.run_coroutine_threadsafe(go_on.wait(), loop).result(10)
-            real(path, data, **kwargs)
-
-        monkeypatch.setattr(measure_module, "atomic_write", slow)
-        async with rig.running(write_s=0.01) as gateway:
+        async with rig.running(ready=False, refresh_s=0.01, write_s=0.01) as gateway:
+            await _until(stuck.reached.is_set)
+            response = await gateway.call(BETA)
             rig.clock.pass_time(PERIOD)
-            await asyncio.wait_for(started.wait(), 10)
-            loop.call_later(0.1, go_on.set)  # only after the stop has begun
-            assert gateway.measurement is not None
+            await _until(lambda: "no finished read" in caplog.text)
+            await asyncio.sleep(0.1)
+            return response.status_code, rig.counter_file.exists(), stuck.calls
 
-    asyncio.run(go())
-    assert os.listdir(rig.own) == []
+    try:
+        assert asyncio.run(go()) == (200, False, 1)  # one thread waits: no new one for each round
+        assert time.monotonic() - started < 5
+    finally:
+        stuck.release.set()
+    assert caplog.text.count("no finished read") == 1
+
+
+def test_a_stuck_delete_at_the_start_holds_up_nothing_and_no_counter_is_written(rig, monkeypatch):
+    rig.counter_file.write_text("old")
+    stuck = _Stuck(CounterFile.take)
+    monkeypatch.setattr(CounterFile, "take", lambda self: stuck(self))
+    monkeypatch.setattr(measure_module, "STOP_WAIT_S", 0.2)
+    started = time.monotonic()
+
+    async def go():
+        async with rig.running(ready=False, refresh_s=0.01, write_s=0.01) as gateway:
+            await _until(stuck.reached.is_set)
+            rig.clock.pass_time(PERIOD)
+            status = (await gateway.call(BETA)).status_code
+            await asyncio.sleep(0.1)
+            return status, rig.counter_file.read_text()
+
+    try:
+        assert asyncio.run(go()) == (200, "old")
+        assert time.monotonic() - started < 5
+    finally:
+        stuck.release.set()
+
+
+def test_no_counter_is_written_before_the_old_one_is_deleted(rig, caplog):
+    rig.counter_file.write_text("old")
+    (rig.own / LOCK).touch(mode=0o600)
+    rig.own.chmod(0o500)  # the lock can be taken, but nothing can be deleted
+
+    async def go():
+        async with rig.running() as gateway:
+            try:
+                rig.clock.pass_time(PERIOD)
+                for _ in range(3):
+                    await gateway.write()
+                before = rig.counter_file.read_text()
+            finally:
+                rig.own.chmod(0o755)
+            return before, await gateway.count()
+
+    assert asyncio.run(go()) == ("old", 0)
+    assert caplog.text.count("the old call counter: cannot be deleted") == 1
+
+
+@pytest.mark.parametrize("hangs_in", ["the write", "fsync"])
+def test_a_write_that_ends_after_the_stop_cannot_bring_the_file_back(rig, monkeypatch, hangs_in):
+    target, name = (counter_module, "atomic_write") if hangs_in == "the write" else (os, "fsync")
+    stuck = _Stuck(getattr(target, name))
+    monkeypatch.setattr(measure_module, "STOP_WAIT_S", 0.2)
+    started = time.monotonic()
+
+    async def go():
+        async with rig.running(write_s=0.01, refresh_s=0.01):
+            rig.clock.pass_time(PERIOD)
+            await _until(rig.counter_file.exists)
+            monkeypatch.setattr(target, name, stuck)
+            await _until(stuck.reached.is_set)
+
+    try:
+        asyncio.run(go())
+        assert time.monotonic() - started < 5
+        assert not rig.counter_file.exists()
+        # The thread may still be busy with the file, so the lock stays until this process ends.
+        assert CounterFile(rig.counter_file, ProblemLog(logging.getLogger("remoteos.test"))).take() is False
+    finally:
+        stuck.release.set()
+    deadline = time.monotonic() + 10
+    while not stuck.finished and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)  # what comes after the hanging call: the rename that must not happen
+    assert stuck.finished and os.listdir(rig.own) == [LOCK]
+
+
+def test_a_stuck_final_delete_does_not_hold_up_the_stop(rig, monkeypatch):
+    stuck = _Stuck(CounterFile.close)
+    monkeypatch.setattr(CounterFile, "close", lambda self, **kwargs: stuck(self, **kwargs))
+    monkeypatch.setattr(measure_module, "STOP_WAIT_S", 0.2)
+    started = time.monotonic()
+
+    async def go():
+        async with rig.running():
+            pass
+
+    try:
+        asyncio.run(go())
+        assert stuck.calls == 1 and time.monotonic() - started < 5
+    finally:
+        stuck.release.set()
+
+
+def test_a_second_gateway_never_touches_the_counter_and_takes_over_after_the_first(rig, caplog):
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as first:
+            rig.clock.pass_time(PERIOD)
+            await first.call(BETA)
+            assert await first.count() == 1
+            content = rig.counter_file.read_text()
+            async with rig.running() as second:  # its start would have deleted the file
+                rig.clock.pass_time(PERIOD)
+                for _ in range(3):
+                    await second.write()
+                status = (await second.call(BETA)).status_code
+                seen = [rig.counter_file.read_text() == content]
+            seen.append(rig.counter_file.read_text() == content)  # and its stop, too
+        after = []
+        async with rig.running() as third:
+            rig.clock.pass_time(PERIOD)
+            after.append(await third.count())
+        return status, seen, after
+
+    assert asyncio.run(go()) == (200, [True, True], [0])
+    assert _flags(rig) == [[_flag("foreign", "alpha")]] * 2  # the second one flags too
+    assert caplog.text.count("another gateway process") == 1
+
+
+def test_the_counter_stops_after_thirty_seconds_without_a_finished_read(rig, caplog, monkeypatch):
+    real = measure_module.read_registry
+
+    async def go():
+        async with rig.running(refresh_s=0.01) as gateway:
+            rig.clock.pass_time(PERIOD)
+            await gateway.write()
+            first = rig.counted()["updated"]
+
+            def broken(*args):
+                raise RuntimeError("a bug")
+
+            monkeypatch.setattr(measure_module, "read_registry", broken)
+            await _until(lambda: "RuntimeError" in caplog.text)
+            rig.clock.pass_time(30)
+            await gateway.measurement.write()
+            at_the_limit = rig.counted()["updated"]
+            for _ in range(3):
+                rig.clock.pass_time(1)
+                await gateway.measurement.write()
+            stopped = rig.counted()["updated"]
+            monkeypatch.setattr(measure_module, "read_registry", real)
+            await gateway.write()
+            return [t - first for t in (at_the_limit, stopped, rig.counted()["updated"])]
+
+    assert asyncio.run(go()) == [30, 30, 33]
+    assert caplog.text.count("no finished read") == 1
+
+
+def test_a_missing_registry_is_a_finished_read(rig):
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            await gateway.write()
+            for path in (rig.measure.root / "alpha").iterdir():
+                path.unlink()
+            (rig.measure.root / "alpha").rmdir()
+            rig.clock.pass_time(PERIOD)
+            await gateway.write()
+            return rig.counted()
+
+    assert asyncio.run(go()) == {"updated": rig.clock.wall, "period_s": PERIOD, "boxes": {}}
+
+
+# -- real processes ------------------------------------------------------------------------------
+
+
+class Served:
+    """A real ``remoteos-gateway serve``. *patch* is code that runs before it starts."""
+
+    def __init__(self, rig: Rig, port: int, patch: str = "") -> None:
+        self.url = f"http://127.0.0.1:{port}/healthz"
+        self.log = rig.tmp / f"serve-{time.monotonic_ns()}.log"
+        paths = ["--registry", rig.registry, "--machines", rig.keystore, "--manifest", rig.manifest,
+                 "--access-log", rig.access_log, "--measure-root", rig.measure.root]
+        script = f"import threading\nfrom remoteos.gateway import cli, measure\n{patch}\ncli.main()"
+        with self.log.open("wb") as log:
+            self.process = subprocess.Popen(
+                [sys.executable, "-c", script, *map(str, paths), "serve", "--host", "127.0.0.1", "--port", str(port)],
+                env=hermetic_child_env(rig.tmp), stdout=log, stderr=log,
+            )
+
+    def wait_until_it_answers(self) -> None:
+        def answers() -> bool:
+            assert self.process.poll() is None, self.log.read_text()
+            try:
+                with urllib.request.urlopen(self.url, timeout=2):
+                    return True
+            except (urllib.error.URLError, ConnectionError, TimeoutError):
+                return False
+
+        _wait(answers, 30)
+
+    def stop(self, how: int = signal.SIGTERM) -> float:
+        started = time.monotonic()
+        self.process.send_signal(how)
+        self.process.wait(timeout=30)
+        return time.monotonic() - started
+
+
+def _wait(condition, seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, f"not true within {seconds} s"
+        time.sleep(0.05)
+
+
+@pytest.fixture
+def serve(rig):
+    started: list[Served] = []
+
+    def start(port: int, patch: str = "") -> Served:
+        started.append(Served(rig, port, patch))
+        return started[-1]
+
+    yield start
+    for served in started:
+        if served.process.poll() is None:
+            served.process.kill()
+        served.process.wait(timeout=10)
+
+
+def test_a_second_process_leaves_the_counter_alone_and_takes_over_when_the_first_dies(rig, serve):
+    quick = "measure.Measurement.__init__.__kwdefaults__['write_s'] = 0.2"
+    rig.counter_file.write_text("from an earlier run")
+    port = free_port()
+    first = serve(port, quick)
+    first.wait_until_it_answers()
+    _wait(lambda: not rig.counter_file.exists(), 10)  # it owns the counter
+    rig.counter_file.write_text("the first one's")
+
+    failed = serve(port, quick)  # uvicorn runs the start-up before it finds the port taken
+    assert failed.process.wait(timeout=30) != 0
+    assert "address already in use" in failed.log.read_text()
+    assert rig.counter_file.read_text() == "the first one's"
+
+    manual = serve(free_port(), quick)
+    manual.wait_until_it_answers()
+    _wait(lambda: "another gateway process" in manual.log.read_text(), 10)
+    manual.stop()
+    assert rig.counter_file.read_text() == "the first one's"
+    assert manual.log.read_text().count("another gateway process") == 1
+
+    successor = serve(free_port(), quick)
+    _wait(lambda: "another gateway process" in successor.log.read_text(), 30)
+    first.stop(signal.SIGKILL)  # no clean-up at all: the system releases the lock
+    _wait(lambda: not rig.counter_file.exists(), 10)
+
+
+@pytest.mark.parametrize("stuck", ["read_registry", "CounterFile.take"])
+def test_a_real_process_starts_and_ends_although_file_work_never_returns(rig, serve, stuck):
+    """Python waits at exit for an executor's threads, so this needs a real process."""
+    gateway = serve(free_port(), f"measure.{stuck} = lambda *args: threading.Event().wait()")
+    gateway.wait_until_it_answers()
+
+    assert gateway.stop() < 15
+    assert gateway.process.returncode == -signal.SIGTERM
+    assert "Traceback" not in gateway.log.read_text()
+
+
+# -- failures of the counter ---------------------------------------------------------------------
 
 
 def test_a_failed_write_is_logged_once_never_hurts_a_call_and_recovers(rig, caplog):
@@ -770,7 +1101,7 @@ def test_a_failed_write_is_logged_once_never_hurts_a_call_and_recovers(rig, capl
             rig.own.chmod(0o500)
             try:
                 for _ in range(3):
-                    await gateway.measurement.write()
+                    await gateway.write()
                     assert (await gateway.call()).status_code == 200
             finally:
                 rig.own.chmod(0o755)
@@ -793,7 +1124,7 @@ def test_a_counter_task_that_fails_unexpectedly_keeps_going(rig, caplog, monkeyp
     monkeypatch.setattr(measure_module, "match_boxes", sometimes)
 
     async def go():
-        async with rig.running(write_s=0.01):
+        async with rig.running(write_s=0.01, refresh_s=0.01):
             rig.clock.pass_time(PERIOD)
             await _until(rig.counter_file.exists)
 
@@ -832,7 +1163,7 @@ def test_no_account_of_our_own_writes_no_file(rig, caplog, monkeypatch):
     async def go():
         async with rig.running() as gateway:
             rig.clock.pass_time(PERIOD)
-            await gateway.measurement.write()
+            await gateway.write()
             return await gateway.call(BETA)
 
     assert asyncio.run(go()).status_code == 200
@@ -861,6 +1192,7 @@ def test_the_fleet_path_is_flagged_and_counted_once_per_request_the_box_gets(rig
         app = create_app(config, AccessLog(rig.access_log), measurement=measurement)
 
         async def counts():
+            await measurement.refresh()
             await measurement.write()
             return rig.counted()["boxes"]
 
@@ -938,6 +1270,8 @@ def test_serve_uses_the_registry_the_manifest_and_its_own_folder(rig, monkeypatc
         async def go():
             async with app.router.lifespan_context(app):
                 measurement = app.state.gateway.measurement
+                await measurement.refresh()
+                await measurement.write()
                 seen["old file"] = rig.counter_file.exists()
                 seen["windows"] = [(w.account, w.box) for w in measurement.registry.windows]
                 registry = load_registry(rig.registry)
