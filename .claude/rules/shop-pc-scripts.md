@@ -113,6 +113,20 @@ paths:
 - **`VisualFXSetting` is only the dialog's choice.** The effects are `SystemParametersInfo` values, and so is
   the screensaver (get 0x10, set 0x11; set as well as `ScreenSaveActive`; what the registry value alone does to the running session was not measured). Power
   values come from powrprof, because `powercfg /q` is localized and can hide settings.
+- **Scheduled tasks only through COM (`Schedule.Service`), never `Get-ScheduledTask` / `Disable-ScheduledTask` (#148).**
+  On a Windows 10 PC with task entries in the registry but no task file, `Get-ScheduledTask` failed for every task
+  ("The system cannot find the file specified"), also with `-TaskPath` / `-TaskName`. COM listed every folder. Which
+  entry broke the cmdlet is not known. Never repair or delete such entries for this. List with `GetTasks(1)` (hidden
+  tasks too) in every folder of `GetFolders(0)`, from `\`. Change and compare a task by its full path, because two
+  folders can have the same name. Read back with a new list: a task that is gone is simply not there. It must have
+  `Enabled` false and `State` 1 (a task that still runs is not ok).
+- **PowerShell turns an error in a COM property into `$null`, also with `Stop`** (`WrapGetMemberInTry` in the source of
+  PowerShell 7.4.6; 5.1 was not measured). A task without a name would then be skipped in silence, and a missing
+  `Count` would look like an empty folder. So `Get-TaskValue` checks each value, and the lists are read with `Count`
+  and `Item(1..n)`, without an enumerator. CI has no broken entries, so only a run on such a PC proves that part.
+- **A test replaces one of optimize.ps1's own helpers with `pc.run(helpers=...)`**, which goes in after the real ones.
+  Anything defined before the script is overwritten by it. The task fakes are COM-like objects below `Get-TaskRoot`;
+  the real test has its own folder and replaces the name match, so it never touches the runner's OneDrive tasks.
 - **Tests inject a failure with a function named like the cmdlet** (functions win), or with a fake
   `ShopPcAccount` / `ShopPcSystem` class defined first: the scripts skip `Add-Type` when the type exists. The registry
   goes to the test's own HKCU key. The real-account tests put Winlogon and the LSA secret back and compare them.

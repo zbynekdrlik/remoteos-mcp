@@ -395,6 +395,14 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 10. **Old accounts.** List the enabled local accounts, the administrators (`net localgroup Administrators`:
     `Get-LocalGroupMember` fails on an orphaned SID), and what runs as each account (services, tasks). Show the
     owner privately each account that is not `<account>`, and remove it only after he says yes to that account.
+    **List tasks with Task Scheduler's COM interface, here and in step 9**, not with `Get-ScheduledTask`: one broken
+    entry can make that fail for every task. Connect `New-Object -ComObject Schedule.Service` and go through every
+    folder: start at `GetFolder('\')`, read `GetTasks(1)` (hidden tasks too), then do the same for each of its
+    `GetFolders(0)`. Read each list with `Count` and `Item(1)` to `Item(Count)`. The account is
+    `Definition.Principal.UserId`, or `GroupId` when the task runs as a group. An error, or a missing `Count`, item,
+    path, `Definition` or `Principal` (PowerShell shows a failed read as `$null`) means that the list is **not
+    complete**. Then nothing proves that no task uses the account: do not change its password and do not remove it.
+    Tell the owner.
     Refuse if it has a profile or anything still runs as it (disabled OneDrive tasks do not count). Old profile
     folders are data: never delete them without his OK. Check the shares too: report them to the owner
     privately, do not change them.
