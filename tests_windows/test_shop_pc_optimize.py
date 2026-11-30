@@ -786,11 +786,18 @@ try {{
     assert got == "True False True"
 
 
-def test_the_screen_off_setting_is_the_one_windows_calls_videoidle():
+@pytest.mark.parametrize(("guid", "alias"), [
+    ("238c9fa8-0aad-41ed-83f4-97be242c8f20", "sub_sleep"),
+    ("29f6c1db-86da-48c5-9fdb-f2b67b1f44da", "standbyidle"),
+    ("9d7815a6-7ee4-497e-8888-515a05f02364", "hibernateidle"),
+    ("7516b95f-f776-4464-8c53-06167f40cc99", "sub_video"),
+    ("3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e", "videoidle"),
+])
+def test_the_power_settings_are_the_ones_windows_names(guid, alias):
+    """The fake had the same wrong hibernate GUID as the script, so only the real aliases can prove them."""
     aliases = powershell("powercfg /aliases").lower()
-    for guid, alias in (("7516b95f-f776-4464-8c53-06167f40cc99", "sub_video"),
-                        ("3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e", "videoidle")):
-        assert f"'{guid}'" in SCRIPT and any(line.split() == [guid, alias] for line in aliases.splitlines()), aliases
+    assert any(line.split() == [guid, alias] for line in aliases.splitlines()), aliases
+    assert f"'{guid}'" in SCRIPT
 
 
 def test_the_native_call_turns_the_screensaver_off_for_this_session_and_in_the_registry():
