@@ -23,7 +23,7 @@ from pathlib import Path
 import click
 
 from remoteos.gateway import cli_fleet
-from remoteos.gateway.check import load_status
+from remoteos.gateway.check import describe_hold, load_status
 from remoteos.gateway.enroll import (
     SECRET_TTL_S,
     Airuleset,
@@ -264,9 +264,13 @@ def finish_registration(ctx: click.Context, registration: Registration, *, name:
         after_store()
     ctx.invoke(cli_fleet.sync_configs_command, dry_run=False, local_host=local_host, prune=False)
     # ctx.invoke fills a parameter's DEFAULT, never its envvar: pass what the command line would read
-    ctx.invoke(cli_fleet.check_command, status_file=status_file, gateway_url=None, **notify, local_host=local_host,
-               releases_url=os.environ.get("REMOTEOS_RELEASES_URL", RELEASES_URL),
-               enroll_dir=enroll_dir or Path(os.environ.get("REMOTEOS_GATEWAY_ENROLL_DIR") or DEFAULT_ENROLL_DIR))
+    report = ctx.invoke(
+        cli_fleet.check_command, status_file=status_file, gateway_url=None, **notify, local_host=local_host,
+        releases_url=os.environ.get("REMOTEOS_RELEASES_URL", RELEASES_URL),
+        enroll_dir=enroll_dir or Path(os.environ.get("REMOTEOS_GATEWAY_ENROLL_DIR") or DEFAULT_ENROLL_DIR))
+    if name in report.skipped:  # #151: everything is in place, and the machine accepted the key above
+        click.echo(f"{name}: check skipped it ({describe_hold(report.skipped[name])}); a later check will record it")
+        return
     machines = load_status(status_file.expanduser()).get("machines")
     record = machines.get(name) if isinstance(machines, dict) else None
     if not isinstance(record, dict) or record.get("state") != STATE_OK:

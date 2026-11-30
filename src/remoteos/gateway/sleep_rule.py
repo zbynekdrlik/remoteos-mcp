@@ -74,7 +74,7 @@ def excused(record: dict, moment: _dt.datetime, *, occasional: bool = False) -> 
     return last_ok is not None and last_ok >= local_midnight(moment)
 
 
-def _carried_last_ok(previous: object, previous_checked_at: object) -> str | None:
+def carried_last_ok(previous: object, previous_checked_at: object) -> str | None:
     """The last-ok stamp a record keeps while the box is not ok. A record from before #118 has
     none: if it was ok, the run that wrote it (``checked_at``) is when it was last seen ok. The
     caller passes None for a previous run that FAILED (``_report_failure`` rewrote ``checked_at``
@@ -86,6 +86,17 @@ def _carried_last_ok(previous: object, previous_checked_at: object) -> str | Non
     if previous.get("state") == "ok" and _stamp(previous_checked_at) is not None:
         return str(previous_checked_at)
     return None
+
+
+def keep(record: dict, previous: dict, previous_checked_at: object) -> None:
+    """Carry *previous*'s fields into the *record* of a box this run did not check (#151). Nothing is
+    judged again: the hour alone must not turn an excused box into a reported one."""
+    last_ok = carried_last_ok(previous, previous_checked_at)
+    if last_ok is not None:
+        record[LAST_OK] = last_ok
+    for name in (MAY_SLEEP, OCCASIONAL, ASLEEP):
+        if previous.get(name) is True:
+            record[name] = True
 
 
 def apply(
@@ -101,7 +112,7 @@ def apply(
     stretch notified. *modes* maps a machine to its key-store sleep mode (``MachineEntry.sleep``)."""
     for name, record in machines.items():
         previous = old_machines.get(name)
-        last_ok = stamp if record["state"] == "ok" else _carried_last_ok(previous, previous_checked_at)
+        last_ok = stamp if record["state"] == "ok" else carried_last_ok(previous, previous_checked_at)
         if last_ok is not None:
             record[LAST_OK] = last_ok
         # back after a night nobody was told about: not news. Keyed on the PREVIOUS record, so it

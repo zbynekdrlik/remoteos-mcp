@@ -124,7 +124,7 @@ def check_bind_host(host: str) -> str:
 )
 @click.option(
     "--measure-root",
-    type=click.Path(file_okay=False, path_type=Path),
+    type=click.Path(readable=False, path_type=Path),  # no check here: a broken registry must never stop a command
     envvar="REMOTEOS_GATEWAY_MEASURE_ROOT",
     default=DEFAULT_MEASURE_ROOT,
     show_default=True,

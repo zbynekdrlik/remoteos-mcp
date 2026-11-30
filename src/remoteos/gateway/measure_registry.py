@@ -111,13 +111,14 @@ class MeasureRegistry:
             windows[window.box] = (*windows.get(window.box, ()), window)
         object.__setattr__(self, "_windows_on", windows)
 
-    def holders(self, host: str | None, now: float) -> dict[str, Window]:
+    def holders(self, host: str | None, now: float, latest: float = math.inf) -> dict[str, Window]:
         """Who holds the box at *host* at *now*: one window per account, the first by box name, so an
-        account that declares many names for one address still counts once."""
+        account that declares many names for one address still counts once. A window that ends after
+        *latest* does not count."""
         found: dict[str, Window] = {}
         for box in sorted(self._boxes_at.get(host or "", ())):
             for window in self._windows_on.get(box, ()):
-                if window.until > now:
+                if now < window.until <= latest:
                     found.setdefault(window.account, window)
         return found
 

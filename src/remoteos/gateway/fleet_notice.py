@@ -57,17 +57,23 @@ _NO_ORG = "bez organizácie"
 _GROUP_ORDER = (ORG_TITLES["slovnormal"], ORG_TITLES["nlmedia"], _NO_ORG)
 
 
+def _waits(record: dict, notified: bool) -> bool:
+    """A box this run did not check (``skipped``, #151) whose alert is still owed: it waits for the
+    next real check. One already announced stays in its notice, so a skip never changes the box set."""
+    return "skipped" in record and not notified
+
+
 def _is_down(record: dict) -> bool:
     """Not ok, and not a box excused for sleeping after hours (``sleep_rule``, #118)."""
-    return record["state"] != "ok" and record.get("asleep") is not True
+    return record["state"] != "ok" and record.get("asleep") is not True and not _waits(record, record["notified"])
 
 
 def _is_stale(record: dict) -> bool:
-    return "drift" in record
+    return "drift" in record and not _waits(record, record["drift"]["notified"])
 
 
 def _is_no_admin(record: dict) -> bool:
-    return "no_admin" in record
+    return "no_admin" in record and not _waits(record, record["no_admin"]["notified"])
 
 
 _OPEN: dict[str, Callable[[dict], bool]] = {DOWN: _is_down, STALE: _is_stale, NO_ADMIN: _is_no_admin}
