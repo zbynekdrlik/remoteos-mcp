@@ -98,7 +98,8 @@ paths:
   allowed, each once: a profile choice and exactly `--source-shortcut-location=desktop`. The name of
   the second one suggests that it only says where Edge was started, but no official documentation was found. Any other argument can open the shop's app, so that shortcut stays. It is one anchored, case-sensitive
   pattern with plain spaces between arguments. It allows no backslash in the profile, because Windows reads `\"` as
-  part of the value, so a pattern could see other arguments than Windows does.
+  part of the value, so a pattern could see other arguments than Windows does. It allows no `%` either, because
+  the shell can expand `%NAME%`.
 - **An error's message is never the flag: it can be empty.** `$readProblem` held only the message, so
   `New-Object Exception ''` made every app look removed. Use a boolean that becomes true only after the read
   (`$readOk`), and put the exception's type in the text.
@@ -122,11 +123,17 @@ paths:
   entry broke the cmdlet is not known. Never repair or delete such entries for this. List with `GetTasks(1)` (hidden
   tasks too) in every folder of `GetFolders(0)`, from `\`. Change and compare a task by its full path, because two
   folders can have the same name. Read back with a new list: a task that is gone is simply not there. It must have
-  `Enabled` false and `State` 1 (a task that still runs is not ok).
+  `Enabled` false and `State` 1 (a task that still runs is not ok). **A listed task may not open:** in the field, one
+  had Name, Path, `Enabled` true and `State` 3, but `GetTask` gave 0x80070002 and its `Definition` was empty. So
+  `Enabled` and `State` are no proof of that, or of who it runs as. If its name does not match, it does not stop
+  `optimize`. A OneDrive one is FAILED. Steps 9 and 10 stop there, because its account is unknown.
 - **PowerShell turns an error in a COM property into `$null`, also with `Stop`** (`WrapGetMemberInTry` in the source of
   PowerShell 7.4.6; 5.1 was not measured). A task without a name would then be skipped in silence, and a missing
   `Count` would look like an empty folder. So `Get-TaskValue` checks each value, and the lists are read with `Count`
-  and `Item(1..n)`, without an enumerator. CI has no broken entries, so only a run on such a PC proves that part.
+  and `Item(1..n)`, without an enumerator. `cleanup.ps1` checks a shortcut's `Arguments` for `$null` too. CI has no
+  broken entries. The list functions read one such PC without an error; disable and read-back have not run there yet.
+- **Variable names ignore case, and a fake's `$global:X` is also the script's top-level `$x`:** the library's
+  `$folders` replaced a fake's `$global:Folders`. A Linux test compares the names.
 - **A test replaces one of optimize.ps1's own helpers with `pc.run(helpers=...)`**, which goes in after the real ones.
   Anything defined before the script is overwritten by it. The task fakes are COM-like objects below `Get-TaskRoot`;
   the real test has its own folder and replaces the name match, so it never touches the runner's OneDrive tasks.
