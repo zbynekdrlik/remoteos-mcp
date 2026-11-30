@@ -62,8 +62,12 @@ class Pc:
         write_values(winreg.HKEY_CURRENT_USER, f"{self.key}\\{path}", values)
 
     def run(self, breaks: str = "", data: str | None = None, as_text: bool = False, mode: str = "cleanup",
-            text: str = "") -> tuple[int, str]:
+            text: str = "", link: str = "") -> tuple[int, str]:
         script = redirect(settings_script("cleanup.ps1", mode, text), self.root)
+        if link:  # instead of the real shortcut object
+            real = "(New-Object -ComObject WScript.Shell).CreateShortcut($Path)"
+            assert script.count(real) == 1
+            script = script.replace(real, link)
         for name, path in {"DesktopDirectory": self.desktop, "CommonDesktopDirectory": self.public,
                            "ApplicationData": self.appdata}.items():
             assert script.count(f"[Environment]::GetFolderPath('{name}')") == 1
@@ -227,7 +231,14 @@ def test_a_slow_first_read_uses_up_the_time_too(pc):
 # --- the Edge desktop shortcuts -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("arguments", ["", "--profile-directory=Default", '--profile-directory="Profile 1"'])
+SOURCE = "--source-shortcut-location=desktop"
+PROFILE, QUOTED = "--profile-directory=Default", '--profile-directory="Profile 1"'
+URL = "https://app.example.test"
+
+
+@pytest.mark.parametrize("arguments", [
+    "", PROFILE, QUOTED, SOURCE, f"{SOURCE} {PROFILE}", f"{PROFILE} {SOURCE}", f"{SOURCE} {QUOTED}",
+    f"{QUOTED} {SOURCE}"])
 def test_edge_shortcuts_on_both_desktops_are_saved_and_removed(pc, arguments):
     old = {place: shortcut(folder / NAME, edge(), arguments)
            for place, folder in (("user", pc.desktop), ("public", pc.public))}
@@ -254,6 +265,21 @@ def test_edge_shortcuts_on_both_desktops_are_saved_and_removed(pc, arguments):
     ("", "--app=https://app.example.test", "arguments"), ("", "https://app.example.test", "arguments"),
     ("", "--profile-directory=Default --app=https://app.example.test", "arguments"),
     ("", "--profile-directory=Default https://app.example.test", "arguments"),
+    *(("", arguments, "arguments") for arguments in (
+        "--source-shortcut-location=taskbar", SOURCE + "2", "--source-shortcut-location=", "--source-shortcut-location",
+        '--source-shortcut-location="desktop"', f'"{SOURCE}"', SOURCE.upper(),
+        f"{SOURCE} {SOURCE}", f"{SOURCE} {PROFILE} {SOURCE}", f"{PROFILE} {SOURCE} {PROFILE}", f"{PROFILE} {PROFILE}",
+        f"{SOURCE} --kiosk", f"--kiosk {SOURCE}", f"{PROFILE} --kiosk {SOURCE}", f"{SOURCE} {PROFILE} --kiosk",
+        f"{SOURCE} {URL}", f"{URL} {SOURCE}", f"{SOURCE} {URL} {PROFILE}", f"{PROFILE} {SOURCE} {URL}",
+        f"{SOURCE} --app={URL}", f'{SOURCE} "{URL}"',
+        # Quotes: no space after one, one left open, and a backslash before one (part of the value for Windows)
+        f"{QUOTED}{SOURCE}", f'{SOURCE} --profile-directory="Default', f'--profile-directory="a"{URL} {SOURCE}',
+        # A value that the shell expands later
+        "--profile-directory=%X%", '--profile-directory="%X%"', f'{SOURCE} --profile-directory="a %X%"',
+        f"--profile-directory=a%X% {SOURCE}",
+        r'--profile-directory="a\"', rf'--profile-directory="a\" {SOURCE}',
+        rf'{SOURCE} --profile-directory="a\" "{URL}"',
+    )),
 ])
 def test_a_shortcut_that_is_not_plain_edge_stays_and_is_a_failure(pc, target, arguments, says):
     before = shortcut(pc.desktop / NAME, target or edge(), arguments)
@@ -261,6 +287,16 @@ def test_a_shortcut_that_is_not_plain_edge_stays_and_is_a_failure(pc, target, ar
     assert code == 1 and (pc.desktop / NAME).read_bytes() == before, out
     _failed(out, "Edge desktop shortcut (user)", says, "it is still there")
     assert "app.example.test" not in out and str(pc.desktop) not in out
+
+
+@pytest.mark.parametrize(("arguments", "removed"), [("''", True), ("$null", False)])
+def test_arguments_that_could_not_be_read_are_not_no_arguments(pc, arguments, removed):
+    # PowerShell turns an error in a COM property into $null
+    shortcut(pc.desktop / NAME, edge())
+    code, out = pc.run(link=f"([pscustomobject]@{{ TargetPath = {q(edge())}; Arguments = {arguments} }})")
+    assert (code == 0) is removed and (pc.desktop / NAME).exists() is not removed, out
+    if not removed:
+        _failed(out, "Edge desktop shortcut (user)", "arguments", "it is still there")
 
 
 def test_a_file_that_is_no_shortcut_stays(pc):

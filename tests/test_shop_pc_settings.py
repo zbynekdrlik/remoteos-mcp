@@ -274,6 +274,44 @@ def test_the_browser_policies_are_the_supported_ones_and_no_browser_is_closed():
             assert not re.search(r"(Stop-Process|taskkill|\.Kill\(|CloseMainWindow).*(chrome|edge)", line, re.I)
 
 
+def test_the_scheduled_tasks_are_read_and_changed_without_the_cmdlets():
+    # One broken entry makes Get-ScheduledTask fail for the whole PC (#148)
+    for script in SKILL.glob("*.ps1"):
+        assert not re.search(r"(Get|Disable)-ScheduledTask", script.read_text()), script.name
+    assert "New-Object -ComObject Schedule.Service" in (SKILL / "optimize.ps1").read_text()
+
+
+@pytest.mark.parametrize("name", ["optimize", "cleanup"])
+def test_the_windows_tests_fakes_share_no_variable_with_the_script(name):
+    # Names ignore case: the library's $folders replaced a fake's $global:Folders (#148)
+    tests = Path(__file__).resolve().parent.parent / "tests_windows" / f"test_shop_pc_{name}.py"
+    fakes = {one.lower() for one in re.findall(r"\$global:(\w+)", tests.read_text(encoding="utf-8"))}
+    script = (SKILL / "settings-lib.ps1").read_text() + (SKILL / f"{name}.ps1").read_text()
+    own = {one.lower() for one in re.findall(r"^\s*\$(?:script:)?(\w+)\s*\+?=", script, re.M)}
+    own |= {one.lower() for one in re.findall(r"(?:foreach|for) \(\$(\w+)", script)}
+    assert "folders" in own and fakes and not fakes & own
+
+
+def test_the_skill_proves_which_tasks_use_an_account_before_the_password_form():
+    text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
+    step = text.split("9. **The admin account's", 1)[1].split("10. **Old accounts.**", 1)[0]
+    before, form = step.split("Ask for the CURRENT and the NEW password", 1)
+    assert "secret request" in form
+    for word in ("Schedule.Service", "not `Get-ScheduledTask`", "elevated", "can see", "`GetTasks(1)`", "0x80070002",
+                 "Both empty", "SID", "cannot be converted", "Group tasks", "**not complete**", "do not ask"):
+        assert word in before, word
+    old = text.split("10. **Old accounts.**", 1)[1].split("11. **Automatic sign-in**", 1)[0]
+    assert "the task check from step 9" in old and "Schedule.Service" not in old
+    assert "do not remove" in old
+
+
+def test_the_skill_says_what_to_do_with_a_task_that_still_runs():
+    text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
+    step = text.split("6. **Optimization", 1)[1].split("**Browser pop-ups.**", 1)[0]
+    for word in ("state 2", "state 4", "run `optimize` again", "Never force a task to stop"):
+        assert word in step, word
+
+
 def test_each_step_is_in_the_checklist_and_checked_after_the_restart():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     checklist = text.split("## Checklist", 1)[1].split("## Steps", 1)[0]
@@ -338,6 +376,12 @@ def test_a_shortcut_that_must_stay_needs_a_recorded_exception():
         assert word in step, word
     source = (SKILL / "cleanup.ps1").read_text()
     assert "it is still there" in source and "so it was not removed: ask the owner" in source
+
+
+def test_the_skill_names_the_only_two_arguments_of_a_plain_edge_shortcut():
+    text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
+    assert "`--source-shortcut-location=desktop`" in text and "(a profile choice is fine)" not in text
+    assert "--source-shortcut-location=desktop" in (SKILL / "cleanup.ps1").read_text()
 
 
 def test_the_skill_says_which_site_entries_stop_which_runs():

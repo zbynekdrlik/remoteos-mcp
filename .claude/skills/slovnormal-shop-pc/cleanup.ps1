@@ -45,13 +45,19 @@ function Find-Shortcut([string]$Place) {
 }
 
 function Get-ShortcutProblem([string]$Path) {
-    # -> '' for plain Edge. Another target, or arguments (they can open the shop's app), is not ours to remove.
+    # -> '' for plain Edge. Another target, or other arguments (they can open the shop's app), is not ours to remove.
     try { $link = (New-Object -ComObject WScript.Shell).CreateShortcut($Path) } catch { return 'it could not be read' }
     $edge = @(foreach ($root in 'ProgramFilesX86', 'ProgramFiles') {
         Join-Path ([Environment]::GetFolderPath($root)) 'Microsoft\Edge\Application\msedge.exe'
     })
     if ($edge -notcontains $link.TargetPath) { return 'it opens another program, or is no shortcut' }
-    if ("$($link.Arguments)".Trim() -notmatch '^(--profile-directory=("[^"]*"|[^\s"]+))?\z') { return 'it has arguments' }
+    # A failed read of a COM property is only a $null, not "no arguments"
+    if ($null -eq $link.Arguments) { return 'its arguments could not be read' }
+    # Each of these at most once, in either order, and nothing else. No backslash: Windows reads \" as part of a value.
+    # No %: the shell can expand %NAME% to something else when the shortcut is opened.
+    $one = '--profile-directory=("[^"\\%]*"|[^\s"\\%]+)'
+    $from = '--source-shortcut-location=desktop'
+    if ("$($link.Arguments)" -cnotmatch "^ *($one( +$from)?|$from( +$one)?)? *\z") { return 'it has other arguments' }
     return ''
 }
 

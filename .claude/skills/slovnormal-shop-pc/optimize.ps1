@@ -7,7 +7,7 @@
 $high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
 $idle = [ordered]@{  # subgroup, setting
     standby = '238c9fa8-0aad-41ed-83f4-97be242c8f20', '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'
-    hibernate = '238c9fa8-0aad-41ed-83f4-97be242c8f20', '9d7815a6-7ee4-497e-8888-515a05a02364'
+    hibernate = '238c9fa8-0aad-41ed-83f4-97be242c8f20', '9d7815a6-7ee4-497e-8888-515a05f02364'
     monitor = '7516b95f-f776-4464-8c53-06167f40cc99', '3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e'  # the screen
 }
 $serviceNames = 'WSearch', 'SysMain', 'DiagTrack'
@@ -32,7 +32,7 @@ $values += @(
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'DefaultNotificationsSetting', 2),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'PasswordManagerEnabled', 0),  # saved passwords stay
     @('HKLM:\SOFTWARE\Policies\Microsoft\EdgeUpdate', 'CreateDesktopShortcutDefault', 0),  # only for a new install
-    # Chrome's four ad-privacy prompt policies are not here: Chromium's definitions mark them as deprecated
+    # Not here: Chrome's four ad-privacy prompt policies (deprecated in Chromium's definitions)
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'TranslateEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'DefaultBrowserSettingEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'PromotionsEnabled', 0),
@@ -57,9 +57,8 @@ $values += @(
 $tips = @('SoftLandingEnabled', 'SystemPaneSuggestionsEnabled', 'SilentInstalledAppsEnabled')
 $tips += @(310093, 338388, 338389, 338393, 353694, 353696 | ForEach-Object { "SubscribedContent-${_}Enabled" })
 foreach ($name in $tips) { $values += , @("$v\ContentDeliveryManager", $name, 0) }
-# VisualFXSetting is only the choice shown in the Performance dialog: the effects themselves are set through
-# SystemParametersInfo (its "get" action; "set" is the next number). The screensaver
-# is set and read the same way, for the running session.
+# VisualFXSetting is only the dialog's choice: SystemParametersInfo sets the effects themselves, and the
+# screensaver for the running session (these are its get actions; set is the next number).
 $animations = @(
     @(0x0048, 'animation: window minimize/maximize'), @(0x1042, 'animation: controls and windows'),
     @(0x1002, 'animation: menus'), @(0x1004, 'animation: combo boxes'), @(0x1006, 'animation: list scrolling'),
@@ -77,8 +76,7 @@ function Get-Sites([string]$List) {
 }
 
 function Get-SiteConflicts {
-    # Exact text only: another form is another entry. Which sites a pattern covers is not worked out, so with
-    # approved sites any blocked entry is a conflict.
+    # Exact text only; patterns are not worked out, so with approved sites any blocked entry is a conflict
     foreach ($one in @(Get-Sites 'Allowed')) { if ($sites -cnotcontains $one.value) { $one } }
     if ($sites.Count) { Get-Sites 'Blocked' }
 }
@@ -88,7 +86,52 @@ function Get-AutostartNames {
     (Get-Item -LiteralPath $run).GetValueNames() | Where-Object { $_ -eq 'OneDrive' -or $_ -like 'MicrosoftEdgeAutoLaunch*' }
 }
 
-function Get-OneDriveTasks { Get-ScheduledTask | Where-Object { $_.TaskName -like 'OneDrive*' } }
+# Tasks only through COM, never the cmdlets (#148). An error in a COM property is only a $null
+function Get-TaskValue($From, $Name) {
+    $value = $From.$Name
+    if ($null -eq $value) { throw "got no $Name" }
+    $value
+}
+
+function Get-TaskItems($List) {
+    $count = Get-TaskValue $List 'Count'
+    for ($i = 1; $i -le $count; $i++) {
+        $item = $List.Item($i)
+        if ($null -eq $item) { throw "got no item $i" }
+        $item
+    }
+}
+
+function Get-TaskRoot {
+    $service = New-Object -ComObject Schedule.Service
+    [void]$service.Connect()
+    $service.GetFolder('\')
+}
+
+function Get-FolderTasks($Folder) {
+    $script:at = $Folder.Path
+    $list = $Folder.GetTasks(1)  # also hidden ones
+    foreach ($task in Get-TaskItems $list) {
+        $name = Get-TaskValue $task 'Name'
+        if ($name -like 'OneDrive*') {
+            @{ name = $name; path = Get-TaskValue $task 'Path'
+               enabled = Get-TaskValue $task 'Enabled'; state = Get-TaskValue $task 'State' }
+        }
+    }
+    $list = $Folder.GetFolders(0)
+    foreach ($one in Get-TaskItems $list) { Get-FolderTasks $one }
+}
+
+function Get-OneDriveTasks {
+    $script:at = 'connecting'
+    try { Get-FolderTasks (Get-TaskRoot) }
+    catch { throw "the scheduled tasks could not be read ($at): $($_.Exception.GetType().Name): $($_.Exception.Message)" }
+}
+
+function Disable-OneDriveTask($Path) {
+    $task = (Get-TaskRoot).GetTask($Path)
+    $task.Enabled = $false
+}
 
 function Invoke-Powercfg {
     powercfg @args | Out-Null
@@ -165,9 +208,7 @@ public static class ShopPcSystem {
             @{ name = $name; exists = [bool]$service; startType = "$($service.StartType)"; status = "$($service.Status)"
                dependents = $dependents }
         })
-        tasks = @(foreach ($task in @(Get-OneDriveTasks)) {
-            @{ name = $task.TaskName; path = $task.TaskPath; state = "$($task.State)" }
-        })
+        tasks = @(Get-OneDriveTasks)
         allowedSites = @(Get-Sites 'Allowed')
         blockedSites = @(Get-Sites 'Blocked')
         activeScheme = $active
@@ -202,7 +243,7 @@ foreach ($name in $present) {
 $autostart = @($snapshot.autostart | ForEach-Object { $_.name })
 foreach ($name in $autostart) { Invoke-Apply "autostart $name" { Remove-ItemProperty -LiteralPath $run -Name $name } }
 foreach ($task in $snapshot.tasks) {
-    Invoke-Apply "task $($task.name)" { Disable-ScheduledTask -TaskName $task.name -TaskPath $task.path }
+    Invoke-Apply "task $($task.path)" { Disable-OneDriveTask $task.path }
 }
 Set-RegValues $values
 foreach ($item in $animations) { Invoke-Apply "$($item[1])" { [ShopPcSystem]::AnimationOff($item[0]) } }
@@ -239,9 +280,10 @@ foreach ($name in $autostart) {
     Write-Result "autostart $name" { if (@(Get-AutostartNames) -contains $name) { 'it is still there' } } "removed autostart $name"
 }
 foreach ($task in $snapshot.tasks) {
-    Write-Result "task $($task.name)" {
-        $now = @(Get-OneDriveTasks | Where-Object { $_.TaskName -eq $task.name -and $_.TaskPath -eq $task.path })
-        foreach ($one in $now) { if ("$($one.State)" -ne 'Disabled') { "it is $($one.State)" } }
+    Write-Result "task $($task.path)" {
+        foreach ($one in @(Get-OneDriveTasks | Where-Object { $_.path -eq $task.path })) {
+            if ($one.enabled -or $one.state -ne 1) { "enabled is $($one.enabled), state $($one.state)" }  # 1 = disabled
+        }
     }
 }
 Write-RegResults $values
@@ -258,7 +300,7 @@ foreach ($item in $animations) {
 }
 Write-ExplorerResult
 
-# Information only: not a setting, so it cannot fail the run, but it says when it could not be read
+# Information only: it cannot fail the run, but it says when it could not be read
 try {
     $cpu = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
     $free = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1KB)

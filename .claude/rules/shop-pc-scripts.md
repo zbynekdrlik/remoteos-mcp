@@ -94,8 +94,12 @@ paths:
   empty package list is an error, or every app would look removed. No new removal after 100 s, counted from before
   the first package list: a call that reaches its 180 s loses its whole answer. The protected COPY of a shortcut is
   what is checked. `ShopPcFile.DeleteIfSame` compares the original with it and removes it through one handle that
-  blocks writes and renames (`FILE_FLAG_OPEN_REPARSE_POINT`: a link's target is never touched). Arguments other than one
-  profile choice can open the shop's app, so that shortcut stays.
+  blocks writes and renames (`FILE_FLAG_OPEN_REPARSE_POINT`: a link's target is never touched). Only two arguments are
+  allowed, each once: a profile choice and exactly `--source-shortcut-location=desktop`. The name of
+  the second one suggests that it only says where Edge was started, but no official documentation was found. Any other argument can open the shop's app, so that shortcut stays. It is one anchored, case-sensitive
+  pattern with plain spaces between arguments. It allows no backslash in the profile, because Windows reads `\"` as
+  part of the value, so a pattern could see other arguments than Windows does. It allows no `%` either, because
+  the shell can expand `%NAME%`.
 - **An error's message is never the flag: it can be empty.** `$readProblem` held only the message, so
   `New-Object Exception ''` made every app look removed. Use a boolean that becomes true only after the read
   (`$readOk`), and put the exception's type in the text.
@@ -113,6 +117,26 @@ paths:
 - **`VisualFXSetting` is only the dialog's choice.** The effects are `SystemParametersInfo` values, and so is
   the screensaver (get 0x10, set 0x11; set as well as `ScreenSaveActive`; what the registry value alone does to the running session was not measured). Power
   values come from powrprof, because `powercfg /q` is localized and can hide settings.
+- **Scheduled tasks only through COM (`Schedule.Service`), never `Get-ScheduledTask` / `Disable-ScheduledTask` (#148).**
+  On a Windows 10 PC with task entries in the registry but no task file, `Get-ScheduledTask` failed for every task
+  ("The system cannot find the file specified"), also with `-TaskPath` / `-TaskName`. COM listed every folder. Which
+  entry broke the cmdlet is not known. Never repair or delete such entries for this. List with `GetTasks(1)` (hidden
+  tasks too) in every folder of `GetFolders(0)`, from `\`. Change and compare a task by its full path, because two
+  folders can have the same name. Read back with a new list: a task that is gone is simply not there. It must have
+  `Enabled` false and `State` 1 (a task that still runs is not ok). **A listed task may not open:** in the field, one
+  had Name, Path, `Enabled` true and `State` 3, but `GetTask` gave 0x80070002 and its `Definition` was empty. So
+  `Enabled` and `State` are no proof of that, or of who it runs as. If its name does not match, it does not stop
+  `optimize`. A OneDrive one is FAILED. Steps 9 and 10 stop there, because its account is unknown.
+- **PowerShell turns an error in a COM property into `$null`, also with `Stop`** (`WrapGetMemberInTry` in the source of
+  PowerShell 7.4.6; 5.1 was not measured). A task without a name would then be skipped in silence, and a missing
+  `Count` would look like an empty folder. So `Get-TaskValue` checks each value, and the lists are read with `Count`
+  and `Item(1..n)`, without an enumerator. `cleanup.ps1` checks a shortcut's `Arguments` for `$null` too. CI has no
+  broken entries. The list functions read one such PC without an error; disable and read-back have not run there yet.
+- **Variable names ignore case, and a fake's `$global:X` is also the script's top-level `$x`:** the library's
+  `$folders` replaced a fake's `$global:Folders`. A Linux test compares the names.
+- **A test replaces one of optimize.ps1's own helpers with `pc.run(helpers=...)`**, which goes in after the real ones.
+  Anything defined before the script is overwritten by it. The task fakes are COM-like objects below `Get-TaskRoot`;
+  the real test has its own folder and replaces the name match, so it never touches the runner's OneDrive tasks.
 - **Tests inject a failure with a function named like the cmdlet** (functions win), or with a fake
   `ShopPcAccount` / `ShopPcSystem` class defined first: the scripts skip `Add-Type` when the type exists. The registry
   goes to the test's own HKCU key. The real-account tests put Winlogon and the LSA secret back and compare them.
@@ -120,3 +144,6 @@ paths:
   on the test's own desktops. When a case reads one through the shell, Windows' shell caches can appear in the fake
   ProgramData (`Microsoft\Windows\Caches`): only that folder is ignored. Keep each check in its own assert: pytest
   showed the shortcut's (equal) bytes, but the list of files was what failed. The skill's check of allowed sites is run from SKILL.md (`<!-- notification sites -->`).
+- **A fake cannot prove a Windows ID (#148).** The hibernate-timeout GUID had one wrong character in the script and in
+  the fake, so every test passed. The first real run failed on both hibernate timeouts (`-1` = Windows has no such
+  setting). Check every power GUID against `powercfg /aliases` in a real Windows test.

@@ -178,6 +178,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    Administrators and SYSTEM can read or write it; it stays on the PC; if saving fails, nothing is changed). It applies everything and restarts explorer, then
    prints each line only after reading the setting back. Success = exit code 0 and `RESULT: OK, N settings read
    back`. `RESULT: FAILED (n): ...` (exit 1) lists what did not stick: fix the cause, do not tick the line.
+   **A `FAILED task` line with `enabled is False`** and state 2 (queued) or state 4 (running) means that the task is
+   off but has not ended yet. Wait until it ends by itself, then run `optimize` again. Never force a task to stop.
+   `the scheduled tasks could not be read (<folder>)` names the folder that failed, or says `connecting`.
    `run-settings.sh` itself checks that line: exit 2 = nothing was sent; **exit 3 or anything else = UNKNOWN**, so
    look at the PC before running it again.
    **`... cannot be used (...)`** means that the snapshot or wallpaper folder was already there but is not safely
@@ -275,8 +278,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      has 180 seconds: the rest is a margin for a removal that has started, not proof. One that hangs
      gives UNKNOWN. Windows can still install these apps for a new Windows user.
    - **Edge desktop shortcuts.** Only `Microsoft Edge.lnk` on the user's and the public desktop. The file is copied
-     to the snapshot folder first. It is removed only if that copy opens the real `msedge.exe` without arguments
-     (a profile choice is fine), and only if it still equals the copy. The comparison and the removal use one file
+     to the snapshot folder first. It is removed only if that copy opens the real `msedge.exe` with no arguments
+     or only these, each at most once and in either order: a profile choice (`--profile-directory=...`) and exactly
+     `--source-shortcut-location=desktop`. It must also still equal the copy. The comparison and the removal use one file
      handle that blocks writes and renames. Anything else can open the shop's app, and a link is never followed: it
      stays, with a `FAILED` line, so ask the owner. The policy from step 6 has no effect on these shortcuts.
    - **Exception for a shortcut that must stay.** It applies only when the owner approves each kept shortcut for that
@@ -369,7 +373,27 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    match later, stop and find out why: never read it again just to get past the error.
 9. **The admin account's Windows password is always changed.** A `PasswordLastSet` from the onboarding day does
    NOT prove that it was. First check what depends on it: services and tasks with their own account, IIS pools, COM
-   `RunAs`, EFS files, and how the cash register software runs. Ask for the CURRENT and the NEW password in ONE
+   `RunAs`, EFS files, and how the cash register software runs.
+   **The task check (also for step 10).** Use Task Scheduler's COM interface, not `Get-ScheduledTask`: one broken
+   entry can make that fail for every task.
+   - Run it in an elevated Shell and check that it is elevated: `IsInRole` of the current `WindowsPrincipal` for
+     `[Security.Principal.WindowsBuiltInRole]::Administrator` must be True. Even then, a list without errors holds
+     only the tasks that this account can see. Say so to the owner; it does not prove that there are no others.
+   - Connect `New-Object -ComObject Schedule.Service` and go through every folder: start at `GetFolder('\')`, read
+     `GetTasks(1)` (hidden tasks too), then do the same for each of its `GetFolders(0)`. Read each list with `Count`
+     and `Item(1)` to `Item(Count)`. A failed read of a property is only `$null` in PowerShell.
+   - For each task, read `Path`, `Definition`, its `Principal`, and that one's `UserId` and `GroupId`. A listed task
+     may not open: one had a name, a path, `Enabled` and `State` 3, but `GetTask` failed with 0x80070002 and its
+     `Definition` was empty. So `Enabled` and `State` do not prove that a task can be opened, or who it runs as.
+   - Exactly one of `UserId` and `GroupId` must have a value. Both empty, or both set: the list is not complete.
+   - Convert each `UserId` to a SID and compare SIDs, never names: one account can be written in several ways. If it
+     is already a SID, use it as it is. One that cannot be converted may be this account: the list is not complete.
+   - Group tasks are a separate list for the owner: they can run as any member who is signed in.
+   - With any error, or a missing `Count`, item, `Path`, `Definition` or `Principal`, the list is **not complete** too.
+     Then nothing proves that no task uses the account: do not ask for a password, do not change or reset one, and
+     tell the owner. Never repair or delete a task entry to get past this.
+
+   Only after a complete check, go on. Ask for the CURRENT and the NEW password in ONE
    form that says which is which (`secret request --ttl 3600 <SHOP>_SUCASNE <SHOP>_NOVE`, no `--persist`). Never
    read the owner's own password list, and never ask a peer for a value. Run the change BEFORE step 10.
    **Record a check right before each change or reset** (also before each retry): run `check`, and save its whole
@@ -395,6 +419,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 10. **Old accounts.** List the enabled local accounts, the administrators (`net localgroup Administrators`:
     `Get-LocalGroupMember` fails on an orphaned SID), and what runs as each account (services, tasks). Show the
     owner privately each account that is not `<account>`, and remove it only after he says yes to that account.
+    For the tasks, run the task check from step 9 again, for each account. If that list is **not complete**, do not
+    remove any account: tell the owner.
     Refuse if it has a profile or anything still runs as it (disabled OneDrive tasks do not count). Old profile
     folders are data: never delete them without his OK. Check the shares too: report them to the owner
     privately, do not change them.
