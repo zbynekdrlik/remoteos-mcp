@@ -126,7 +126,7 @@ def test_a_failure_halfway_fails_the_script_and_leaves_nothing(run, patch, why):
     code, output = script.finish()
 
     assert code == 1, output
-    assert why in output and "OK" not in output
+    assert why in output and "OK: flagged and counted" not in output  # "OK" alone can be in a random name
     assert script.serving()
     script.assert_nothing_is_left()
 
