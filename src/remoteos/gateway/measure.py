@@ -190,7 +190,7 @@ class Measurement:
                     self._counter.touch(host)
                 flags = self._flags(consumer, registry, host)
         except Exception as exc:  # this only watches: the call goes on
-            self._problems.report("gateway", f"a call was not checked ({type(exc).__name__})", logging.ERROR)
+            self._problems.report("gateway", "a call", f"not checked ({type(exc).__name__})", logging.ERROR)
         return flags, end
 
     def account_of(self, consumer: str | None, registry: Registry) -> str | None:
@@ -234,7 +234,8 @@ class Measurement:
             # the type only: the manifest's error texts repeat values
             self._problems.report(
                 "gateway",
-                f"{self._manifest_path.name} cannot be used ({type(exc).__name__}): the consumers' accounts"
+                self._manifest_path.name,
+                f"cannot be used ({type(exc).__name__}): the consumers' accounts"
                 " stay as they were; `remoteos-gateway sync-configs --dry-run` says why",
             )
             return
@@ -249,12 +250,12 @@ class Measurement:
         if self._clock.monotonic() - self._started < self._period_s:
             return
         urls = {name: upstream.url for name, upstream in self._config.snapshot()[1].items()}
-        boxes = self.registry.boxes
-        matched = await asyncio.to_thread(match_boxes, boxes, urls, self._problems)
+        registry = self.registry
+        matched = await asyncio.to_thread(match_boxes, registry, urls, self._problems)
         data = {
             "updated": self._clock.time(),
             "period_s": self._period_s,
-            "boxes": {box: self._counter.count(boxes[box]) for box in sorted(matched)},
+            "boxes": {box: self._counter.count(registry.boxes[box]) for box in sorted(matched)},
         }
         await asyncio.to_thread(self._write_file, (json.dumps(data) + "\n").encode("utf-8"))
 
@@ -270,7 +271,7 @@ class Measurement:
                 atomic_write(str(self._file), data, mode=COUNTER_MODE)
             except OSError as exc:
                 reason = exc.strerror or str(exc)
-                self._problems.report("gateway", f"the call counter cannot be written ({reason})")
+                self._problems.report("gateway", "the call counter", f"cannot be written ({reason})")
 
     def _remove_file(self, *, close: bool = False) -> None:
         with self._file_lock:
@@ -282,7 +283,7 @@ class Measurement:
                     os.unlink(self._file)
             except OSError as exc:
                 self._problems.report(
-                    "gateway", f"the old call counter cannot be deleted ({exc.strerror})", logging.ERROR
+                    "gateway", "the old call counter", f"cannot be deleted ({exc.strerror})", logging.ERROR
                 )
 
     # -- running -------------------------------------------------------------------------------
@@ -317,4 +318,4 @@ class Measurement:
         try:
             await step()
         except Exception as exc:  # an unattended task: one bad round never ends it
-            self._problems.report("gateway", f"a round failed ({type(exc).__name__}), trying again", logging.ERROR)
+            self._problems.report("gateway", "a round", f"failed ({type(exc).__name__}), trying again", logging.ERROR)

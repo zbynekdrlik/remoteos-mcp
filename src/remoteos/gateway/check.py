@@ -125,7 +125,7 @@ def held_machines(
         for window in registry.windows:
             if window.until > now + MAX_WINDOW_S:
                 problems.report(
-                    window.account, f"its window on {window.box} ends in more than 24 h: it does not stop the check"
+                    window.account, f"window {window.box}", "it ends in more than 24 h: it does not stop the check"
                 )
         held = {}
         for name, entry in sorted(entries.items()):
