@@ -1,0 +1,935 @@
+"""Measurement windows and the call counter in the running gateway (#151, airuleset#1419). FLAG ONLY:
+no call is ever refused, delayed or changed because of a window.
+
+The real gateway app with its real lifespan, and real files under ``tmp_path``. Only the box's
+transport is replaced (the repo's fake machine, or one that holds a call open). The two clocks are
+injected, so nothing here waits for a minute to pass.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import stat
+from contextlib import asynccontextmanager
+
+import httpx2
+import pytest
+from click.testing import CliRunner
+from fastmcp import Client
+from fastmcp.client.auth import BearerAuth
+from fleet_harness import LoopbackServer, RealMachine, closed_port_url, fresh_secret, write_private_json
+from gateway_harness import (
+    MACHINE,
+    MACHINE_KEY_VALUE,
+    OTHER_MACHINE,
+    OTHER_TOKEN,
+    SSE_BODY,
+    TOKEN,
+    WRONG_TOKEN,
+    FakeMachine,
+)
+from measure_harness import DECISION, Clock, MeasureDir
+from remoteos.gateway.measure import CallCounter, Measurement
+
+from remoteos.gateway import cli as gateway_cli
+from remoteos.gateway import measure as measure_module
+from remoteos.gateway.accesslog import AccessLog, read_access_log
+from remoteos.gateway.app import create_app
+from remoteos.gateway.manifest import load_manifest
+from remoteos.gateway.measure_registry import current_account
+from remoteos.gateway.registry import LiveConfig, load_registry, token_sha256
+
+HOST = "gw-test-host"
+BOX = "rig-a"
+BOX_IP = "192.0.2.10"
+OTHER_IP = "192.0.2.20"
+ALPHA, BETA = "proj-alpha@gw-test-host", "proj-beta@gw-test-host"
+AWAY, HAND = "proj-away@other-host", "alpha@gw-test-host"
+PERIOD = 60
+SECRET_ARGUMENT = "secret-argument-value"
+TOOL_CALL = {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "method": "tools/call",
+    "params": {"name": "Shell", "arguments": {"command": SECRET_ARGUMENT}},
+}
+
+
+class Rig:
+    """A gateway with a measurement registry: two machines, and consumers of every kind."""
+
+    def __init__(self, tmp_path) -> None:
+        self.tmp = tmp_path
+        self.clock = Clock()
+        self.measure = MeasureDir(tmp_path / "measure")
+        self.own = self.measure.account(current_account())
+        self.counter_file = self.own / "mcp-calls.json"
+        self.machine = FakeMachine()
+        self.transport: httpx2.AsyncBaseTransport | None = None
+        self.access_log = tmp_path / "state" / "access.jsonl"
+        self.keystore = tmp_path / "cfg" / "machines.json"
+        self.registry = tmp_path / "cfg" / "registry.json"
+        self.manifest = tmp_path / "cfg" / "projects.toml"
+        self.tokens = {name: fresh_secret("consumer") for name in (ALPHA, BETA, AWAY, HAND)}
+        self.machines({MACHINE: BOX_IP, OTHER_MACHINE: OTHER_IP})
+        write_private_json(
+            self.registry,
+            {
+                "exposed": [MACHINE, OTHER_MACHINE],
+                "consumers": {
+                    name: {
+                        "sha256": [token_sha256(token)],
+                        "machines": [MACHINE, OTHER_MACHINE, "win-unexposed", "win-missing"],
+                        "added": "2026-11-30",
+                        **({} if name == HAND else {"managed_by": "sync-configs"}),
+                    }
+                    for name, token in self.tokens.items()
+                },
+            },
+        )
+        self.projects(
+            {"proj-alpha": (HOST, "alpha"), "proj-beta": (HOST, "beta"), "proj-away": ("other-host", "alpha")}
+        )
+        self.measure.declare("alpha", {BOX: [BOX_IP]})
+
+    def machines(self, hosts: dict[str, str]) -> None:
+        write_private_json(
+            self.keystore,
+            {name: {"url": f"http://{host}:8092/mcp", "key": MACHINE_KEY_VALUE} for name, host in hosts.items()},
+        )
+
+    def projects(self, projects: dict[str, tuple[str, str]]) -> None:
+        text = "".join(
+            f'[projects.{name}]\nhost = "{host}"\naccount = "{account}"\n'
+            f'config = "~/{name}.json"\nmachines = ["{MACHINE}"]\n'
+            for name, (host, account) in projects.items()
+        )
+        self.manifest.write_text(text, encoding="utf-8")
+
+    def hold(self, account: str, box: str = BOX, seconds: float = 600) -> None:
+        self.measure.window(account, box, self.clock.wall + seconds)
+
+    @asynccontextmanager
+    async def running(self, **timing):
+        """The started gateway. Its two tasks do not run on their own here (an hour apart), so a
+        test decides when the registry is read and the counter is written; *timing* changes that."""
+        config = LiveConfig(self.registry, self.keystore)
+        measurement = Measurement(
+            config,
+            self.measure.root,
+            manifest_path=self.manifest,
+            local_host=HOST,
+            clock=self.clock,
+            **{"refresh_s": 3600, "write_s": 3600, **timing},
+        )
+        upstream = httpx2.AsyncClient(transport=self.transport or httpx2.ASGITransport(app=self.machine.app()))
+        app = create_app(config, AccessLog(self.access_log), upstream_client=upstream, measurement=measurement)
+        async with app.router.lifespan_context(app):
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://gateway.test") as client:
+                yield Running(self, measurement, client)
+
+    def log(self) -> list[dict]:
+        return read_access_log(self.access_log, tail=1000)
+
+    def counted(self) -> dict:
+        return json.loads(self.counter_file.read_text(encoding="utf-8"))
+
+
+class Running:
+    def __init__(self, rig: Rig, measurement: Measurement, client: httpx2.AsyncClient) -> None:
+        self.rig = rig
+        self.measurement = measurement
+        self.client = client
+
+    async def call(self, consumer: str = BETA, machine: str = MACHINE, body: dict | None = TOOL_CALL,
+                   method: str = "POST", token: str | None = None) -> httpx2.Response:
+        headers = {"Authorization": f"Bearer {token or self.rig.tokens[consumer]}"}
+        return await self.client.request(method, f"/{machine}/mcp", json=body, headers=headers)
+
+    async def count(self, box: str = BOX) -> int | None:
+        """What the counter file says now (None = the box is not in it)."""
+        await self.measurement.write()
+        return self.rig.counted()["boxes"].get(box)
+
+
+@pytest.fixture
+def rig(tmp_path, caplog):
+    caplog.set_level("DEBUG", logger="remoteos")
+    return Rig(tmp_path)
+
+
+def _flag(kind: str, account: str, box: str = BOX) -> dict:
+    return {"box": box, "account": account, "kind": kind}
+
+
+def _flags(rig: Rig) -> list:
+    return [record.get("measure_window") for record in rig.log()]
+
+
+def _window_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "held box" in r.getMessage()]
+
+
+async def _until(condition) -> None:
+    for _ in range(1000):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the condition did not come true in 10 s")
+
+
+# -- the flag ----------------------------------------------------------------------------------
+
+
+def test_a_foreign_call_is_flagged_in_both_logs_and_answered_unchanged(rig, caplog):
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as gateway:
+            return await gateway.call(BETA)
+
+    response = asyncio.run(go())
+
+    assert (response.status_code, response.content) == (200, SSE_BODY)
+    [received] = rig.machine.received
+    assert json.loads(received["body"]) == TOOL_CALL
+    [record] = rig.log()
+    assert record["measure_window"] == [_flag("foreign", "alpha")]
+    assert (record["status"], record["outcome"]) == (200, "ok")
+    [line] = _window_lines(caplog)
+    assert all(text in line for text in (MACHINE, BETA, BOX, "account=alpha", "kind=foreign", "Shell"))
+    written = caplog.text + rig.access_log.read_text()
+    for secret in (*rig.tokens.values(), MACHINE_KEY_VALUE, SECRET_ARGUMENT, DECISION, BOX_IP):
+        assert secret not in written
+
+
+def test_the_windows_own_account_is_not_flagged_and_another_box_is_free(rig, caplog):
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as gateway:
+            await gateway.call(ALPHA)
+            await gateway.call(BETA, OTHER_MACHINE)
+
+    asyncio.run(go())
+
+    assert _flags(rig) == [None, None]
+    assert all("measure_window" not in record for record in rig.log())  # the old record shape
+    assert _window_lines(caplog) == []
+
+
+def test_another_project_of_the_same_account_cannot_be_told_apart(rig):
+    """The stated limit: the registry knows accounts, not projects."""
+    rig.projects({"proj-alpha": (HOST, "alpha"), "proj-beta": (HOST, "alpha")})
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as gateway:
+            await gateway.call(BETA)
+
+    asyncio.run(go())
+    assert _flags(rig) == [None]
+
+
+def test_closed_and_expired_windows_do_not_flag_and_one_ends_on_time_without_a_new_read(rig):
+    rig.hold("gamma", seconds=-1)
+    rig.measure.window("delta", BOX, rig.clock.wall + 600, state="closed")
+    rig.hold("alpha", seconds=30)
+
+    async def go():
+        async with rig.running() as gateway:
+            await gateway.call(BETA)
+            rig.clock.pass_time(30)
+            await gateway.call(BETA)
+
+    asyncio.run(go())
+    assert _flags(rig) == [[_flag("foreign", "alpha")], None]
+
+
+def test_a_box_held_by_several_accounts_is_flagged_for_every_other_one(rig):
+    rig.hold("alpha")
+    rig.hold("beta")
+    rig.hold("gamma")
+
+    async def go():
+        async with rig.running() as gateway:
+            await gateway.call(BETA)
+
+    asyncio.run(go())
+    assert _flags(rig) == [[_flag("foreign", "alpha"), _flag("foreign", "gamma")]]
+
+
+@pytest.mark.parametrize("consumer", [AWAY, HAND])
+def test_a_consumer_without_a_mapping_is_never_the_owner(rig, caplog, consumer):
+    """AWAY runs as "alpha" on ANOTHER host; HAND is a hand-made consumer called "alpha@..."."""
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as gateway:
+            return await gateway.call(consumer)
+
+    assert asyncio.run(go()).status_code == 200
+    assert _flags(rig) == [[_flag("unmapped", "alpha")]]
+    [line] = _window_lines(caplog)
+    assert "kind=unmapped" in line and consumer in line
+
+
+def test_a_hand_made_consumer_with_a_projects_name_is_not_mapped(rig):
+    data = json.loads(rig.registry.read_text())
+    del data["consumers"][ALPHA]["managed_by"]
+    write_private_json(rig.registry, data)
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as gateway:
+            await gateway.call(ALPHA)
+
+    asyncio.run(go())
+    assert _flags(rig) == [[_flag("unmapped", "alpha")]]
+
+
+def test_the_mapping_follows_the_manifest_and_a_broken_one_keeps_the_last(rig, caplog):
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as gateway:
+            await gateway.call(ALPHA)
+            rig.manifest.write_text('[gateway]\nurl = "secret-url-value"\n', encoding="utf-8")
+            for _ in range(3):
+                await gateway.measurement.refresh()
+            await gateway.call(ALPHA)
+            rig.projects({"proj-alpha": (HOST, "somebody")})
+            await gateway.measurement.refresh()
+            await gateway.call(ALPHA)
+            rig.manifest.unlink()
+            await gateway.measurement.refresh()
+            await gateway.call(ALPHA)
+
+    asyncio.run(go())
+    assert _flags(rig) == [None, None, [_flag("foreign", "alpha")], [_flag("unmapped", "alpha")]]
+    assert caplog.text.count("cannot be used") == 1
+    assert "secret-url-value" not in caplog.text
+
+
+def test_no_manifest_no_registry_and_no_folder_of_our_own_never_matter_to_a_call(rig, caplog):
+    rig.manifest.unlink()
+    rig.measure.root = rig.tmp / "nothing-here"
+
+    async def go():
+        async with rig.running() as gateway:
+            responses = []
+            for _ in range(3):
+                await gateway.measurement.refresh()
+                rig.clock.pass_time(PERIOD)
+                await gateway.measurement.write()
+                responses.append(await gateway.call(BETA))
+            return responses
+
+    assert [r.status_code for r in asyncio.run(go())] == [200, 200, 200]
+    assert _flags(rig) == [None, None, None]
+    assert caplog.text.count("nothing-here cannot be read") == 1
+    assert caplog.text.count("the call counter cannot be written") == 1
+    assert not (rig.tmp / "nothing-here").exists()  # airuleset makes these folders, never we
+
+
+def test_one_read_serves_many_calls_and_the_next_read_is_seen(rig):
+    async def go():
+        async with rig.running() as gateway:
+            rig.hold("alpha")  # after the read at the start
+            for _ in range(3):
+                await gateway.call(BETA)
+            await gateway.measurement.refresh()
+            await gateway.call(BETA)
+
+    asyncio.run(go())
+    assert _flags(rig) == [None, None, None, [_flag("foreign", "alpha")]]
+
+
+def test_the_running_gateway_reads_the_registry_by_itself(rig):
+    async def go():
+        async with rig.running(refresh_s=0.01) as gateway:
+            rig.hold("alpha")
+            await _until(lambda: gateway.measurement.registry.windows)
+            await gateway.call(BETA)
+
+    asyncio.run(go())
+    assert _flags(rig) == [[_flag("foreign", "alpha")]]
+
+
+def test_a_machine_with_several_boxes_is_flagged_but_never_counted(rig, caplog):
+    """A wrong boxes.json of one account must not hide another project's window."""
+    rig.measure.declare("evil", {"alias": [BOX_IP]})
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            await gateway.call(BETA)
+            return [(await gateway.count(), await gateway.count("alias")) for _ in range(3)]
+
+    assert asyncio.run(go()) == [(None, None)] * 3
+    assert _flags(rig) == [[_flag("foreign", "alpha")]]
+    [error] = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert MACHINE in error and "alias" in error and BOX in error
+
+
+def test_a_fault_in_the_flag_or_the_counter_never_reaches_the_call(rig, caplog, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("secret-internal-text")
+
+    monkeypatch.setattr(measure_module, "machine_host", broken)
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as gateway:
+            return [await gateway.call(BETA) for _ in range(3)]
+
+    assert [r.status_code for r in asyncio.run(go())] == [200] * 3
+    assert caplog.text.count("RuntimeError") == 1
+    assert "secret-internal-text" not in caplog.text
+
+
+# -- what is counted ---------------------------------------------------------------------------
+
+
+def test_every_request_sent_to_the_box_counts_and_only_those(rig):
+    data = json.loads(rig.keystore.read_text())
+    write_private_json(rig.keystore, {**data, "win-unexposed": {**data[MACHINE], "url": "http://192.0.2.30:8092/mcp"}})
+    rig.measure.declare("alpha", {BOX: [BOX_IP], "rig-off": ["192.0.2.30"], "rig-free": [OTHER_IP]})
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            assert await gateway.count() == 0
+            for method in ("initialize", "notifications/initialized", "tools/list"):
+                assert (await gateway.call(body={"jsonrpc": "2.0", "id": 1, "method": method})).status_code == 200
+            await gateway.call()
+            await gateway.call(method="GET", body=None)
+            await gateway.call(method="DELETE", body=None)
+            refused = [
+                await gateway.call(token=WRONG_TOKEN),
+                await gateway.call(token=OTHER_TOKEN),
+                await gateway.call(machine="win-not-allowed"),
+                await gateway.call(machine="win-unexposed"),
+                await gateway.call(machine="win-missing"),
+                await gateway.call(machine="bad name"),
+                await gateway.client.post(
+                    f"/{MACHINE}/mcp", content=b"x",
+                    headers={"Authorization": f"Bearer {rig.tokens[BETA]}", "content-length": "99999999"},
+                ),
+            ]
+            assert [r.status_code for r in refused] == [401, 401, 403, 404, 404, 404, 413]
+            return await gateway.count(), await gateway.count("rig-off"), await gateway.count("rig-free")
+
+    assert asyncio.run(go()) == (6, 0, 0)
+    assert len(rig.machine.received) == 6
+    flagged = [record for record in rig.log() if record.get("measure_window")]
+    assert len(flagged) == 6 and {record["machine"] for record in flagged} == {MACHINE}
+
+
+class _Held(httpx2.AsyncBaseTransport):
+    """A box that has the request and keeps the answer (before or after its headers) until released."""
+
+    def __init__(self, *, headers_first: bool) -> None:
+        self.headers_first = headers_first
+        self.arrived = 0
+        self.release = asyncio.Event()
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        self.arrived += 1
+        if not self.headers_first:
+            await self.release.wait()
+            return httpx2.Response(200, json={"ok": True})
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=_HeldBody(self.release))
+
+
+class _HeldBody(httpx2.AsyncByteStream):
+    def __init__(self, release: asyncio.Event) -> None:
+        self.release = release
+
+    async def __aiter__(self):
+        yield b"data: started\n\n"
+        await self.release.wait()
+        yield b"data: done\n\n"
+
+
+@pytest.mark.parametrize("headers_first", [False, True])
+def test_a_running_call_counts_for_as_long_as_it_runs_and_one_period_after(rig, headers_first):
+    async def go():
+        rig.transport = box = _Held(headers_first=headers_first)
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            running = asyncio.create_task(gateway.call())
+            await _until(lambda: box.arrived == 1)
+            counts = [await gateway.count()]
+            rig.clock.pass_time(50 * PERIOD)
+            counts.append(await gateway.count())  # started long before the period, still running
+            assert not running.done() and rig.log() == []
+            box.release.set()
+            await running
+            counts.append(await gateway.count())
+            rig.clock.pass_time(PERIOD - 1)
+            counts.append(await gateway.count())
+            rig.clock.pass_time(2)
+            counts.append(await gateway.count())
+            return counts
+
+    assert asyncio.run(go()) == [1, 1, 1, 1, 0]
+
+
+def test_an_open_get_stream_counts_only_when_it_starts(rig):
+    """It sits idle on the box for minutes. Counting it would make a quiet box look busy all day."""
+
+    async def go():
+        rig.transport = box = _Held(headers_first=True)
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            stream = asyncio.create_task(gateway.call(method="GET", body=None))
+            await _until(lambda: box.arrived == 1)
+            counts = [await gateway.count()]
+            rig.clock.pass_time(PERIOD + 1)
+            counts.append(await gateway.count())
+            box.release.set()
+            await stream
+            counts.append(await gateway.count())
+            return counts
+
+    assert asyncio.run(go()) == [1, 0, 0]
+
+
+@pytest.mark.parametrize("headers_first", [False, True])
+def test_a_cancelled_call_does_not_stay_running_for_ever(rig, headers_first):
+    """The fleet server cancels its inner request when its caller leaves or a limit is reached."""
+
+    async def go():
+        rig.transport = box = _Held(headers_first=headers_first)
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            call = asyncio.create_task(gateway.call())
+            await _until(lambda: box.arrived == 1)
+            call.cancel()
+            await asyncio.gather(call, return_exceptions=True)
+            counts = [await gateway.count()]
+            rig.clock.pass_time(PERIOD + 1)
+            counts.append(await gateway.count())
+            return counts
+
+    assert asyncio.run(go()) == [1, 0]
+
+
+class _Failing(httpx2.AsyncBaseTransport):
+    def __init__(self, *errors: Exception) -> None:
+        self.errors = list(errors)
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if self.errors:
+            raise self.errors.pop(0)
+        return httpx2.Response(200, json={"ok": True})
+
+
+@pytest.mark.parametrize(
+    ("errors", "status"),
+    [
+        ([httpx2.ConnectError("refused")], 503),
+        ([httpx2.ReadTimeout("slow")], 503),
+        ([httpx2.ReadError("stale connection")], 200),  # the one retry
+        ([httpx2.ReadError("stale connection"), httpx2.ReadError("again")], 503),
+    ],
+)
+def test_a_retry_or_a_failure_is_one_call_and_does_not_stay_running(rig, caplog, errors, status):
+    rig.hold("alpha")
+
+    async def go():
+        rig.transport = _Failing(*errors)
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            assert (await gateway.call()).status_code == status
+            counts = [await gateway.count()]
+            rig.clock.pass_time(PERIOD + 1)
+            counts.append(await gateway.count())
+            return counts
+
+    assert asyncio.run(go()) == [1, 0]
+    assert _flags(rig) == [[_flag("foreign", "alpha")]]
+    assert len(_window_lines(caplog)) == 1
+
+
+def test_calls_to_every_address_of_the_box_are_counted_when_the_machine_moves(rig):
+    rig.measure.declare("alpha", {BOX: [BOX_IP, "192.0.2.11"]})
+
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            await gateway.call()
+            rig.machines({MACHINE: "192.0.2.11", OTHER_MACHINE: OTHER_IP})
+            await gateway.call()
+            return await gateway.count()
+
+    assert asyncio.run(go()) == 2
+
+
+def test_a_clock_jump_never_changes_a_count(rig):
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            await gateway.call()
+            counts = []
+            for jump in (+86_400, -172_800, +90_000):
+                rig.clock.wall += jump
+                counts.append(await gateway.count())
+                assert rig.counted()["updated"] == rig.clock.wall
+            rig.clock.mono += PERIOD + 1  # the wall clock stands still: the period passes all the same
+            counts.append(await gateway.count())
+            return counts
+
+    assert asyncio.run(go()) == [1, 1, 1, 0]
+
+
+def test_a_clock_jump_does_not_bring_the_first_file_forward(rig):
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.wall += 86_400
+            await gateway.measurement.write()
+            return rig.counter_file.exists()
+
+    assert asyncio.run(go()) is False
+
+
+def test_the_counter_forgets_old_calls(rig):
+    counter = CallCounter(PERIOD, rig.clock.monotonic)
+    for i in range(1000):
+        counter.touch(f"192.0.2.{i % 200}")
+        counter.begin(BOX_IP)()
+        rig.clock.pass_time(1)
+
+    assert counter.count([BOX_IP]) <= 2 * (PERIOD + 1)
+    assert counter.size() <= 2 * (PERIOD + 1)
+    rig.clock.pass_time(PERIOD + 1)
+    assert counter.count([BOX_IP]) == 0
+    counter.prune()
+    assert counter.size() == 0
+
+
+def test_ending_a_call_twice_ends_it_once(rig):
+    counter = CallCounter(PERIOD, rig.clock.monotonic)
+    end, _other = counter.begin(BOX_IP), counter.begin(BOX_IP)
+    end()
+    end()
+    rig.clock.pass_time(PERIOD + 1)
+
+    assert counter.count([BOX_IP]) == 1  # the other one is still running
+
+
+# -- the counter file --------------------------------------------------------------------------
+
+
+def test_the_file_has_exactly_the_agreed_shape_and_everyone_can_read_it(rig):
+    rig.measure.declare("alpha", {BOX: [BOX_IP], "rig-quiet": [OTHER_IP], "rig-unknown": ["192.0.2.99"]})
+    old_umask = os.umask(0o077)
+    try:
+
+        async def go():
+            async with rig.running() as gateway:
+                rig.clock.pass_time(PERIOD)
+                await gateway.call()
+                await gateway.measurement.write()
+                return rig.counted(), stat.S_IMODE(rig.counter_file.stat().st_mode), sorted(os.listdir(rig.own))
+
+        data, mode, files = asyncio.run(go())
+    finally:
+        os.umask(old_umask)
+
+    # a box no machine matches is left out: missing = unknown, never 0
+    assert data == {"updated": rig.clock.wall, "period_s": PERIOD, "boxes": {BOX: 1, "rig-quiet": 0}}
+    assert mode == 0o644
+    assert files == ["mcp-calls.json"]  # no temp file left
+
+
+def test_the_first_file_waits_for_a_whole_period_and_an_old_one_is_gone_at_the_start(rig):
+    """After a restart the old file would still look fresh, and an early one would call a busy box quiet."""
+    rig.counter_file.write_text(json.dumps({"updated": rig.clock.wall, "period_s": PERIOD, "boxes": {BOX: 0}}))
+
+    async def go():
+        async with rig.running() as gateway:
+            seen = [rig.counter_file.exists()]
+            rig.clock.pass_time(PERIOD - 1)
+            await gateway.measurement.write()
+            seen.append(rig.counter_file.exists())
+            rig.clock.pass_time(1)
+            await gateway.measurement.write()
+            seen.append(rig.counter_file.exists())
+            return seen
+
+    assert asyncio.run(go()) == [False, False, True]
+
+
+def test_an_idle_gateway_keeps_writing(rig):
+    async def go():
+        async with rig.running(write_s=0.01) as gateway:
+            rig.clock.pass_time(PERIOD)
+            await _until(rig.counter_file.exists)
+            rig.clock.pass_time(500)
+            await _until(lambda: rig.counted()["updated"] == rig.clock.wall)
+            assert gateway.measurement is not None
+            return rig.counted()["boxes"]
+
+    assert asyncio.run(go()) == {BOX: 0}
+
+
+def test_a_clean_stop_ends_both_tasks_and_removes_the_file(rig, caplog):
+    async def go():
+        async with rig.running(write_s=0.01, refresh_s=0.01) as gateway:
+            rig.clock.pass_time(PERIOD)
+            await _until(rig.counter_file.exists)
+        left = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+        await gateway.measurement.write()  # too late: nothing comes back after the stop
+        await asyncio.sleep(0.05)
+        return left
+
+    assert asyncio.run(go()) == []
+    assert os.listdir(rig.own) == []
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_a_write_in_progress_at_the_stop_cannot_bring_the_file_back(rig, monkeypatch):
+    real, started, go_on = measure_module.atomic_write, asyncio.Event(), None
+
+    async def go():
+        nonlocal go_on
+        loop = asyncio.get_running_loop()
+        go_on = asyncio.Event()
+
+        def slow(path, data, **kwargs):  # a slow disk: the real write, later
+            loop.call_soon_threadsafe(started.set)
+            asyncio.run_coroutine_threadsafe(go_on.wait(), loop).result(10)
+            real(path, data, **kwargs)
+
+        monkeypatch.setattr(measure_module, "atomic_write", slow)
+        async with rig.running(write_s=0.01) as gateway:
+            rig.clock.pass_time(PERIOD)
+            await asyncio.wait_for(started.wait(), 10)
+            loop.call_later(0.1, go_on.set)  # only after the stop has begun
+            assert gateway.measurement is not None
+
+    asyncio.run(go())
+    assert os.listdir(rig.own) == []
+
+
+def test_a_failed_write_is_logged_once_never_hurts_a_call_and_recovers(rig, caplog):
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            rig.own.chmod(0o500)
+            try:
+                for _ in range(3):
+                    await gateway.measurement.write()
+                    assert (await gateway.call()).status_code == 200
+            finally:
+                rig.own.chmod(0o755)
+            assert not rig.counter_file.exists()
+            return await gateway.count()
+
+    assert asyncio.run(go()) == 3
+    assert caplog.text.count("the call counter cannot be written") == 1
+
+
+def test_a_counter_task_that_fails_unexpectedly_keeps_going(rig, caplog, monkeypatch):
+    real = measure_module.match_boxes
+    failures = [RuntimeError("first"), RuntimeError("second")]
+
+    def sometimes(*args):
+        if failures:
+            raise failures.pop()
+        return real(*args)
+
+    monkeypatch.setattr(measure_module, "match_boxes", sometimes)
+
+    async def go():
+        async with rig.running(write_s=0.01):
+            rig.clock.pass_time(PERIOD)
+            await _until(rig.counter_file.exists)
+
+    asyncio.run(go())
+    assert caplog.text.count("RuntimeError") == 1
+
+
+def test_a_registry_that_vanishes_means_unknown_not_quiet(rig):
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            assert await gateway.count() == 0
+            (rig.measure.root / "alpha" / "boxes.json").unlink()
+            await gateway.measurement.refresh()
+            await gateway.measurement.write()
+            return rig.counted()
+
+    assert asyncio.run(go())["boxes"] == {}
+
+
+def test_a_fifo_in_the_registry_does_not_hold_up_the_start_or_a_call(rig):
+    os.mkfifo(rig.measure.account("evil") / "boxes.json")
+    rig.hold("alpha")
+
+    async def go():
+        async with rig.running() as gateway:
+            return await gateway.call(BETA)
+
+    assert asyncio.run(asyncio.wait_for(go(), 10)).status_code == 200
+    assert _flags(rig) == [[_flag("foreign", "alpha")]]
+
+
+def test_no_account_of_our_own_writes_no_file(rig, caplog, monkeypatch):
+    monkeypatch.setattr(measure_module, "current_account", lambda: None)
+
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            await gateway.measurement.write()
+            return await gateway.call(BETA)
+
+    assert asyncio.run(go()).status_code == 200
+    assert caplog.text.count("the call counter cannot be written") == 1
+
+
+# -- the fleet server --------------------------------------------------------------------------
+
+
+def test_the_fleet_path_is_flagged_and_counted_once_per_request_the_box_gets(rig, caplog):
+    with RealMachine(MACHINE_KEY_VALUE) as box:
+        write_private_json(
+            rig.keystore,
+            {
+                MACHINE: {"url": box.url, "key": MACHINE_KEY_VALUE},
+                OTHER_MACHINE: {"url": closed_port_url().replace("127.0.0.1", "localhost"), "key": MACHINE_KEY_VALUE},
+            },
+        )
+        rig.measure.declare("alpha", {BOX: ["127.0.0.1"], "rig-b": ["localhost"]})
+        rig.hold("alpha")
+        config = LiveConfig(rig.registry, rig.keystore)
+        measurement = Measurement(
+            config, rig.measure.root, manifest_path=rig.manifest, local_host=HOST, clock=rig.clock,
+            refresh_s=3600, write_s=3600,
+        )
+        app = create_app(config, AccessLog(rig.access_log), measurement=measurement)
+
+        async def counts():
+            await measurement.write()
+            return rig.counted()["boxes"]
+
+        with LoopbackServer(app) as server:
+
+            async def go():
+                auth = BearerAuth(rig.tokens[BETA])
+                async with Client(f"{server.base_url}/fleet/mcp", auth=auth, mode="legacy") as client:
+                    rig.clock.pass_time(PERIOD)
+                    result = await client.call_tool(
+                        "Call", {"machine": MACHINE, "tool": "Echo", "arguments": {"text": SECRET_ARGUMENT}}
+                    )
+                    after_call, before_list = await counts(), len(rig.log())
+                    await client.call_tool("ListMachines")
+                    return result.content[0].text, after_call, before_list, await counts()
+
+            text, after_call, before_list, after_list = asyncio.run(go())
+
+    assert text == f"echo: {SECRET_ARGUMENT}"
+    records = rig.log()
+    to_box = [record for record in records if record["machine"] == MACHINE]
+    assert [record["tool"] for record in to_box].count("Echo") == 1
+    assert all(record["measure_window"] == [_flag("foreign", "alpha")] for record in to_box)
+    # one per request the box got: never one more for the outer /fleet/mcp request
+    assert after_call == {BOX: len(to_box), "rig-b": 0}
+    outer = [record for record in records if record["machine"] == "fleet"]
+    assert all("measure_window" not in r for r in records[:before_list] if r["machine"] == "fleet")
+    # ListMachines asks every box's /health itself: one request each, flagged on its own record
+    assert after_list == {BOX: len(to_box) + 1, "rig-b": 1}
+    flagged = [record for record in outer if record.get("measure_window")]
+    assert [(r["tool"], r["measure_window"]) for r in flagged] == [("ListMachines", [_flag("foreign", "alpha")])]
+    assert len(_window_lines(caplog)) == len(to_box) + 1
+    assert SECRET_ARGUMENT not in caplog.text + rig.access_log.read_text()
+
+
+# -- the command line --------------------------------------------------------------------------
+
+
+def _cli(rig, *args):
+    paths = ["--registry", rig.registry, "--machines", rig.keystore, "--manifest", rig.manifest,
+             "--access-log", rig.access_log, "--measure-root", rig.measure.root]
+    return CliRunner().invoke(gateway_cli.main, [*map(str, paths), *args])
+
+
+def test_the_log_command_shows_the_flag_and_still_reads_old_and_odd_records(rig):
+    AccessLog(rig.access_log)  # makes the folder
+    old = {"ts": "2026-11-01T00:00:00", "consumer": BETA, "machine": MACHINE, "http_method": "POST",
+           "rpc_method": "tools/call", "tool": "Shell", "status": 200, "outcome": "ok", "duration_ms": 1.0}
+    records = [
+        old,
+        {**old, "measure_window": [_flag("foreign", "alpha"), _flag("unmapped", "gamma\x1b[2J")]},
+        *({**old, "measure_window": odd} for odd in (None, "x", 5, {}, [], ["x"], [{}], [{"box": ["y"]}])),
+    ]
+    rig.access_log.write_text("".join(json.dumps(record) + "\n" for record in records))
+
+    result = _cli(rig, "log")
+
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert len(lines) == len(records) and "window" not in lines[0]
+    assert "window: foreign rig-a (alpha), unmapped rig-a (gamma" in lines[1]
+    assert "\x1b" not in result.output
+    assert [r.get("measure_window") for r in rig.log()[:2]] == [None, records[1]["measure_window"]]
+
+
+def test_serve_uses_the_registry_the_manifest_and_its_own_folder(rig, monkeypatch):
+    import uvicorn
+
+    monkeypatch.setenv("REMOTEOS_GATEWAY_LOCAL_HOST", HOST)
+    rig.counter_file.write_text("{}")  # left by an earlier run: gone at the start
+    rig.hold("alpha")
+    seen = {}
+
+    def run(app, **kwargs):
+        async def go():
+            async with app.router.lifespan_context(app):
+                measurement = app.state.gateway.measurement
+                seen["old file"] = rig.counter_file.exists()
+                seen["windows"] = [(w.account, w.box) for w in measurement.registry.windows]
+                registry = load_registry(rig.registry)
+                seen["accounts"] = {name: measurement.account_of(name, registry) for name in rig.tokens}
+
+        asyncio.run(go())
+
+    monkeypatch.setattr(uvicorn, "run", run)
+    result = _cli(rig, "serve", "--host", "127.0.0.1")
+
+    assert result.exit_code == 0, result.output
+    assert seen == {
+        "old file": False,
+        "windows": [("alpha", BOX)],
+        "accounts": {ALPHA: "alpha", BETA: "beta", AWAY: None, HAND: None},
+    }
+
+
+def test_sync_and_a_manifest_edit_keep_the_mapping(rig):
+    """It is the manifest's own ``account`` and ``host``: nothing new that an edit could drop."""
+    from remoteos.gateway.manifest import add_machine, remove_machines, rename_machine
+
+    add_machine(rig.manifest, "proj-alpha", "win-new")
+    rename_machine(rig.manifest, "win-new", "win-newer")
+    remove_machines(rig.manifest, ["win-newer"])
+
+    projects = load_manifest(rig.manifest).projects
+    assert {p.consumer: (p.host, p.account) for p in projects.values()} == {
+        ALPHA: (HOST, "alpha"), BETA: (HOST, "beta"), AWAY: ("other-host", "alpha"),
+    }
+
+
+def test_a_gateway_without_the_feature_is_unchanged(gw):
+    """``create_app`` without a Measurement (every older test): no flag, no file, no error."""
+    response = gw.call("POST", f"/{MACHINE}/mcp", token=TOKEN, json_body=TOOL_CALL)
+
+    assert (response.status_code, response.content) == (200, SSE_BODY)
+    assert "measure_window" not in read_access_log(gw.access_log_path)[0]
