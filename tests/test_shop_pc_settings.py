@@ -342,8 +342,12 @@ def test_onedrive_is_only_in_its_own_step_script_and_ok():
                  "does not prove that nobody is signed in", "leftover `UserFolder`", "inside OneDrive", "for all users",
                  "-2147219813", "exit code alone", "tray icon", "mouse", "keep OneDrive", "do not run",
                  "No exception", "signature", "unexpected command", "the number of entries", "never clears",
-                 "only the setup file", "unknown user", "link"):
+                 "only the setup file", "unknown user", "link or cloud folder", "another user's snapshot",
+                 "stays installed"):
         assert word in step, word
+    text_lines = text.splitlines()
+    [start] = [n for n, line in enumerate(text_lines) if line.startswith("   **6e. OneDrive.**")]
+    assert text_lines[start - 1] == ""  # or it becomes part of the list above it
     # A call that times out ends the whole process tree (run_child)
     assert "can end the uninstaller partway" in step and "never stopped" not in step
     recovery = step.split("can end the uninstaller partway", 1)[1]
@@ -357,6 +361,32 @@ def test_onedrive_is_only_in_its_own_step_script_and_ok():
     assert "`onedrive.ps1`" in router and ".claude/rules/shop-pc-onedrive.md" in router
     rules = (SKILL.parent.parent / "rules" / "shop-pc-onedrive.md").read_text(encoding="utf-8")
     assert "onedrive.ps1" in rules.split("---")[1] and "test_shop_pc_onedrive.py" in rules.split("---")[1]
+
+
+def test_the_skill_says_how_each_open_onedrive_failure_can_end():
+    step = _step("**6e. OneDrive.**", "7. **Copilot.**")
+    parts = [step.index(text) for text in ("**(a) A folder difference", "**(b) Only partly removed",
+                                           "**(c) The first snapshot cannot be used")]
+    assert parts == sorted(parts)
+    end = step.index("**None of these hides")
+    difference, partly, unusable = step[parts[0]:parts[1]], step[parts[1]:parts[2]], step[parts[2]:end]
+    for word in ("only for that PC", "only `FAILED` line", "`removed OneDrive`", "privately", "`.changed`", "never OK",
+                 '"OneDrive removed, folder difference reviewed, owner\'s exception"'):
+        assert word in difference, word
+    for word in ("stays open", "repair plan", "approves", "checked"):
+        assert word in partly, word
+    for word in ("nothing can prove", "Keep every file", "new first snapshot", "separate", "more than one", "never OK"):
+        assert word in unusable, word
+    for word in ("bad signature", "unexpected command", "another user's snapshot", "stays open"):
+        assert word in step[end:end + 500], word
+
+
+def test_the_skill_asks_about_onedrive_before_optimize_turns_its_autostart_off():
+    step = _step("6. **Optimization", "**Browser pop-ups.**")
+    question = step.index("BEFORE this step")
+    assert question < step.index("run-settings.sh <machine> optimize")
+    for word in ("autostart", "scheduled tasks", "stay usable", "no choice", "step 6 stays open"):
+        assert word in step[question - 400:question + 500], word
 
 
 def test_the_skill_keeps_outlook_unpins_it_and_lists_leftover_rules():

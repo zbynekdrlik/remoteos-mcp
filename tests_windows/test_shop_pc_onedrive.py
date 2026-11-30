@@ -46,8 +46,10 @@ $global:Ends = $true
 $global:Clock = 0
 $global:SignStatus = 'Valid'
 $global:Signer = 'Microsoft Corporation'
-function New-FakeProcess($Name, $Owner) { [pscustomobject]@{ Name = $Name; Owner = $Owner } }
-function Get-CimInstance { $global:Procs }
+function New-FakeProcess($Name, $Owner) { [pscustomobject]@{ Name = $Name; Owner = $Owner; ProcessId = 4242 } }
+function Get-CimInstance { param($ClassName, $Filter)
+    if ($Filter -like 'ProcessId*') { $global:Procs | Where-Object { $Filter -eq "ProcessId=$($_.ProcessId)" } }
+    else { $global:Procs } }
 function Invoke-CimMethod { param($InputObject, $MethodName) [pscustomobject]@{ Sid = $InputObject.Owner } }
 function Start-Sleep { }
 function Stop-Process { throw 'nothing is stopped' }
@@ -173,6 +175,8 @@ def test_it_is_uninstalled_and_what_is_left_decides_not_the_exit_code(pc, comman
     data = json.loads(snapshot.read_text(encoding="utf-8"))
     assert data["left"] == ["the uninstall entry", "OneDrive.exe", "the autostart", "the process"]
     assert data["folders"] == [{"path": str(pc.folder), "entries": 2}] and len(data["times"]) == 3
+    assert data["user"] == powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
+    assert data["user"] not in out
     assert [path.name for path in pc.saved(snapshot.name + ".*")] == [snapshot.name + ".done"]
     assert str(pc.folder) not in out
 
@@ -206,6 +210,27 @@ def test_a_process_of_another_user_is_left_alone_but_an_unknown_owner_is_a_failu
     pc.install()
     code, out = pc.run("function Drop-Process { $global:Procs = @(New-FakeProcess 'OneDrive.exe' $null) }\n")
     assert code == 1 and "still there: a process of an unknown user" in out, out
+
+
+@pytest.mark.parametrize("answer", ["[pscustomobject]@{ Sid = $null }", "throw 'not found'"])
+@pytest.mark.parametrize("gone", [True, False])
+def test_a_process_without_an_owner_is_ignored_only_when_it_is_really_gone(pc, gone, answer):
+    end = "$global:Procs = @()" if gone else ""
+    code, out = pc.run("$global:Procs = @(New-FakeProcess 'OneDrive.exe' 'S-1-5-21-1')\n"
+                       f"function Invoke-CimMethod {{ {end}\n{answer} }}\n")
+    if gone:
+        assert code == 0 and "it was not installed" in out, out
+    else:
+        assert code == 1
+        _refused(pc, out)
+
+
+def test_a_second_look_that_fails_does_not_prove_that_a_process_is_gone(pc):
+    code, out = pc.run("function Invoke-CimMethod { }\nfunction Get-CimInstance { param($ClassName, $Filter)\n"
+                       "if ($Filter -like 'ProcessId*') { throw 'cannot look again' }\n"
+                       "New-FakeProcess 'OneDrive.exe' $null }\n")
+    assert code == 1
+    _refused(pc, out, "cannot look again")
 
 
 def test_processes_that_cannot_be_listed_stop_it(pc):
@@ -278,16 +303,26 @@ def test_a_folder_name_that_is_not_the_full_one_stops_it(pc, folder):
     _refused(pc, out, "full name")
 
 
-def test_a_link_inside_onedrive_is_counted_but_not_followed(pc):
+@pytest.mark.parametrize("inside", ["link", r"normal\deeper\link"])
+def test_a_link_or_cloud_folder_inside_onedrive_stops_it(pc, inside):
+    # Windows marks both with the same flag, and what is inside one would not be counted
     pc.install()
-    pc.files()
+    (pc.folder / inside).parent.mkdir(parents=True)
     (pc.tmp / "other").mkdir()
-    (pc.tmp / "other" / "file.txt").write_text("x")
-    os.symlink(pc.tmp / "other", pc.folder / "link", target_is_directory=True)
+    os.symlink(pc.tmp / "other", pc.folder / inside, target_is_directory=True)
     code, out = pc.run()
-    assert code == 0, out
-    [snapshot] = pc.saved("onedrive-*.json")
-    assert json.loads(snapshot.read_text(encoding="utf-8"))["folders"][0]["entries"] == 1
+    assert code == 1
+    _refused(pc, out, "a folder is a link or cloud folder")
+
+
+def test_a_link_or_cloud_folder_that_appears_during_the_run_is_no_ok(pc):
+    pc.install()
+    pc.files("a")
+    (pc.tmp / "other").mkdir()
+    link = f"New-Item -ItemType Junction -Path {q(pc.folder / 'b')} -Target {q(pc.tmp / 'other')} | Out-Null"
+    code, out = pc.run(f"function Drop-Process {{ [IO.File]::Delete({q(pc.folder / 'a')}); {link} }}\n")
+    assert code == 1 and "FAILED OneDrive folders: could not be read back: a folder is a link or cloud" in out, out
+    assert pc.saved("*.done") == []
 
 
 @pytest.mark.parametrize("command", [
@@ -392,6 +427,26 @@ def test_the_uninstaller_gets_only_the_time_that_is_left(pc):
     assert "still running" in out and "still there: the uninstall entry" in out
 
 
+def test_the_wait_is_never_longer_than_its_limit(pc):
+    pc.install()
+    code, out = pc.run("$global:Ends = $false\n$global:Clock = -500\n")
+    assert code == 1 and "WAIT 120000" in out, out
+
+
+def test_a_clock_that_is_before_the_start_of_powershell_stops_it(pc):
+    pc.install()
+    code, out = pc.run("function Get-Date { param($Format) if ($Format) { 'now' } else { [datetime]'2000-01-01' } }\n")
+    assert code == 1
+    _refused(pc, out, "not tried", "the clock changed")
+
+
+def test_a_clock_that_jumps_during_the_run_changes_nothing():
+    """Real: for the script, a start that is now in the future is the same as a clock that jumped back."""
+    jump = "$times[0] = $times[0].AddHours(1)\nStart-Sleep 3\n"
+    result = run_child(powershell_argv(PREFIX + "\n" + jump + "[int](Get-Age)"), 120)
+    assert result.returncode == 0 and 3 <= int(result.stdout.split()[-1]) < 100, result
+
+
 def test_the_limits_leave_room_before_180_seconds():
     limits = {name: int(value) for name, value in re.findall(r"^\$(latest\w+) = (\d+)", SCRIPT, re.M)}
     assert list(limits) == ["latestStart", "latestEnd", "latestCount"]
@@ -441,6 +496,55 @@ def test_a_changed_folder_stays_a_failure_in_every_later_run(pc):
     assert pc.saved("onedrive-*.json") == [snapshot] and pc.saved("*.done") == []
 
 
+def _ends_by_itself(pc) -> None:
+    powershell(f"$ErrorActionPreference='Stop'; Remove-Item {q(pc.root + chr(92) + ENTRY)} -Recurse\n"
+               f"Remove-ItemProperty {q(pc.root + chr(92) + RUN)} OneDrive; Remove-Item {q(pc.local)} -Recurse")
+
+
+@pytest.mark.parametrize("installed", [True, False])
+@pytest.mark.parametrize("user", ["S-1-5-21-1", "", None, 5])
+def test_a_first_snapshot_of_another_or_no_user_stops_the_run_and_is_never_done(pc, user, installed):
+    pc.install()
+    pc.files("a")
+    assert pc.run("$global:Ends = $false\n")[0] == 1
+    [snapshot] = pc.saved("onedrive-*.json")
+    data = json.loads(snapshot.read_text(encoding="utf-8"))
+    del data["user"]
+    snapshot.write_text(json.dumps(data if user is None else {**data, "user": user}), encoding="utf-8")
+    before = snapshot.read_bytes()
+    if not installed:
+        _ends_by_itself(pc)
+    code, out = pc.run()
+    assert code == 1 and "START" not in out and "RESULT: OK" not in out and "from this user" in out, out
+    assert "no setting was changed" in out and "S-1-5-21" not in out
+    assert pc.saved("onedrive-*") == [snapshot] and snapshot.read_bytes() == before
+
+
+def test_a_new_onedrive_folder_stops_a_second_try(pc):
+    pc.install()
+    pc.files("a")
+    assert pc.run("$global:Ends = $false\n")[0] == 1
+    [snapshot] = pc.saved("onedrive-*.json")
+    (pc.profile / "OneDrive - New").mkdir()
+    code, out = pc.run()
+    assert code == 1 and "START" not in out and "is not in the first snapshot" in out, out
+    assert pc.profile.name not in out and pc.saved("onedrive-*") == [snapshot]
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_more_than_one_first_snapshot_stops_the_run(pc, installed):
+    pc.install()
+    assert pc.run("$global:Ends = $false\n")[0] == 1
+    [snapshot] = pc.saved("onedrive-*.json")
+    other = snapshot.with_name("onedrive-20000101-000000-abcdef.json")
+    other.write_bytes(snapshot.read_bytes())
+    if not installed:
+        _ends_by_itself(pc)
+    code, out = pc.run()
+    assert code == 1 and "START" not in out and "more than one first snapshot" in out, out
+    assert pc.saved("onedrive-*") == [other, snapshot]
+
+
 @pytest.mark.parametrize("lost", [False, True])
 def test_a_run_after_one_that_ran_out_of_time_compares_with_the_first_snapshot(pc, lost):
     pc.install()
@@ -448,9 +552,7 @@ def test_a_run_after_one_that_ran_out_of_time_compares_with_the_first_snapshot(p
     assert pc.run("$global:Ends = $false\n")[0] == 1
     [snapshot] = pc.saved("onedrive-*.json")
     before = snapshot.read_bytes()
-    # Later the uninstaller ends by itself
-    powershell(f"$ErrorActionPreference='Stop'; Remove-Item {q(pc.root + chr(92) + ENTRY)} -Recurse\n"
-               f"Remove-ItemProperty {q(pc.root + chr(92) + RUN)} OneDrive; Remove-Item {q(pc.local)} -Recurse")
+    _ends_by_itself(pc)
     if lost:
         (pc.folder / "a").unlink()
     code, out = pc.run()
@@ -516,6 +618,31 @@ def test_a_run_without_its_end_mark_is_no_ok(pc):
                                "$UsersRead) { if ($Path -like '*.done') { throw 'disk full' }\n"
                                "& $save $Path $Bytes $UsersRead }\n")
     assert code == 1 and "FAILED end mark" in out and "disk full" in out and "RESULT: OK" not in out, out
+
+
+MARKER = "PRIVATE-MARKER"
+PRIVATE = f"throw (New-Object IO.IOException {q(MARKER)})"
+
+
+@pytest.mark.parametrize(("breaks", "helpers"), [
+    (f"function Get-AuthenticodeSignature {{ {PRIVATE} }}\n", ""),  # before the start
+    (f"function Start-Process {{ {PRIVATE} }}\n", ""),
+    (f"function Drop-Process {{ {PRIVATE} }}\n", ""),  # while it is waited for
+    ("function Drop-Process { $global:Later = $true }\n"
+     f"function Get-CimInstance {{ if ($global:Later) {{ {PRIVATE} }} }}\n", ""),
+    ("function Drop-Process { $global:Later = $true }\n",
+     "$realCount = ${function:Get-EntryCount}\nfunction Get-EntryCount($Path, $Limit) {\n"
+     f"if ($global:Later) {{ {PRIVATE} }}\n& $realCount $Path $Limit }}\n"),
+    ("", f"$save = ${{function:Save-ProtectedFile}}\nfunction Save-ProtectedFile($Path, $Bytes, $UsersRead) {{\n"
+         f"if ($Path -like '*.done') {{ {PRIVATE} }}\n& $save $Path $Bytes $UsersRead }}\n")])
+def test_the_text_of_an_unexpected_error_is_never_printed(pc, breaks, helpers):
+    pc.install()
+    pc.files("a")
+    code, out = pc.run(breaks, helpers)
+    assert code == 1 and "RESULT: OK" not in out and pc.saved("*.done") == [], out
+    assert MARKER not in out and pc.profile.name not in "".join(
+        line for line in out.splitlines() if not line.startswith("START ")), out
+    assert "an unexpected error (" in out
 
 
 # --- real parts -----------------------------------------------------------------------------------------
