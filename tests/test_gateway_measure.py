@@ -333,8 +333,8 @@ def test_no_manifest_no_registry_and_no_folder_of_our_own_never_matter_to_a_call
 
     assert [r.status_code for r in asyncio.run(go())] == [200, 200, 200]
     assert _flags(rig) == [None, None, None]
-    assert caplog.text.count("nothing-here cannot be read") == 1
-    assert caplog.text.count("the call counter cannot be written") == 1
+    assert caplog.text.count("nothing-here: cannot be read") == 1
+    assert caplog.text.count("the call counter: cannot be written") == 1
     assert not (rig.tmp / "nothing-here").exists()  # airuleset makes these folders, never we
 
 
@@ -375,8 +375,10 @@ def test_a_machine_with_several_boxes_is_flagged_but_never_counted(rig, caplog):
 
     assert asyncio.run(go()) == [(None, None)] * 3
     assert _flags(rig) == [[_flag("foreign", "alpha")]]
-    [error] = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-    assert MACHINE in error and "alias" in error and BOX in error
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 2  # once for each account that declares one of the boxes
+    assert all(MACHINE in error and "alias" in error and BOX in error for error in errors)
+    assert any(" alpha: " in error for error in errors) and any(" evil: " in error for error in errors)
 
 
 def test_a_fault_in_the_flag_or_the_counter_never_reaches_the_call(rig, caplog, monkeypatch):
@@ -776,7 +778,7 @@ def test_a_failed_write_is_logged_once_never_hurts_a_call_and_recovers(rig, capl
             return await gateway.count()
 
     assert asyncio.run(go()) == 3
-    assert caplog.text.count("the call counter cannot be written") == 1
+    assert caplog.text.count("the call counter: cannot be written") == 1
 
 
 def test_a_counter_task_that_fails_unexpectedly_keeps_going(rig, caplog, monkeypatch):
@@ -834,7 +836,7 @@ def test_no_account_of_our_own_writes_no_file(rig, caplog, monkeypatch):
             return await gateway.call(BETA)
 
     assert asyncio.run(go()).status_code == 200
-    assert caplog.text.count("the call counter cannot be written") == 1
+    assert caplog.text.count("the call counter: cannot be written") == 1
 
 
 # -- the fleet server --------------------------------------------------------------------------
