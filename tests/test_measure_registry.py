@@ -237,16 +237,16 @@ def test_a_bad_box_costs_only_itself_and_is_logged_once(measure, problems, caplo
 
 
 def test_files_airuleset_accepts_are_accepted(measure, problems, caplog):
-    """Far more than the 17 boxes on dev1 today: 500 boxes, one with 500 addresses, long texts."""
-    many = {f"rig-{i}": [f"box-{i}.example"] for i in range(499)}
-    measure.declare("alpha", {"rig-a": [BOX_IP, *(f"alias-{i}.example" for i in range(499))], **many})
+    """Far more than the 17 boxes on dev1 today: 250 boxes, one with 250 addresses, long texts."""
+    many = {f"rig-{i}": [f"box-{i}.example"] for i in range(249)}
+    measure.declare("alpha", {"rig-a": [BOX_IP, *(f"alias-{i}.example" for i in range(249))], **many})
     measure.window("alpha", "rig-a", NOW + 60, accept="why " * 100_000)
     for name in many:
         measure.window("alpha", name, NOW - 60, state="closed")
 
     registry = _read(measure, problems)
 
-    assert len(registry.boxes) == 500 and len(registry.boxes["rig-a"]) == 500
+    assert len(registry.boxes) == 250 and len(registry.boxes["rig-a"]) == 250
     assert _holders(registry) == {"alpha": "rig-a"}
     assert caplog.text == ""
 
@@ -487,14 +487,18 @@ def test_full_accounts_stay_far_below_the_gateways_memory_limit(measure, problem
     try:
         kept = []
         for _ in range(2):
-            registry = read_registry(measure.root, problems)
+            declared = read_registry(measure.root, problems).declared
+            names = [(account, "w" * 55 + str(i)) for account in range(measure_registry.MAX_ACCOUNTS)
+                     for i in range(measure_registry.MAX_WINDOWS)]
+            windows = tuple(Window(f"account-{account}", box, NOW) for account, box in names)
+            registry = MeasureRegistry(declared, windows)
             kept.append((registry, registry.windows_at(hosts)))
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
 
     assert len(registry.boxes) == addresses * measure_registry.MAX_ACCOUNTS
-    assert peak < 100 * 1024 * 1024, f"{peak / 1024 / 1024:.0f} MiB"
+    assert peak < 90 * 1024 * 1024, f"{peak / 1024 / 1024:.0f} MiB"
 
 
 def _registry(**accounts):

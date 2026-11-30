@@ -457,11 +457,11 @@ def test_a_fault_in_the_flag_or_the_counter_never_reaches_the_call(rig, caplog, 
     def broken(*args, **kwargs):
         raise RuntimeError("secret-internal-text")
 
-    monkeypatch.setattr(measure_module, "machine_host", broken)
     rig.hold("alpha")
 
     async def go():
         async with rig.running() as gateway:
+            monkeypatch.setattr(measure_module, "machine_host", broken)
             return [await gateway.call(BETA) for _ in range(3)]
 
     assert [r.status_code for r in asyncio.run(go())] == [200] * 3
@@ -965,17 +965,25 @@ def test_a_second_process_with_the_setting_never_gets_the_counter_not_even_later
     """It would wait for the first one's restart and then write its own zeros."""
 
     async def go():
-        first = rig.running()
-        gateway = await first.__aenter__()
-        rig.clock.pass_time(PERIOD)
-        await gateway.call(BETA)
-        assert await gateway.count() == 1
+        counted, stop = asyncio.Event(), asyncio.Event()
+
+        async def first() -> None:  # a task of its own: it ends while the second one still runs
+            async with rig.running() as gateway:
+                rig.clock.pass_time(PERIOD)
+                await gateway.call(BETA)
+                assert await gateway.count() == 1
+                counted.set()
+                await stop.wait()
+
+        task = asyncio.create_task(first())
+        await asyncio.wait_for(counted.wait(), 10)
         content = rig.counter_file.read_text()
         async with rig.running(write_s=0.01, refresh_s=0.01) as second:
             rig.clock.pass_time(PERIOD)
             await second.write()
             kept = rig.counter_file.read_text() == content
-            await first.__aexit__(None, None, None)
+            stop.set()
+            await task
             for _ in range(3):
                 rig.clock.pass_time(PERIOD)
                 await second.write()

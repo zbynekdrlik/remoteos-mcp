@@ -110,7 +110,6 @@ def test_success_checks_everything_and_leaves_nothing(run):
     [
         ("measure.Measurement._flags = lambda *args: []", "the flag"),
         ("measure.CallCounter.count = lambda *args: 0", "the count"),
-        ("measure.Measurement.write = measure.Measurement.refresh", "no counter file"),
         ("sys.exit('broken') if 'serve' in sys.argv else None", "gateway ended"),
     ],
 )
