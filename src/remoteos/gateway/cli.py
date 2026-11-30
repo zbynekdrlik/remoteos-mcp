@@ -141,7 +141,7 @@ def main(
         machines=machines.expanduser(),
         access_log=access_log.expanduser(),
         manifest=manifest.expanduser(),
-        measure_root=measure_root,
+        measure_root=measure_root.expanduser(),
     )
 
 

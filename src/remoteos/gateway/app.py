@@ -427,8 +427,10 @@ class Gateway:
                 f"Machine '{entry.machine}' is unreachable through the gateway ({type(exc).__name__})",
                 rpc.request_id,
             )
-        except BaseException:  # cancelled before the headers: no log line, but the call is over
-            entry.end_call()
+        except BaseException as exc:  # e.g. cancelled before the headers: the box had the request
+            if not isinstance(exc, asyncio.CancelledError):
+                entry.outcome = "gateway_error"
+            self._record(entry)  # with its flag, and it ends the call in the counter (#151)
             raise
 
         entry.status = upstream_response.status_code

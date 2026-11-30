@@ -181,8 +181,8 @@ def match_boxes(
     for name, found in boxes_of.items():
         if len(found) > 1:
             problems.report(
-                "configuration error",
-                f"machine {name} matches several boxes ({_some(found)}): none of them is in the call counter",
+                f"machine {name}",  # its own group: another machine's error is always logged
+                f"configuration error, it matches several boxes ({_some(found)}): none is in the call counter",
                 logging.ERROR,
             )
     matched = {}
