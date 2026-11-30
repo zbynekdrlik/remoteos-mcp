@@ -61,15 +61,16 @@ def ensure_private_dir(directory: str) -> bool:
     return True
 
 
-def atomic_write(path: str, data: bytes) -> None:
-    """Replace *path* with *data* atomically: a 0600 temp file in the same directory, fsync,
-    rename, fsync the directory. A reader sees the old file or the new one, never a mix."""
+def atomic_write(path: str, data: bytes, mode: int = PRIVATE_FILE_MODE) -> None:
+    """Replace *path* with *data* atomically: a temp file (0600 unless the content is public and
+    *mode* says otherwise) in the same directory, fsync, rename, fsync the directory. A reader
+    sees the old file or the new one, never a mix."""
     directory = os.path.dirname(os.path.abspath(path))  # "" for a bare file name otherwise
     ensure_private_dir(directory)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix="." + os.path.basename(path) + ".", suffix=".tmp")
     try:
         try:
-            os.fchmod(fd, PRIVATE_FILE_MODE)
+            os.fchmod(fd, mode)
             view = memoryview(data)
             while view:
                 written = os.write(fd, view)
