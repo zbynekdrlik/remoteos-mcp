@@ -54,15 +54,51 @@ $global:Calls = New-Object System.Collections.ArrayList
 $global:Services = @{}
 foreach ($n in 'WSearch','SysMain','DiagTrack') {
     $global:Services[$n] = [pscustomobject]@{ Name = $n; Status = 'Running'; StartType = 'Automatic' } }
-$global:Tasks = @([pscustomobject]@{ TaskName = 'OneDrive Reporting'; TaskPath = '\'; State = 'Ready' })
+# Task Scheduler's COM objects: 3 = ready, 1 = disabled
+function Get-TaskParent($Path) {
+    $end = $Path.LastIndexOf('\')
+    if ($end -gt 0) { $Path.Substring(0, $end) } else { '\' }
+}
+function New-FakeTask($Path, $Hidden) {
+    $task = [pscustomobject]@{ Name = $Path.Substring($Path.LastIndexOf('\') + 1); Path = $Path; On = $true
+        Hidden = [bool]$Hidden }
+    $task | Add-Member ScriptProperty Enabled { $this.On } { Set-FakeEnabled $this $args[0] }
+    $task | Add-Member ScriptProperty State { if ($this.On) { 3 } else { 1 } } -PassThru
+}
+function Set-FakeEnabled($Task, $Value) { $Task.On = $Value }
+function New-FakeList($Where, $Items) {
+    $all = @($Items | Where-Object { $_ })
+    $list = [pscustomobject]@{ Items = $all; Count = $all.Count }
+    if ($global:TaskError -eq "Count $Where") { $list.Count = $null }
+    if ($global:TaskError -eq "Item $Where") { $list.Items = @($null) * $all.Count }
+    $list | Add-Member ScriptMethod Item { param($n) $this.Items[$n - 1] } -PassThru  # from 1, as in COM
+}
+function New-FakeFolder($Path) {
+    $folder = [pscustomobject]@{ Path = $Path }
+    $folder | Add-Member ScriptMethod GetTasks { param($flags) $here = $this.Path
+        if ($global:TaskError -eq "GetTasks $here") { throw 'tasks cannot be read' }
+        New-FakeList "tasks $here" @($global:Tasks | Where-Object {
+            (Get-TaskParent $_.Path) -eq $here -and ($flags -eq 1 -or -not $_.Hidden) }) }
+    $folder | Add-Member ScriptMethod GetFolders { param($flags) $here = $this.Path
+        if ($global:TaskError -eq "GetFolders $here") { throw 'folders cannot be read' }
+        New-FakeList "folders $here" @($global:Folders | Where-Object { (Get-TaskParent $_) -eq $here } |
+            ForEach-Object { New-FakeFolder $_ }) }
+    $folder | Add-Member ScriptMethod GetTask { param($path)
+        $found = @($global:Tasks | Where-Object { $_.Path -eq $path })
+        if (-not $found.Count) { throw 'no such task' }
+        $found[0] } -PassThru
+}
+$global:TaskError = ''
+$global:Folders = '\Vendor', '\Vendor\Deep'
+$global:Tasks = @((New-FakeTask '\OneDrive Reporting'), (New-FakeTask '\Vendor\Deep\My OneDrive'))
 $global:Explorer = $true
 function Get-Service { param($Name) $global:Services.Values | Where-Object { $_.Name -like $Name } }
 function Set-Service { param($Name, $StartupType)
     [void]$global:Calls.Add("Set-Service"); $global:Services[$Name].StartType = $StartupType }
 function Stop-Service { param($Name, [switch]$Force) $global:Services[$Name].Status = 'Stopped' }
-function Get-ScheduledTask { $global:Tasks }
-function Disable-ScheduledTask { param($TaskName, $TaskPath)
-    $global:Tasks | Where-Object { $_.TaskName -eq $TaskName } | ForEach-Object { $_.State = 'Disabled' } }
+# As on a PC with broken task entries, in every test (#148)
+function Get-ScheduledTask { throw 'The system cannot find the file specified.' }
+function Disable-ScheduledTask { throw 'The system cannot find the file specified.' }
 function Get-Process { param($Name) if ($global:Explorer) { [pscustomobject]@{ Name = 'explorer' } } }
 function Stop-Process { param($Name, [switch]$Force) $global:Explorer = $false }
 function Start-Process { param($FilePath) $global:Explorer = $true }
@@ -88,6 +124,11 @@ function powercfg {
 """
 
 
+# The script's own helpers come after the fakes, so a test's version of one goes in here
+HELPERS_END = "# --- 1. The snapshot"
+CONNECT = r"function Get-TaskRoot { New-FakeFolder '\' }" + "\n"
+
+
 class Pc:
     def __init__(self, tmp_path) -> None:
         self.tmp = tmp_path
@@ -107,9 +148,11 @@ New-ItemProperty $run MicrosoftEdgeAutoLaunch_1 -Value 'edge' -PropertyType Stri
 New-ItemProperty $run KeepMe -Value 'keep' -PropertyType String | Out-Null""")
 
     def run(self, breaks: str = "", data: str | None = None, as_text: bool = False,
-            sites: str = "") -> tuple[int, str]:
+            sites: str = "", helpers: str = "") -> tuple[int, str]:
         script = redirect(settings_script("optimize.ps1", "optimize", sites), self.root)
         script = script.replace(r"C:\hiberfil.sys", str(self.tmp / "hiberfil.sys"))
+        assert script.count(HELPERS_END) == 1
+        script = script.replace(HELPERS_END, CONNECT + helpers + HELPERS_END)
         fakes = FAKES.replace("ROOT", self.root) + breaks + "\n"
         path = self.tmp / "run.ps1"
         path.write_text(fakes + script, encoding="utf-8-sig")
@@ -180,7 +223,8 @@ def test_the_snapshot_holds_the_old_values_and_the_absent_ones(pc):
     assert set(run) == {"OneDrive", "MicrosoftEdgeAutoLaunch_1"}
     services = {entry["name"]: entry for entry in snapshot["services"]}
     assert services["WSearch"]["startType"] == "Automatic" and services["WSearch"]["status"] == "Running"
-    assert [(task["name"], task["state"]) for task in snapshot["tasks"]] == [("OneDrive Reporting", "Ready")]
+    assert snapshot["tasks"] == [
+        {"name": "OneDrive Reporting", "path": "\\OneDrive Reporting", "enabled": True, "state": 3}]
     assert snapshot["activeScheme"] == "381b4222-f694-41f0-9685-ff5bb260df2e"
     assert len(snapshot["power"]) == 12 and all(entry["seconds"] == 1800 for entry in snapshot["power"])
     assert [entry["setting"] for entry in snapshot["power"]].count("monitor") == 4
@@ -222,16 +266,38 @@ def test_a_second_run_keeps_the_first_snapshot(pc):
     assert first.read_bytes() == before and len(list(pc.data.rglob("*.json"))) == 2
 
 
-@pytest.mark.parametrize("breaks", ["", "function Get-ScheduledTask { throw 'tasks cannot be read' }\n"])
-def test_nothing_changes_when_the_snapshot_fails(pc, breaks):
+NO_CONNECT = "function Get-TaskRoot { throw 'no connection' }\n"
+
+
+@pytest.mark.parametrize(("breaks", "helpers", "says"), [
+    ("", "", ""),
+    ("", NO_CONNECT, "no connection"),
+    (r"$global:TaskError = 'GetTasks \'", "", "tasks cannot be read"),
+    (r"$global:TaskError = 'GetTasks \Vendor\Deep'", "", "tasks cannot be read"),
+    (r"$global:TaskError = 'GetFolders \'", "", "folders cannot be read"),
+    (r"$global:TaskError = 'GetFolders \Vendor\Deep'", "", "folders cannot be read"),
+    # PowerShell turns an error in a COM property into $null
+    (r"$global:TaskError = 'Count tasks \Vendor\Deep'", "", "no Count"),
+    (r"$global:TaskError = 'Count folders \Vendor'", "", "no Count"),
+    (r"$global:TaskError = 'Item tasks \Vendor\Deep'", "", "no item"),
+    (r"$global:TaskError = 'Item folders \Vendor'", "", "no item"),
+    ("$global:Tasks[1].Name = $null", "", "no Name"),  # it may be a OneDrive task
+    ("$global:Tasks[0].Path = $null; function Get-TaskParent { '\\' }; $global:Folders = @()", "", "no Path"),
+    ("$global:Tasks[0].On = $null", "", "no Enabled"),
+    ("$global:Tasks[0] | Add-Member ScriptProperty State { $null } -Force", "", "no State"),
+])
+def test_nothing_changes_when_the_snapshot_fails(pc, breaks, helpers, says):
     data = None
-    if not breaks:
+    if not says:
         blocked = pc.tmp / "a-file"
         blocked.write_text("x")
         data = str(blocked)
     calls = "\nfunction Set-Service { throw 'must not run' }\nfunction powercfg { [Console]::Out.WriteLine('RAN') }\n"
-    code, out = pc.run(breaks + calls, data)
+    code, out = pc.run(breaks + calls, data, helpers=helpers)
     assert code == 1 and "no setting was changed" in out and "RESULT: FAILED" in out, out
+    if says:
+        assert "FAILED snapshot: the scheduled tasks could not be read: " in out and says in out, out
+        assert not list(pc.data.rglob("*.json"))
     assert "RAN" not in out and "must not run" not in out
     assert "OneDrive" in pc.run_names() and not pc.policy_exists()
 
@@ -244,10 +310,10 @@ def test_nothing_changes_when_the_snapshot_fails(pc, breaks):
     ("$global:PowercfgFails = '/hibernate off'\n", "hibernation"),
     ("function Set-Service { throw 'denied' }\n", "WSearch"),
     ("function Stop-Service { }\n", "SysMain"),
-    ("function Disable-ScheduledTask { }\n", "OneDrive Reporting"),
-    ("function Disable-ScheduledTask { $global:Tasks[0].State = 'Disabled'; throw (New-Object Exception '') }\n",
-     "OneDrive Reporting"),
-    ("function Disable-ScheduledTask { throw 'denied' }\n", "OneDrive Reporting"),
+    ("function Set-FakeEnabled { }\n", "OneDrive Reporting"),
+    ("function Set-FakeEnabled { throw 'denied' }\n", "OneDrive Reporting"),
+    # Not enabled any more, but still running
+    ("$global:Tasks[0] | Add-Member ScriptProperty State { 4 } -Force\n", "OneDrive Reporting"),
     ("function New-ItemProperty { throw 'denied' }\n", "EnableFeeds"),
     ("function New-ItemProperty { }\n", "VisualFXSetting"),
     ("[ShopPcSystem]::SetIgnored = $true\n", "animation"),
@@ -263,6 +329,119 @@ def test_any_failure_is_listed_and_exits_1(pc, breaks, says):
     assert code == 1 and any(says in line for line in failed), out
     assert out.splitlines()[-1].startswith(f"RESULT: FAILED ({len(failed)})"), out
     assert "RESULT: OK" not in out
+
+
+def test_a_task_error_without_a_message_is_still_a_failure(pc):
+    code, out = pc.run(helpers="function Disable-OneDriveTask { $global:Tasks[0].On = $false\n"
+                               "throw (New-Object Exception '') }\n")
+    assert code == 1 and "FAILED task \\OneDrive Reporting: Exception:" in out, out
+    assert out.splitlines()[-1] == "RESULT: FAILED (1): task \\OneDrive Reporting"
+
+
+# Prints which tasks are on at the end
+TASKS_AT_THE_END = ("function Get-CimInstance { foreach ($t in $global:Tasks) "
+                    "{ [Console]::Out.WriteLine(\"task at the end: $($t.Path) $($t.On)\") }; throw 'x' }\n")
+
+
+def test_broken_task_entries_do_not_stop_the_run_and_every_folder_is_searched(pc):
+    """Get-ScheduledTask and Disable-ScheduledTask fail here, as on a PC with broken task entries (#148)."""
+    code, out = pc.run(r"""$global:Tasks = @(
+    (New-FakeTask '\OneDrive A'), (New-FakeTask '\Vendor\Deep\OneDrive A' $true),
+    (New-FakeTask '\Vendor\onedrive b'), (New-FakeTask '\Vendor\Deep\My OneDrive'), (New-FakeTask '\Other'))
+$global:Tasks[2].On = $false
+""" + TASKS_AT_THE_END)
+    assert code == 0, out
+    found = {"\\OneDrive A": True, r"\Vendor\Deep\OneDrive A": True, r"\Vendor\onedrive b": False}
+    assert {task["path"]: task["enabled"] for task in pc.snapshot()["tasks"]} == found
+    assert {task["path"]: task["state"] for task in pc.snapshot()["tasks"]} == {
+        path: 3 if on else 1 for path, on in found.items()}
+    for path in found:
+        assert f"ok task {path}" in out.splitlines() and f"task at the end: {path} False" in out, out
+    for path in (r"\Vendor\Deep\My OneDrive", r"\Other"):
+        assert f"task at the end: {path} True" in out, out
+
+
+def test_tasks_with_the_same_name_in_two_folders_have_their_own_results(pc):
+    code, out = pc.run(r"""$global:Tasks = @((New-FakeTask '\OneDrive A'), (New-FakeTask '\Vendor\OneDrive A'))
+function Set-FakeEnabled($Task, $Value) { if ($Task.Path -ne '\OneDrive A') { $Task.On = $Value } }
+""")
+    assert code == 1 and out.splitlines()[-1] == "RESULT: FAILED (1): task \\OneDrive A", out
+    assert "FAILED task \\OneDrive A: enabled is True, state 3" in out and r"ok task \Vendor\OneDrive A" in out, out
+
+
+def test_a_task_that_disappears_before_it_is_disabled_is_a_failure(pc):
+    code, out = pc.run("function Set-Service { param($Name, $StartupType) $global:Tasks = @()\n"
+                       "$global:Services[$Name].StartType = $StartupType }\n")
+    assert code == 1 and "no such task" in out, out
+    assert out.splitlines()[-1] == "RESULT: FAILED (1): task \\OneDrive Reporting", out
+
+
+def test_a_task_that_disappears_after_it_was_disabled_is_off(pc):
+    code, out = pc.run("function Start-Process { $global:Explorer = $true; $global:Tasks = @() }\n")
+    assert code == 0 and "ok task \\OneDrive Reporting" in out, out
+
+
+def test_a_task_that_cannot_be_read_back_is_a_failure(pc):
+    code, out = pc.run("function Start-Process { $global:Explorer = $true\n"
+                       "$global:TaskError = 'GetTasks \\Vendor\\Deep' }\n")
+    assert code == 1 and "could not be read back: the scheduled tasks could not be read" in out, out
+    assert out.splitlines()[-1] == "RESULT: FAILED (1): task \\OneDrive Reporting", out
+
+
+def test_the_real_task_helpers_find_disable_and_read_back_one_hidden_task():
+    """Real Task Scheduler. The name match is replaced, so the runner's own OneDrive tasks never match."""
+    start, end = "function Get-TaskValue", "function Invoke-Powercfg"
+    assert SCRIPT.count(start) == SCRIPT.count(end) == SCRIPT.count("-like 'OneDrive*'") == 1
+    helpers = SCRIPT[SCRIPT.index(start):SCRIPT.index(end)]
+    outer = "remoteos-test-" + secrets.token_hex(8)
+    assert "-like 'OneDrive*'" in helpers
+    helpers = helpers.replace("-like 'OneDrive*'", f"-like '{outer}*'")
+    inner = rf"\{outer}\inner"
+    path = rf"{inner}\{outer} task"
+    connect = ("$ErrorActionPreference='Stop'\n$service = New-Object -ComObject Schedule.Service\n"
+               "[void]$service.Connect()\n$root = $service.GetFolder('\\')\n")
+    try:
+        # No trigger and no start on demand: these tasks never run
+        got = powershell(connect + helpers + f"""
+$inner = $root.CreateFolder('{outer}').CreateFolder('inner')
+foreach ($name in '{outer} task', 'other {outer}') {{
+    $new = $service.NewTask(0)
+    $new.Settings.Hidden = $true
+    $new.Settings.AllowDemandStart = $false
+    $new.Settings.Enabled = $true
+    $action = $new.Actions.Create(0)
+    $action.Path = 'cmd.exe'
+    $action.Arguments = '/c exit 0'
+    [void]$inner.RegisterTaskDefinition($name, $new, 2, $null, $null, 3)
+}}
+ConvertTo-Json -Compress -InputObject @(Get-OneDriveTasks)
+Disable-OneDriveTask {q(path)}
+ConvertTo-Json -Compress -InputObject @(Get-OneDriveTasks)
+$fresh = New-Object -ComObject Schedule.Service
+[void]$fresh.Connect()
+foreach ($name in '{outer} task', 'other {outer}') {{
+    $task = $fresh.GetFolder({q(inner)}).GetTask($name)
+    ConvertTo-Json -Compress -InputObject @($task.Enabled, (([xml]$task.Xml).Task.Settings.Hidden -eq 'true'))
+}}
+[void]$inner.DeleteTask('{outer} task', 0)
+ConvertTo-Json -Compress -InputObject @(Get-OneDriveTasks)
+try {{ Disable-OneDriveTask {q(path)}; '"no error"' }} catch {{ '"an error"' }}
+""")
+    finally:
+        left = powershell(connect + f"""
+function Remove-Folder($Parent, $Folder) {{
+    foreach ($task in @($Folder.GetTasks(1))) {{ [void]$Folder.DeleteTask($task.Name, 0) }}
+    foreach ($child in @($Folder.GetFolders(0))) {{ Remove-Folder $Folder $child }}
+    [void]$Parent.DeleteFolder($Folder.Name, 0)
+}}
+foreach ($one in @($root.GetFolders(0))) {{ if ($one.Name -eq '{outer}') {{ Remove-Folder $root $one }} }}
+"left: $(@($root.GetFolders(0) | Where-Object {{ $_.Name -eq '{outer}' }}).Count)"
+""")
+    assert left == "left: 0"
+    task = {"name": f"{outer} task", "path": path}
+    assert [json.loads(line) for line in got.splitlines() if line] == [
+        [{**task, "enabled": True, "state": 3}], [{**task, "enabled": False, "state": 1}],
+        [False, True], [True, True], [], "an error"], got
 
 
 @pytest.mark.parametrize("remove", ["throw 'denied'", ""])

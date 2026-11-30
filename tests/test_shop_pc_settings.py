@@ -274,6 +274,13 @@ def test_the_browser_policies_are_the_supported_ones_and_no_browser_is_closed():
             assert not re.search(r"(Stop-Process|taskkill|\.Kill\(|CloseMainWindow).*(chrome|edge)", line, re.I)
 
 
+def test_the_scheduled_tasks_are_read_and_changed_without_the_cmdlets():
+    # One broken entry makes Get-ScheduledTask fail for the whole PC (#148)
+    for script in SKILL.glob("*.ps1"):
+        assert not re.search(r"(Get|Disable)-ScheduledTask", script.read_text()), script.name
+    assert "New-Object -ComObject Schedule.Service" in (SKILL / "optimize.ps1").read_text()
+
+
 def test_each_step_is_in_the_checklist_and_checked_after_the_restart():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     checklist = text.split("## Checklist", 1)[1].split("## Steps", 1)[0]
