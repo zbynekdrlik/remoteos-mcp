@@ -111,7 +111,7 @@ $global:PowercfgFails = ''
 function powercfg {
     $line = $args -join ' '; [void]$global:Calls.Add("powercfg $line"); $global:LASTEXITCODE = 0
     if ($global:PowercfgFails -and $line -like $global:PowercfgFails) { $global:LASTEXITCODE = 1; return }
-    $standby = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'; $hibernate = '9d7815a6-7ee4-497e-8888-515a05a02364'
+    $standby = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'; $hibernate = '9d7815a6-7ee4-497e-8888-515a05f02364'
     $monitor = '3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e'
     switch -Wildcard ($line) {
         '/setactive *' { [ShopPcSystem]::Scheme = $args[1] }

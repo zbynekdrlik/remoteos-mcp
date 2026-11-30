@@ -144,3 +144,6 @@ paths:
   on the test's own desktops. When a case reads one through the shell, Windows' shell caches can appear in the fake
   ProgramData (`Microsoft\Windows\Caches`): only that folder is ignored. Keep each check in its own assert: pytest
   showed the shortcut's (equal) bytes, but the list of files was what failed. The skill's check of allowed sites is run from SKILL.md (`<!-- notification sites -->`).
+- **A fake cannot prove a Windows ID (#148).** The hibernate-timeout GUID had one wrong character in the script and in
+  the fake, so every test passed. The first real run failed on both hibernate timeouts (`-1` = Windows has no such
+  setting). Check every power GUID against `powercfg /aliases` in a real Windows test.
