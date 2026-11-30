@@ -18,9 +18,9 @@ The common rules are in `shop-pc-scripts.md`.
   the skill says that the uninstaller can be ended and what to do then.
 - **The limits are seconds since PowerShell started (`$times[0]`),** not since the script's first line: start until 60,
   wait until 120, count until 150. The clock is read once, then a `Stopwatch` counts, so a clock that changes later
-  does nothing. A negative age at the start stops the run, and the wait is never longer than 120 s. The 30 seconds after that are for Python's start before PowerShell, which nothing
-  here measures, and for the end. The limits are checked between steps. One slow call, for example to CIM, can still
-  overrun. They are a margin, not proof.
+  does nothing. A negative age at the start stops the run, and the wait is never longer than 120 s. The last 30 seconds
+  are for Python's start before PowerShell, which nothing here measures, and for the end. The limits are checked
+  between steps. One slow call, for example to CIM, can still overrun. They are a margin, not proof.
 - **What is left decides, never the exit code.** On two PCs the uninstaller returned -2147219813 although everything was
   gone. `Start-Process` gives no exit code in 5.1 unless `Handle` was read first. After the uninstaller ends, the
   script looks again for up to 30 seconds. An `OneDriveSetup.exe` of any user counts as left.

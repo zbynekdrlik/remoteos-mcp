@@ -347,8 +347,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    **6e. OneDrive.** It needs the owner's own OK for that PC; the OK for `cleanup` does not cover it. If he wants to
    keep OneDrive, do not run `onedrive`: record "OneDrive kept, owner's decision" in the ticket and the reason in the
    PC's private file. Then 6e can be ticked. "Kept" means only that it stays installed: after `optimize` (step 6), its
-   autostart and scheduled tasks are off. Tell him that. That is possible only before the first run: after one that started, go
-   by its result. With his OK, and while the shop's user is signed in, run `run-settings.sh <machine> onedrive`.
+   autostart and scheduled tasks are off. Tell him that. This decision is possible only before the first run:
+   after one that started, go by its result. With his OK, and while the shop's user is signed in, run `run-settings.sh <machine> onedrive`.
    It uninstalls only this user's own OneDrive, with its own uninstaller. The folders are never touched.
    - **What stops it** (nothing is started, `no setting was changed`):
      - An account key has `UserEmail`, `UserCID` or `cid` (also an empty one). None of them does not prove that nobody
@@ -378,8 +378,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      process of an unknown user is a failure. If everything was already gone, it is OK.
    - **The folders.** The script compares the number of entries of each folder with the first snapshot. The same number
      does not prove that the contents are the same. Any difference is a failure, and a later run never clears it,
-     even if the number is the same again. Step 6e then stays open, see (a). Never delete or change the snapshot, its `.changed` or its
-     `.done` file.
+     even if the number is the same again. Step 6e then stays open, see (a). Never delete or change the snapshot, its
+     `.changed` or its `.done` file.
    - **The time.** Counted from when PowerShell started, the uninstaller starts only until second 60, is waited for until
      second 120, and the folders are counted until second 150. If the script ends normally, an uninstaller that still
      runs goes on (`still running`): wait until no `OneDriveSetup.exe` runs, then run `onedrive` again.
@@ -408,9 +408,10 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      snapshot not usable, folders not proven, owner's decision"). That is never OK. Before he decides, check privately
      what is left of OneDrive. If it is still there, do not uninstall it: he can only decide to leave it as it is. If
      only parts are left, (b) applies too.
-   - **None of these hides** a bad signature, an unexpected command or another user's snapshot: then 6e stays open. If the
-     snapshot is another user's, that user's uninstall is not finished: tell the owner. Do not move, change or delete
-     it. If nothing proves whose it is, it counts as another user's.
+   - **None of these hides** a bad signature, an unexpected command or another user's snapshot: then 6e stays open. A
+     snapshot that can be read and has no `user` or another one counts as another user's, also when there is more than
+     one snapshot: (c) does not apply. That user's uninstall may not be finished: tell the owner. Do not move, change
+     or delete it. A snapshot that cannot be read belongs to (c), and nothing proves whose it is: tell him that too.
    - The tray icon can stay after the uninstall until the mouse moves over it. The script does not change that.
    - A `FAILED end mark` line means that the run is not finished for the script: run `onedrive` again.
 7. **Copilot.** Read the `Microsoft Copilot` uninstall key (HKLM WOW6432Node): run its `copilot_setup.exe` with
