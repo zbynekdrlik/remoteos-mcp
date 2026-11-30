@@ -7,6 +7,8 @@ paths:
   - "tests/fleet_harness.py"
   - "tests/measure_harness.py"
   - "tests/test_measure_registry.py"
+  - "tests/test_measure_window_script.py"
+  - "scripts/test-measure-window.sh"
   - "src/remoteos/release_channel.py"
   - "tests/test_release_channel.py"
   - "scripts/create-release.sh"
@@ -313,7 +315,7 @@ paths:
     `may_sleep: true` on a flagged one, `asleep: true` while EXCUSED. Excused = not ok AND (local time <
     10:00 OR `last_ok` >= local midnight). Local = `ZoneInfo("Europe/Bratislava")`; midnight from the
     LOCAL date (`datetime.combine`), never UTC date or now-24h (DST days are tested).
-  - `fleet_notice._is_down` skips `asleep is True`, so `fleet-down` and `open_slugs` drop the box; the
+  - `fleet_notice._is_down` skips `asleep is True`, so `fleet-down` and `open_in` drop the box; the
     plain path drops it from `pending` (its `notified` stays false, so it goes out the run it stops
     being excused). The state itself is never changed: `check` output shows `asleep (may_sleep)`.
   - Wake-up after an excused night (previous record `asleep` and not `notified`) is marked notified:
@@ -483,9 +485,15 @@ paths:
 - **Limits and logged problems are per account, never only overall:** with one overall limit, a full
   share hides another account's problem (this was review finding B3). A `ProblemLog` key is account,
   file or box, and level. A match problem is logged under EVERY account that declares the box. The texts
-  hold no value from a file. The manifest's own error texts repeat values: log only the type. Our limits
-  must cover what airuleset accepts (1 MiB per file, any number of addresses per box). One bad box
-  costs only itself.
+  hold no value from a file. The manifest's own error texts repeat values: log only the type. One bad
+  box costs only itself. The limits (500 boxes / addresses / windows, 64 accounts) are far above real use
+  (17 boxes) and limit the total memory. The memory test fails when one is raised too far (a new read
+  overlaps the old one).
+- **A call must never do work per declared box:** `windows_at(hosts)` is built while reading, for the
+  machines' hosts only, with the window that ends last per account. It leaves out windows past *latest*
+  first, so a far-off one cannot hide a valid one. `match_boxes` makes each machine's name sample once.
+  `CallCounter.count` goes through recorded calls, never through a box's addresses. The tests count
+  lines, comparisons and lookups, never time.
 - `--measure-root` is a `click.Path` with NO checks (`readable=False` too): click would refuse to start
   the gateway, and every command, on an unreadable registry.
 - A machine with several boxes is flagged for each held one but never counted. Otherwise one wrong
@@ -496,14 +504,19 @@ paths:
   (until the first read is done, no call is flagged), and the stop waits at most 2 x `STOP_WAIT_S`.
   `check` uses `call_within` with `REGISTRY_LIMIT_S`. Prove such a change with a REAL process that has
   to exit: an in-process test cannot see the wait at exit.
-- **One process owns the counter (`counter_file.py`):** uvicorn runs the start-up BEFORE it binds, so even a
-  `serve` that fails on a taken port would have deleted the live counter. `flock` on `.mcp-calls.lock`
-  next to it (0600, our folder). Without the lock, never write or delete. A stuck thread cannot be
-  stopped, so a write asks "closed?" at its final rename, under the same lock as the delete, and a stop
-  with a busy thread keeps the `flock` until the process ends.
+- **Only the managed gateway writes the counter (`counter_file.py`):** `serve --write-counter`, off by
+  default. The unit sets it through `REMOTEOS_GATEWAY_WRITE_COUNTER`: an older release ignores a variable
+  but would not start with an unknown option. The `flock` on `.mcp-calls.lock` (0600, our folder) only
+  guards against a second process with the setting: uvicorn runs the start-up BEFORE it binds, so even
+  one that fails on a taken port got that far. **Never retry a taken lock:** a waiting process gets it
+  at the owner's restart and writes zeros while the owner handles the calls (second review, R2). systemd
+  starts the new process only after the old one ended. Before each write or delete, compare the locked
+  file's device and inode with the path. A stuck thread cannot be stopped, so a write asks "closed?" at
+  its final rename, under the same lock as the delete, and a stop with a busy thread keeps the `flock`
+  until the process ends.
 - **The counter never claims history it does not have:** nothing is written until the old file is really
-  deleted and a whole period has passed, nor after 30 s without a finished read (`STALE_S`, from the
-  START of the read). A missing or bad registry is a finished read. Counts use the monotonic clock only.
+  deleted and the LOCK has been ours for a whole period (not counted from the process's start), nor
+  after 30 s without a finished read (`STALE_S`, from the START of the read). A missing or bad registry is a finished read. Counts use the monotonic clock only.
 - `check`: a skipped machine is in `status["machines"]` but not in `checked`. Anything that judges or
   announces takes `checked`. `sleep_rule.keep` copies `asleep` and never judges it again.
 - **A skipped box is part of a fleet notice only if the last DELIVERED fingerprint names it** and its
@@ -513,13 +526,19 @@ paths:
 - **A window limit per file does not protect the watchdog:** windows are renewed. `status["skipped_since"]`
   (`unchecked.py`) does. It is apart from `machines` (a never-checked box has no record), only a real
   check removes an entry, and after 24 h `fleet-unchecked` tells the owner without contacting the box.
-- **A repair logs in to its recipe's ssh host, which may be another box than the url's.** `_repair_held`
+- **A repair logs in to its recipe's ssh host, which may be another box than the url's.** `hold_machines`
   blocks a held box (address or name) and, while any window is open, every host it cannot place.
-- **Tests:** the registry's default path is absolute, and a started gateway deletes and writes its file
-  there. `conftest` and `hermetic_child_env` both set `REMOTEOS_GATEWAY_MEASURE_ROOT`, and a new child
+- **Tests:** the registry's default path is absolute, and a gateway started with the setting deletes and
+  writes its file there. `conftest` and `hermetic_child_env` both set `REMOTEOS_GATEWAY_MEASURE_ROOT`, and a new child
   process must set it too. `measure_harness.Clock` moves the wall and the monotonic clock separately, and
-  a jump of over 30 s needs a `refresh()` before a `write()`. To try it by hand on dev1, use the README's
-  made-up box with its own `--measure-root`, never a second `serve` on the live registry.
+  a jump of over 30 s needs a `refresh()` before a `write()`. To try it by hand on dev1, run
+  `scripts/test-measure-window.sh`, never a `serve` on the live registry.
+- **A script that starts a background process proves its clean-up:** `function &` starts a shell, and `$!`
+  is that shell, so stopping it left the gateway running (second review, R3). Use an array,
+  set the traps before the first start, ask `jobs -rp` (a PID can be reused), and wait. A signal can come
+  between `&` and saving the PID, so the clean-up uses `$!`. `tests/test_measure_window_script.py` checks
+  every PID and the process group after success, failure, a used port and Ctrl-C. When you run anything
+  by hand, look for what it left, too, and never use a broad `pkill -f`.
 
 ## Enrollment (#26): `enroll.py`, `cli_enroll.py`, `manifest.add_machine`
 

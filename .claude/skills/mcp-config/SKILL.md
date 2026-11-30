@@ -45,12 +45,14 @@ byte-equal. Edit those by hand as before.
 
 A session's 401 / `AUTH_HEADER_REJECTED` has TWO causes since #51. Tell them apart first, on dev1,
 with `remoteos-gateway log --tail 20` (NO `--consumer`: a refused token has no consumer, so its
-line shows consumer `-` and a `--consumer` filter would hide it), and find the machine's line:
+line shows consumer `-` and a `--consumer` filter would hide it), and find the machine's line.
+A status record with `skipped` is OLD (see "Which machines work?" below): its `ok` or `401` is no
+proof of how the machine is now, so go by the log's outcome alone.
 
-- outcome `upstream_denied` (and `machines-status.json` says `401` for that machine): the
+- outcome `upstream_denied` (and `machines-status.json` says `401` for that machine, without `skipped`): the
   MACHINE key is stale → `machine set-key`.
 - outcome `denied_unknown_token` (consumer `-`; `machines-status.json` says the machine is
-  `ok`): the PROJECT token is not registered (revoked, `--prune`d, a restored old config) →
+  `ok`, without `skipped`): the PROJECT token is not registered (revoked, `--prune`d, a restored old config) →
   `remoteos-gateway sync-configs` (it mints and registers a new one; the session then needs one
   restart).
 
