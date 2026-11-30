@@ -1,0 +1,370 @@
+"""Reading the measurement registry (#151): other accounts write it, so it is untrusted input.
+
+Real files under ``tmp_path``. A bad file, folder or account affects only itself, nothing is
+followed or waited for, and each problem is logged once, without a value from the file.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+
+import pytest
+from measure_harness import DECISION, Clock, MeasureDir
+
+from remoteos.gateway import measure_registry
+from remoteos.gateway.measure_registry import ProblemLog, machine_host, match_boxes, read_registry
+
+BOX_IP = "192.0.2.10"
+NOW = 1_800_000_000.0
+logger = logging.getLogger("remoteos.test.measure")
+
+
+@pytest.fixture
+def measure(tmp_path):
+    return MeasureDir(tmp_path / "measure")
+
+
+@pytest.fixture
+def problems(caplog):
+    caplog.set_level("DEBUG", logger="remoteos")
+    return ProblemLog(logger)
+
+
+def _read(measure, problems):
+    """In a thread with a limit: a reader that waits for a FIFO fails the test, it does not hang it."""
+    result: list = []
+    thread = threading.Thread(target=lambda: result.append(read_registry(measure.root, problems)), daemon=True)
+    thread.start()
+    thread.join(timeout=10)
+    assert result, "reading the registry hung or raised"
+    return result[0]
+
+
+def _holders(registry, host=BOX_IP, now=NOW):
+    return {account: window.box for account, window in registry.holders(host, now).items()}
+
+
+def _good(measure):
+    measure.declare("good", {"rig-a": [BOX_IP]})
+    measure.window("good", "rig-a", NOW + 60)
+
+
+# -- the format ----------------------------------------------------------------------------
+
+
+def test_addresses_of_every_account_are_merged_and_the_folder_is_the_account(measure, problems, caplog):
+    measure.declare("alpha", {"rig-a": ["192.0.2.10"]})
+    measure.declare("beta", {"rig-a": ["Rig-A.Example."], "rig-b": ["2001:DB8:0::1", "[2001:db8::2]"]})
+    measure.window("alpha", "rig-a", NOW + 60, account="somebody-else", box="rig-b")
+
+    registry = _read(measure, problems)
+
+    assert registry.boxes == {
+        "rig-a": frozenset({"192.0.2.10", "rig-a.example"}),
+        "rig-b": frozenset({"2001:db8::1", "2001:db8::2"}),
+    }
+    # the folder name is the account and the file name is the box, whatever the fields say
+    assert _holders(registry) == {"alpha": "rig-a"}
+    assert _holders(registry, "rig-a.example") == {"alpha": "rig-a"}
+    assert _holders(registry, "2001:db8::1") == {}
+    assert caplog.text == ""
+
+
+@pytest.mark.parametrize(
+    ("until", "fields", "held"),
+    [
+        (NOW + 1, {}, True),
+        (NOW, {}, False),
+        (NOW - 1, {}, False),
+        (int(NOW) + 1, {}, True),
+        (NOW + 60, {"state": "closed"}, False),
+        (NOW + 60, {"state": "OPEN"}, False),
+    ],
+)
+def test_a_window_is_open_by_its_state_and_until(measure, problems, caplog, until, fields, held):
+    measure.declare("alpha", {"rig-a": [BOX_IP]})
+    measure.window("alpha", "rig-a", until, **fields)
+
+    assert _holders(_read(measure, problems)) == ({"alpha": "rig-a"} if held else {})
+    assert caplog.text == ""  # an expired or closed window is normal, not a problem
+
+
+def test_one_box_held_by_several_accounts(measure, problems):
+    measure.declare("alpha", {"rig-a": [BOX_IP]})
+    measure.window("alpha", "rig-a", NOW + 60)
+    measure.window("beta", "rig-a", NOW + 60)
+    measure.window("gamma", "rig-a", NOW - 60)
+
+    assert _holders(_read(measure, problems)) == {"alpha": "rig-a", "beta": "rig-a"}
+
+
+def test_an_account_holding_a_machine_under_several_names_counts_once(measure, problems):
+    names = [f"rig-{i}" for i in range(20)]
+    measure.declare("alpha", {name: [BOX_IP] for name in names})
+    for name in names:
+        measure.window("alpha", name, NOW + 60)
+
+    assert len(_holders(_read(measure, problems))) == 1
+
+
+def test_no_windows_or_boxes_yet_is_not_a_problem(measure, problems, caplog):
+    measure.account("alpha")
+
+    registry = _read(measure, problems)
+
+    assert (registry.boxes, registry.windows) == ({}, ())
+    assert caplog.text == ""
+
+
+def test_a_missing_root_is_logged_and_empty(tmp_path, problems, caplog):
+    registry = read_registry(tmp_path / "nothing-here", problems)
+
+    assert (registry.boxes, registry.windows) == ({}, ())
+    assert "cannot be read" in caplog.text
+
+
+def test_an_unreadable_root_is_logged_and_empty(measure, problems, caplog):
+    _good(measure)
+    measure.root.chmod(0)
+    try:
+        registry = _read(measure, problems)
+    finally:
+        measure.root.chmod(0o755)
+
+    assert (registry.boxes, registry.windows) == ({}, ())
+    assert "cannot be read" in caplog.text
+
+
+# -- hostile files: only the bad file is lost ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        b"{",
+        b"\xff\xfe{}",
+        b"[]",
+        b"null",
+        b'"open"',
+        b"[" * 60_000,
+        b'{"state": "open"}',
+        b'{"state": ["open"], "until": 99999999999}',
+        b'{"state": "open", "until": "99999999999"}',
+        b'{"state": "open", "until": true}',
+        b'{"state": "open", "until": null}',
+        b'{"state": "open", "until": [99999999999]}',
+        b'{"state": "open", "until": NaN}',
+        b'{"state": "open", "until": Infinity}',
+        b'{"state": "open", "until": 1e999}',
+        b'{"state": "open", "until": 1' + b"0" * 400 + b"}",
+        b'{"state": "open", "until": 1' + b"0" * 5000 + b"}",
+        b'{"state": "open", "until": 99999999999, "x": "' + b"a" * 2_000_000 + b'"}',
+    ],
+)
+def test_a_bad_window_file_is_ignored_alone_and_logged_once(measure, problems, caplog, content):
+    _good(measure)
+    measure.window("evil", "rig-a", NOW + 60).write_bytes(content)
+    measure.window("evil", "rig-b", NOW + 60)
+
+    for _ in range(3):
+        registry = _read(measure, problems)
+
+    assert _holders(registry) == {"good": "rig-a"}
+    assert {(w.account, w.box) for w in registry.windows} == {("good", "rig-a"), ("evil", "rig-b")}
+    [record] = caplog.records  # three reads, one line
+    assert "evil" in record.getMessage() and "rig-a.json" in record.getMessage()
+    assert "99999999999" not in caplog.text and DECISION not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{",
+        "[]",
+        '{"boxes": []}',
+        '{"boxes": {"rig-x": []}}',
+        '{"boxes": {"rig-x": {"owner": "p"}}}',
+        '{"boxes": {"rig-x": {"addresses": "192.0.2.66"}}}',
+        '{"boxes": {"rig-x": {"addresses": []}}}',
+        '{"boxes": {"rig-x": {"addresses": [192]}}}',
+        '{"boxes": {"rig-x": {"addresses": [""]}}}',
+        '{"boxes": {"rig-x": {"addresses": ["192.0.2.66 "]}}}',
+        '{"boxes": {"rig-x": {"addresses": ["192.0.2.66\\n"]}}}',
+        '{"boxes": {"rig-x": {"addresses": ["\\ud800"]}}}',
+        '{"boxes": {"Rig\\nX": {"addresses": ["192.0.2.66"]}}}',
+        '{"boxes": {"rig-x\\n": {"addresses": ["192.0.2.66"]}}}',
+        json.dumps({"boxes": {"rig-x": {"addresses": [f"192.0.2.{i}" for i in range(200)]}}}),
+        json.dumps({"boxes": {f"rig-{i}": {"addresses": ["192.0.2.66"]} for i in range(600)}}),
+    ],
+)
+def test_a_bad_boxes_file_is_ignored_alone_and_logged_once(measure, problems, caplog, content):
+    _good(measure)
+    measure.declare("evil", {}).write_text(content, encoding="utf-8")
+
+    for _ in range(3):
+        registry = _read(measure, problems)
+
+    assert registry.boxes == {"rig-a": frozenset({BOX_IP})}
+    assert _holders(registry) == {"good": "rig-a"}
+    [record] = caplog.records
+    assert "evil" in record.getMessage() and "boxes.json" in record.getMessage()
+    assert "192.0.2" not in caplog.text  # never an address
+
+
+def test_a_fifo_never_blocks(measure, problems, caplog):
+    _good(measure)
+    evil = measure.account("evil")
+    os.mkfifo(evil / "boxes.json")
+    (evil / "windows").mkdir()
+    os.mkfifo(evil / "windows" / "rig-a.json")
+    os.mkfifo(measure.account("evil2") / "windows")
+
+    assert _holders(_read(measure, problems)) == {"good": "rig-a"}
+    assert caplog.text.count("not a regular file") == 2
+    assert "evil2" in caplog.text
+
+
+def test_links_are_never_followed(measure, problems, caplog, tmp_path):
+    _good(measure)
+    outside = MeasureDir(tmp_path / "outside")
+    outside.declare("x", {"rig-a": [BOX_IP], "rig-linked": ["192.0.2.77"]})
+    outside.window("x", "rig-a", NOW + 60)
+
+    files = measure.account("evil-files")
+    (files / "boxes.json").symlink_to(outside.root / "x" / "boxes.json")
+    (files / "windows").mkdir()
+    (files / "windows" / "rig-a.json").symlink_to(outside.root / "x" / "windows" / "rig-a.json")
+    (measure.account("evil-dir") / "windows").symlink_to(outside.root / "x" / "windows")
+    (measure.root / "evil-account").symlink_to(outside.root / "x")
+
+    registry = _read(measure, problems)
+
+    assert registry.boxes == {"rig-a": frozenset({BOX_IP})}
+    assert _holders(registry) == {"good": "rig-a"}
+    assert "evil-files" in caplog.text and "evil-dir" in caplog.text
+
+
+def test_a_folder_where_a_file_should_be_is_a_problem_of_that_account_only(measure, problems, caplog):
+    _good(measure)
+    (measure.account("evil") / "boxes.json").mkdir()
+    (measure.account("evil") / "windows").write_text("x")
+
+    assert _holders(_read(measure, problems)) == {"good": "rig-a"}
+    assert "evil" in caplog.text
+
+
+def test_an_unreadable_file_is_a_problem_of_that_file_only(measure, problems, caplog):
+    _good(measure)
+    measure.window("evil", "rig-a", NOW + 60).chmod(0)
+    measure.window("evil", "rig-b", NOW + 60)
+
+    registry = _read(measure, problems)
+
+    assert {(w.account, w.box) for w in registry.windows} == {("good", "rig-a"), ("evil", "rig-b")}
+    assert "Permission denied" in caplog.text
+
+
+def test_too_many_files_cost_only_the_account_that_made_them(measure, problems, caplog):
+    _good(measure)
+    for i in range(measure_registry.MAX_WINDOWS + 1):
+        measure.window("evil", f"rig-{i}", NOW + 60)
+    litter = measure.account("litter") / "windows"
+    litter.mkdir()
+    for i in range(measure_registry.MAX_ENTRIES + 1):
+        (litter / f".tmp.{i}").touch()
+
+    registry = _read(measure, problems)
+
+    assert {w.account for w in registry.windows} == {"good"}
+    assert len(caplog.records) == 2
+    assert "evil" in caplog.text and "litter" in caplog.text
+
+
+def test_names_that_are_no_account_or_box_are_ignored(measure, problems, caplog):
+    _good(measure)
+    for name in ("Upper", ".hidden", "with space", "new\nline"):
+        measure.window(name, "rig-a", NOW + 60)
+    windows = measure.account("good") / "windows"
+    for name in (".rig-a.json.x1y2", "rig-b.json.bak", "Rig.json", "rig\n.json", ".json"):
+        (windows / name).write_text("{")
+    (measure.root / "a-file").write_text("x")
+
+    assert {(w.account, w.box) for w in _read(measure, problems).windows} == {("good", "rig-a")}
+    assert caplog.text == ""
+
+
+# -- the problem log -------------------------------------------------------------------------
+
+
+def test_a_problem_that_flaps_is_not_logged_again_until_it_was_gone_for_an_hour(caplog):
+    clock = Clock()
+    log = ProblemLog(logger, monotonic=clock.monotonic)
+    for _ in range(5):
+        log.report("evil", "boxes.json is not valid JSON")
+        clock.pass_time(1800)  # there again and again, never gone for an hour
+    assert len(caplog.records) == 1
+
+    clock.pass_time(3600)
+    log.report("evil", "boxes.json is not valid JSON")
+    assert len(caplog.records) == 2
+
+
+def test_one_account_cannot_flood_the_log_or_hide_another_accounts_problem(caplog):
+    log = ProblemLog(logger)
+    for i in range(500):
+        log.report("evil", f"windows/rig-{i}.json is not valid JSON")
+    flooded = len(caplog.records)
+    log.report("other", "boxes.json is not valid JSON")
+
+    assert flooded <= measure_registry.MAX_PROBLEMS + 1
+    assert len(caplog.records) == flooded + 1
+    assert "other" in caplog.records[-1].getMessage()
+
+
+# -- matching --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "host"),
+    [
+        ("http://192.0.2.10:8092/mcp", "192.0.2.10"),
+        ("http://Box.Example.:8092/mcp", "box.example"),
+        ("http://[2001:DB8:0:0::1]:8092/mcp", "2001:db8::1"),
+        ("http://[::ffff:192.0.2.10]:8092/mcp", "192.0.2.10"),
+        ("http://[bad/mcp", None),
+        ("not a url", None),
+    ],
+)
+def test_machine_host_is_normalised_like_a_declared_address(url, host):
+    assert machine_host(url) == host
+
+
+def test_only_a_one_to_one_match_counts_and_the_rest_is_a_configuration_error(problems, caplog):
+    boxes = {
+        "rig-one": frozenset({"192.0.2.1", "192.0.2.101"}),
+        "rig-none": frozenset({"192.0.2.2"}),
+        "rig-twice": frozenset({"192.0.2.3", "192.0.2.4"}),
+        "alias-a": frozenset({"192.0.2.5"}),
+        "alias-b": frozenset({"192.0.2.5"}),
+    }
+    urls = {
+        "win-one": "http://192.0.2.1:8092/mcp",
+        "win-three": "http://192.0.2.3:8092/mcp",
+        "win-four": "http://192.0.2.4:8092/mcp",
+        "win-five": "http://192.0.2.5:8092/mcp",
+        "win-elsewhere": "http://192.0.2.9:8092/mcp",
+    }
+    for _ in range(3):
+        assert match_boxes(boxes, urls, problems) == {"rig-one": "win-one"}
+
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 2
+    assert any("win-five" in e and "alias-a" in e and "alias-b" in e for e in errors)
+    assert any("rig-twice" in e and "win-three" in e and "win-four" in e for e in errors)
+    [unmatched] = [r.getMessage() for r in caplog.records if r.levelno < logging.ERROR]
+    assert "rig-none" in unmatched
+    assert "192.0.2" not in caplog.text
