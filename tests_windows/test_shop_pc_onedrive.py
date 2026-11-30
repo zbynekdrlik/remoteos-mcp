@@ -559,6 +559,7 @@ def _start_script(program: Path, arguments: str, end: int) -> str:
     text = PREFIX
     for old, new in {"-ArgumentList '/uninstall'": f"-ArgumentList {q(arguments)}",
                      "$latestEnd = 120": f"$latestEnd = {end}",
+                     "@(Get-OneDriveLeft).Count": "0",  # never the runner's OneDrive
                      "$null = $process.Handle": "$null = $process.Handle; "
                      f"[IO.File]::WriteAllText({q(str(program) + '.pid')}, \"$($process.Id)\")"}.items():
         assert text.count(old) == 1, old

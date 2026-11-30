@@ -293,6 +293,18 @@ def test_the_windows_tests_fakes_share_no_variable_with_the_script(name):
     assert "folders" in own and fakes and not fakes & own
 
 
+@pytest.mark.parametrize("name", ["optimize", "keyboard", "background", "cleanup", "onedrive"])
+def test_no_script_replaces_a_variable_of_the_library(name):
+    # A new $folders would replace the library's list of open folder handles; $times may only be added to
+    own = re.findall(r"^\$(\w+) = ", (SKILL / "settings-lib.ps1").read_text(), re.M)
+    assert {"failed", "applyErrors", "seen", "made", "folders", "times"} <= set(own)
+    script = (SKILL / f"{name}.ps1").read_text()
+    changed = {one.lower() for one in re.findall(r"\$(?:script:)?(\w+)\s*=(?!=)", script)}
+    looped = {one.lower() for one in re.findall(r"foreach \(\$(\w+) in", script)}
+    preferences = {"erroractionpreference", "progresspreference"}
+    assert not (changed | looped) & ({one.lower() for one in own} - preferences)
+
+
 def _step(start: str, end: str) -> str:
     text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
     assert text.count(start) == 1
