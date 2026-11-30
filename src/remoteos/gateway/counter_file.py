@@ -67,7 +67,8 @@ class CounterFile:
         return self._ready
 
     def write(self, data: bytes) -> None:
-        if not self._ready or self._closed:
+        """Replace the file. Only after ``take`` said it is ours."""
+        if self._closed:
             return
         try:
             atomic_write(str(self._path), data, mode=COUNTER_MODE, replace=self._replace)

@@ -55,6 +55,7 @@ from remoteos.gateway import counter_file as counter_module
 from remoteos.gateway import measure as measure_module
 from remoteos.gateway.accesslog import AccessLog, read_access_log
 from remoteos.gateway.app import create_app
+from remoteos.gateway.bounded import call_within, in_daemon_thread
 from remoteos.gateway.check import hold_machines
 from remoteos.gateway.counter_file import CounterFile
 from remoteos.gateway.keystore import load_keystore
@@ -1087,15 +1088,37 @@ def test_a_second_process_leaves_the_counter_alone_and_takes_over_when_the_first
     _wait(lambda: not rig.counter_file.exists(), 10)
 
 
+@pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGINT])
 @pytest.mark.parametrize("stuck", ["read_registry", "CounterFile.take"])
-def test_a_real_process_starts_and_ends_although_file_work_never_returns(rig, serve, stuck):
-    """Python waits at exit for an executor's threads, so this needs a real process."""
+def test_a_real_process_starts_and_ends_although_file_work_never_returns(rig, serve, stuck, how):
+    """Python waits at exit for threads that are no daemons, so this needs a real process. uvicorn ends
+    on SIGTERM by the signal itself, which skips that wait. After SIGINT, Python ends normally."""
     gateway = serve(free_port(), f"measure.{stuck} = lambda *args: threading.Event().wait()")
     gateway.wait_until_it_answers()
 
-    assert gateway.stop() < 15
-    assert gateway.process.returncode == -signal.SIGTERM
+    assert gateway.stop(how) < 15
     assert "Traceback" not in gateway.log.read_text()
+
+
+def test_a_caller_that_gives_up_leaves_no_error_in_its_thread(monkeypatch):
+    errors: list = []
+    monkeypatch.setattr(threading, "excepthook", errors.append)
+    stuck = _Stuck(lambda: None)
+
+    async def go():
+        task = asyncio.create_task(in_daemon_thread(stuck))
+        await _until(stuck.reached.is_set)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        with pytest.raises(TimeoutError):
+            call_within(0.05, stuck)
+
+    asyncio.run(go())
+    workers = [thread for thread in threading.enumerate() if thread.name == "bounded-file-work"]
+    stuck.release.set()
+    for worker in workers:
+        worker.join(10)
+    assert len(workers) >= 2 and stuck.finished == 2 and errors == []
 
 
 # -- failures of the counter ---------------------------------------------------------------------

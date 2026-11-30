@@ -209,6 +209,18 @@ def test_a_repair_never_goes_to_a_held_box(world, tmp_path, monkeypatch, ssh_hos
     assert ("repair skipped: measurement window" in world.record(FREE)["detail"]) is not repaired
 
 
+def test_a_repair_at_the_machines_own_address_needs_no_declared_box(world, tmp_path, monkeypatch):
+    ssh_log = install_fake_remote_tools(tmp_path / "bin", monkeypatch)
+    key_file = write_private_json(tmp_path / "box" / "config.json", {"auth_key": world.key})
+    world.store(free={"key": fresh_secret("stalekey"),
+                      "repair": {"ssh": "root@localhost", "key_file": str(key_file)}})
+    world.measure.declare("alpha", {BOX: ["127.0.0.1"]})  # nobody declares localhost
+    world.hold()
+
+    world.run(contacted=False)
+    assert len(remote_calls(ssh_log)) == 1 and world.record(FREE)["state"] == "ok"
+
+
 @pytest.mark.parametrize("window", ["closed", "expired", "another box"])
 def test_the_box_is_checked_when_nobody_holds_it(world, window):
     if window == "closed":
@@ -593,17 +605,18 @@ def test_a_skip_never_drops_a_box_from_a_delivered_alert(notices, monkeypatch, o
 
 
 def test_a_box_really_seen_ok_leaves_the_alert_even_when_it_is_skipped_next(notices, monkeypatch):
-    notices.held.accept_keys = []
+    notices.held.accept_keys = notices.free.accept_keys = []
     notices.run(contacted=True)
+    assert HELD in notices.check.u()["fleet-down"] and FREE in notices.check.u()["fleet-down"]
     notices.held.accept_keys = [notices.key]
-    monkeypatch.setenv("FAKE_CLEAR_EXIT", "1")
-    notices.run(contacted=True)  # ok, but the clear failed
-    assert "fleet-down" in notices.check.u()
-    monkeypatch.setenv("FAKE_CLEAR_EXIT", "0")
+    monkeypatch.setenv("FAKE_RECORD_EXIT", "1")
+    notices.run(contacted=True)  # ok again, but the shorter notice is not delivered
+    assert HELD in notices.check.u()["fleet-down"]
+    monkeypatch.setenv("FAKE_RECORD_EXIT", "0")
 
     notices.hold()
     notices.run(contacted=False)
-    assert notices.check.u() == {}
+    assert HELD not in notices.check.u()["fleet-down"] and FREE in notices.check.u()["fleet-down"]
 
 
 # -- a registry that hangs ---------------------------------------------------------------------
