@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import errno
 import json
 import logging
 import os
@@ -858,20 +859,24 @@ def test_a_stuck_delete_at_the_start_holds_up_nothing_and_no_counter_is_written(
         stuck.release.set()
 
 
-def test_no_counter_is_written_before_the_old_one_is_deleted(rig, caplog):
+def test_no_counter_is_written_before_the_old_one_is_deleted(rig, caplog, monkeypatch):
     rig.counter_file.write_text("old")
-    (rig.own / LOCK).touch(mode=0o600)
-    rig.own.chmod(0o500)  # the lock can be taken, but nothing can be deleted
+    real, broken = os.unlink, [True]
+
+    def unlink(path, *args, **kwargs):  # a disk error on this one file; writing it would work
+        if broken and os.fspath(path) == str(rig.counter_file):
+            raise OSError(errno.EIO, "Input/output error")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
 
     async def go():
         async with rig.running() as gateway:
-            try:
-                rig.clock.pass_time(PERIOD)
-                for _ in range(3):
-                    await gateway.write()
-                before = rig.counter_file.read_text()
-            finally:
-                rig.own.chmod(0o755)
+            rig.clock.pass_time(PERIOD)
+            for _ in range(3):
+                await gateway.write()
+            before = rig.counter_file.read_text()
+            broken.clear()
             return before, await gateway.count()
 
     assert asyncio.run(go()) == ("old", 0)
