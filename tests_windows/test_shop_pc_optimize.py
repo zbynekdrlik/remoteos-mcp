@@ -84,7 +84,7 @@ function New-FakeFolder($Path) {
             (Get-TaskParent $_.Path) -eq $here -and ($flags -eq 1 -or -not $_.Hidden) }) }
     $folder | Add-Member ScriptMethod GetFolders { param($flags) $here = $this.Path
         if ($global:TaskError -eq "GetFolders $here") { throw 'folders cannot be read' }
-        New-FakeList "folders $here" @($global:Folders | Where-Object { (Get-TaskParent $_) -eq $here } |
+        New-FakeList "folders $here" @($global:TaskFolders | Where-Object { (Get-TaskParent $_) -eq $here } |
             ForEach-Object { New-FakeFolder $_ }) }
     $folder | Add-Member ScriptMethod GetTask { param($path)
         $found = @($global:Tasks | Where-Object { $_.Path -eq $path })
@@ -92,7 +92,7 @@ function New-FakeFolder($Path) {
         $found[0] } -PassThru
 }
 $global:TaskError = ''
-$global:Folders = '\Vendor', '\Vendor\Deep'
+$global:TaskFolders = '\Vendor', '\Vendor\Deep'
 $global:Tasks = @((New-FakeTask '\OneDrive Reporting'), (New-FakeTask '\Vendor\Deep\My OneDrive'))
 $global:Explorer = $true
 function Get-Service { param($Name) $global:Services.Values | Where-Object { $_.Name -like $Name } }
@@ -291,7 +291,7 @@ CALL, GOT_NO = "MethodInvocationException: ", "RuntimeException: got no "  # the
     (r"$global:TaskError = 'Item folders \Vendor'", "", r"\Vendor", GOT_NO, "no item"),
     # Any task without a name may be a OneDrive task
     ("$global:Tasks[1].Name = $null", "", r"\Vendor\Deep", GOT_NO, "no Name"),
-    ("$global:Tasks[0].Path = $null; function Get-TaskParent { '\\' }; $global:Folders = @()", "", "\\", GOT_NO,
+    ("$global:Tasks[0].Path = $null; function Get-TaskParent { '\\' }; $global:TaskFolders = @()", "", "\\", GOT_NO,
      "no Path"),
     ("$global:Tasks[0].On = $null", "", "\\", GOT_NO, "no Enabled"),
     ("$global:Tasks[0] | Add-Member ScriptProperty State { $null } -Force", "", "\\", GOT_NO, "no State"),
