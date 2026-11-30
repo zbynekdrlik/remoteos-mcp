@@ -985,12 +985,12 @@ def test_a_write_that_ends_after_the_stop_cannot_bring_the_file_back(rig, monkey
         # The thread may still be busy with the file, so the lock stays until this process ends.
         assert CounterFile(rig.counter_file, ProblemLog(logging.getLogger("remoteos.test"))).take() is False
     finally:
+        workers = [thread for thread in threading.enumerate() if thread.name == "bounded-file-work"]
         stuck.release.set()
-    deadline = time.monotonic() + 10
-    while not stuck.finished and time.monotonic() < deadline:
-        time.sleep(0.01)
-    time.sleep(0.1)  # what comes after the hanging call: the rename that must not happen
-    assert stuck.finished and os.listdir(rig.own) == [LOCK]
+    for worker in workers:  # to its very end: after the hanging call comes the rename that must not happen
+        worker.join(10)
+        assert not worker.is_alive()
+    assert workers and stuck.finished and os.listdir(rig.own) == [LOCK]
 
 
 def test_a_stuck_final_delete_does_not_hold_up_the_stop(rig, monkeypatch):
