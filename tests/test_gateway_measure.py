@@ -32,13 +32,13 @@ from gateway_harness import (
     FakeMachine,
 )
 from measure_harness import DECISION, Clock, MeasureDir
-from remoteos.gateway.measure import CallCounter, Measurement
 
 from remoteos.gateway import cli as gateway_cli
 from remoteos.gateway import measure as measure_module
 from remoteos.gateway.accesslog import AccessLog, read_access_log
 from remoteos.gateway.app import create_app
 from remoteos.gateway.manifest import load_manifest
+from remoteos.gateway.measure import CallCounter, Measurement
 from remoteos.gateway.measure_registry import current_account
 from remoteos.gateway.registry import LiveConfig, load_registry, token_sha256
 
@@ -444,7 +444,6 @@ class _Held(httpx2.AsyncBaseTransport):
         self.arrived += 1
         if not self.headers_first:
             await self.release.wait()
-            return httpx2.Response(200, json={"ok": True})
         return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=_HeldBody(self.release))
 
 
@@ -529,7 +528,9 @@ class _Failing(httpx2.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         if self.errors:
             raise self.errors.pop(0)
-        return httpx2.Response(200, json={"ok": True})
+        answered = asyncio.Event()
+        answered.set()
+        return httpx2.Response(200, stream=_HeldBody(answered))
 
 
 @pytest.mark.parametrize(
