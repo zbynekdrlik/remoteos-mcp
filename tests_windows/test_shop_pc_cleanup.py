@@ -1,14 +1,8 @@
-"""The shop PC skill's cleanup.ps1 (#141, #148) in Windows PowerShell 5.1: the listed apps, the Edge desktop
-shortcuts and OneDrive.
+"""The shop PC skill's cleanup.ps1 (#141) in Windows PowerShell 5.1: the listed apps and the Edge desktop shortcuts.
 
 Get-AppxPackage and Remove-AppxPackage are fakes, so no app is removed from the runner. What that leaves unproven:
 the real removal, its error texts and its time. One test reads the real packages, to check the properties that the
 script relies on. The shortcuts are real .lnk files on two desktops of the test's own.
-
-OneDrive is a fake profile: its folders are below the test's own folder, its registry below the test's own key, and
-its processes, signature and uninstaller are fakes. No test reads or changes the runner's OneDrive. Unproven: what the
-real uninstaller does, how long it takes, its exit codes, and what it leaves behind. Two parts also run for real: the
-signature check, read-only, on two other programs, and the start of a locked file, on a copy of cmd.exe.
 """
 
 from __future__ import annotations
@@ -19,7 +13,6 @@ import os
 import re
 import secrets
 import subprocess
-import sys
 import winreg
 from pathlib import Path
 
@@ -35,10 +28,6 @@ TASKBAND = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband"
 KEPT = ("Microsoft.WindowsCalculator", "Microsoft.Windows.Photos", "Microsoft.WindowsStore",
         "microsoft.windowscommunicationsapps", "Microsoft.Office.OneNote", "Microsoft.MicrosoftStickyNotes",
         "Microsoft.People", "Microsoft.OutlookForWindows")
-RUN = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
-UNINSTALL = r"Microsoft\Windows\CurrentVersion\Uninstall\OneDriveSetup.exe"
-ENTRY = "HKCU\\Software\\" + UNINSTALL
-ACCOUNTS = r"HKCU\Software\Microsoft\OneDrive\Accounts"
 
 FAKES = r"""
 function App($Name, $Version = '1.0.0.0', $Framework = $false, $Fixed = $false) {
@@ -53,33 +42,6 @@ function Gone($Package) { foreach ($a in $global:Apps.ToArray()) {
     if ($a.PackageFullName -ceq $Package) { [void]$global:Apps.Remove($a) } } }
 function Remove-AppxPackage { param($Package) [Console]::Out.WriteLine("REMOVE $Package"); Gone $Package }
 function Stop-Process { throw 'cleanup stops no process' }
-# OneDrive, only below the test's own folder and key
-$global:UserFolders = @{ UserProfile = PROFILE; LocalApplicationData = PROFILE + '\AppData\Local'
-    DesktopDirectory = PROFILE + '\Desktop'; MyDocuments = PROFILE + '\Documents'; MyPictures = PROFILE + '\Pictures' }
-$global:Procs = @([pscustomobject]@{ ProcessName = 'shop' })
-$global:ExitCode = 0
-$global:Ends = $true
-$global:SignStatus = 'Valid'
-$global:Signer = 'Microsoft Corporation'
-function Get-Process { $global:Procs }
-function Start-Sleep { }
-function Get-AuthenticodeSignature { param($LiteralPath)
-    try { [IO.File]::WriteAllText($LiteralPath, 'x'); [Console]::Out.WriteLine('CHANGED') }
-    catch { [Console]::Out.WriteLine('LOCKED') }
-    $cert = [pscustomobject]@{ Name = $global:Signer }
-    $cert | Add-Member ScriptMethod GetNameInfo { param($kind, $issuer) "$($this.Name)" }
-    [pscustomobject]@{ Status = $global:SignStatus; SignerCertificate = $cert } }
-function Drop-Entry { Remove-Item 'ROOT\ENTRY' -Recurse }
-function Drop-Program { [IO.Directory]::Delete((PROFILE + '\AppData\Local\Microsoft\OneDrive'), $true) }
-function Drop-Process { $global:Procs = @() }
-function Drop-Autostart { Remove-ItemProperty 'ROOT\RUN' OneDrive }
-function Uninstall { Drop-Entry; Drop-Program; Drop-Process; Drop-Autostart }
-function Start-Process { param($FilePath, $ArgumentList, [switch]$PassThru)
-    [Console]::Out.WriteLine("START <$FilePath> <$ArgumentList>")
-    $process = [pscustomobject]@{ Handle = 1; ExitCode = $global:ExitCode }
-    $process | Add-Member ScriptMethod WaitForExit { param($ms) [Console]::Out.WriteLine("WAIT $ms")
-        if ($global:Ends) { Uninstall }
-        $global:Ends } -PassThru }
 """
 
 
@@ -91,9 +53,7 @@ class Pc:
         self.data, self.desktop, self.public, self.appdata = (
             tmp_path / name for name in ("ProgramData", "Desktop", "Public Desktop", "AppData"))
         self.pins = self.appdata / "Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar"
-        self.profile = tmp_path / "Some User"
-        self.local = self.profile / "AppData" / "Local" / "Microsoft" / "OneDrive"
-        for folder in (self.data, self.desktop, self.public, self.pins, self.profile):
+        for folder in (self.data, self.desktop, self.public, self.pins):
             folder.mkdir(parents=True)
         self.set(TASKBAND, {"Favorites": (b"\x00\x01pins\xff", winreg.REG_BINARY)})
 
@@ -112,10 +72,7 @@ class Pc:
                            "ApplicationData": self.appdata}.items():
             assert script.count(f"[Environment]::GetFolderPath('{name}')") == 1
             script = script.replace(f"[Environment]::GetFolderPath('{name}')", q(path))
-        real = "[Environment]::GetFolderPath($Name, 'DoNotVerify')"
-        assert script.count(real) == 1
-        script = script.replace(real, "$global:UserFolders[$Name]")
-        fakes = self.fakes() + breaks + "\n"
+        fakes = FAKES.replace("KEPT", ", ".join(q(name) for name in KEPT)) + breaks + "\n"
         path = self.tmp / "run.ps1"
         path.write_text(fakes + script, encoding="utf-8-sig")
         argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
@@ -127,23 +84,6 @@ class Pc:
             argv, capture_output=True, text=True, encoding="oem", timeout=180, stdin=subprocess.DEVNULL,
             env={**os.environ, "ProgramData": data or str(self.data)})
         return result.returncode, result.stdout + result.stderr
-
-    def fakes(self) -> str:
-        text = FAKES.replace("KEPT", ", ".join(q(name) for name in KEPT)).replace("PROFILE", q(self.profile))
-        return text.replace("ROOT\\ENTRY", f"{self.root}\\{ENTRY}").replace("ROOT\\RUN", f"{self.root}\\{RUN}")
-
-    @property
-    def setup(self) -> Path:
-        return self.local / "24.101.0521.0001" / "OneDriveSetup.exe"
-
-    def onedrive(self, command: str = "", kind: int = winreg.REG_SZ) -> None:
-        """A fake OneDrive of this fake user. *command* = its uninstall command, %s = the uninstaller's path."""
-        self.setup.parent.mkdir(parents=True)
-        self.setup.write_bytes(b"fake setup")
-        (self.local / "OneDrive.exe").write_bytes(b"fake")
-        text = command or "%s  /uninstall"
-        self.set(ENTRY, {"UninstallString": (text.replace("%s", str(self.setup)), kind)})
-        self.set(RUN, {"OneDrive": ("x", winreg.REG_SZ)})
 
     def files(self) -> list[Path]:
         # Only Windows' own shell caches are left out: they appeared in this fake ProgramData when a case got as far as
@@ -198,7 +138,7 @@ def test_only_the_listed_apps_are_removed(pc):
     assert "ok app Microsoft.SkypeApp: it was not installed" in out
     for name in KEPT:
         assert f"ok kept app {name}: still installed" in out
-    assert re.search(r"RESULT: OK, 32 settings read back\s*\Z", out), out  # 21 apps, 8 kept apps, 2 desktops, OneDrive
+    assert re.search(r"RESULT: OK, 31 settings read back\s*\Z", out), out  # 21 apps, 8 kept apps, 2 desktops
 
 
 def test_the_snapshot_holds_what_was_installed_before(pc):
@@ -426,237 +366,6 @@ def test_the_arguments_of_a_shortcut_are_read_once():
     assert SCRIPT.count("$link.Arguments") == 1
 
 
-# --- OneDrive -------------------------------------------------------------------------------------
-
-
-ONEDRIVE_OPEN = "$global:Procs += [pscustomobject]@{ ProcessName = 'OneDrive' }\n"
-NOT_OURS = "so it was not uninstalled: ask the owner"
-
-
-def test_no_onedrive_is_ok(pc):
-    code, out = pc.run()
-    assert code == 0 and "ok OneDrive: it was not installed" in out and "START" not in out, out
-
-
-@pytest.mark.parametrize("exit_code", [0, -2147219813])
-@pytest.mark.parametrize("command", [
-    "%s /uninstall", "%s  /uninstall", '"%s" /uninstall', '"%s"   /uninstall'])
-def test_onedrive_is_uninstalled_and_what_is_left_decides_not_the_exit_code(pc, command, exit_code):
-    pc.onedrive(command)
-    # A leftover UserFolder is not a sign-in
-    pc.set(ACCOUNTS + r"\Personal", {"UserFolder": (str(pc.profile / "OneDrive"), winreg.REG_SZ)})
-    (pc.profile / "OneDrive" / "sub").mkdir(parents=True)
-    (pc.profile / "OneDrive" / "sub" / "file.txt").write_text("stays")
-    setup = pc.setup
-    code, out = pc.run(ONEDRIVE_OPEN + f"$global:ExitCode = {exit_code}\n")
-    assert code == 0 and "removed OneDrive" in out, out
-    assert out.count("START") == 1 and f"START <{setup}> </uninstall>" in out and "LOCKED" in out, out
-    assert "CHANGED" not in out
-    assert f"info: the OneDrive uninstaller ended with exit code {exit_code}" in out
-    assert "info: OneDrive folders: 1, entries before: 2, after: 2" in out
-    assert (pc.profile / "OneDrive" / "sub" / "file.txt").read_text() == "stays" and not setup.exists()
-    saved = pc.snapshot()["oneDrive"]
-    assert saved["left"] == ["the uninstall entry", "OneDrive.exe", "the process", "the autostart"]
-    assert saved["problem"] == "" and saved["autostart"]["value"] == "x"
-    assert saved["entry"]["value"].endswith("/uninstall") and saved["folders"][0]["entries"] == 2
-    assert str(pc.profile / "OneDrive") not in out
-
-
-@pytest.mark.parametrize("exit_code", [0, -2147219813])
-@pytest.mark.parametrize(("keeps", "says"), [
-    ("Drop-Entry", "the uninstall entry"), ("Drop-Program", "OneDrive.exe"), ("Drop-Process", "the process"),
-    ("Drop-Autostart", "the autostart")])
-def test_anything_that_is_left_is_a_failure_also_with_exit_code_0(pc, keeps, says, exit_code):
-    pc.onedrive()
-    code, out = pc.run(f"{ONEDRIVE_OPEN}function {keeps} {{ }}\n$global:ExitCode = {exit_code}\n")
-    assert code == 1 and "removed OneDrive" not in out and out.count("START") == 1, out
-    _failed(out, "OneDrive", f"still there: {says}")
-
-
-def test_what_goes_away_a_little_later_is_waited_for(pc):
-    pc.onedrive()
-    code, out = pc.run(ONEDRIVE_OPEN + "function Drop-Process { }\n"
-                       "function Start-Sleep { $global:Procs = @() }\n")
-    assert code == 0 and "removed OneDrive" in out, out
-
-
-@pytest.mark.parametrize("account", [r"\Personal", r"\Business1", r"\Business1\Deeper", ""])
-@pytest.mark.parametrize("name", ["UserEmail", "UserCID"])
-def test_a_signed_in_account_is_never_removed(pc, account, name):
-    pc.onedrive()
-    pc.set(ACCOUNTS + account, {name: ("private-value", winreg.REG_SZ)})
-    code, out = pc.run()
-    assert code == 1 and "START" not in out and pc.setup.exists() and "private-value" not in out, out
-    _failed(out, "OneDrive", "signed in", NOT_OURS, "still there: the uninstall entry")
-    assert len(_removed(out)) == 2  # the apps are
-
-
-def test_an_account_that_signs_in_during_the_run_stops_the_uninstall(pc):
-    pc.onedrive()
-    key = q(f"{pc.root}\\{ACCOUNTS}\\Personal")
-    code, out = pc.run(f"function Remove-AppxPackage {{ param($Package) Gone $Package\n"
-                       f"New-Item {key} -Force | Out-Null; Set-ItemProperty {key} UserCID 'x' }}\n")
-    assert code == 1 and "START" not in out, out
-    _failed(out, "OneDrive", "signed in", NOT_OURS)
-
-
-@pytest.mark.parametrize("name", ["DesktopDirectory", "MyDocuments", "MyPictures"])
-@pytest.mark.parametrize("where", ["OneDrive", "OneDrive - Example", r"Synced\Deeper"])
-def test_desktop_documents_or_pictures_in_onedrive_stop_it(pc, name, where):
-    pc.onedrive()
-    if where.startswith("Synced"):  # only the account's folder says that it belongs to OneDrive
-        pc.set(ACCOUNTS + r"\Personal", {"UserFolder": (str(pc.profile / "Synced") + "\\", winreg.REG_SZ)})
-    code, out = pc.run(f"$global:UserFolders['{name}'] = {q(pc.profile / where / 'Folder')}\n")
-    assert code == 1 and "START" not in out and pc.profile.name not in out, out
-    _failed(out, "OneDrive", "inside OneDrive", NOT_OURS)
-
-
-@pytest.mark.parametrize("command", [
-    "%s", "%s /uninstall ", " %s /uninstall", "%s/uninstall", "%s /Uninstall", "%s /uninstall /silent",
-    '"%s /uninstall', '%s" /uninstall', '"%s /uninstall"', "%s\t/uninstall", "%s /allusers /uninstall",
-    "cmd.exe /c %s /uninstall", r"C:\Windows\SysWOW64\OneDriveSetup.exe /uninstall",
-    r"LOCAL\OneDriveSetup.exe /uninstall", r"LOCAL\24.1\x\OneDriveSetup.exe /uninstall",
-    r"LOCAL\24.1\..\OneDriveSetup.exe /uninstall", r"LOCAL\..\OneDriveSetup.exe /uninstall",
-    r"LOCAL\24.1\Other.exe /uninstall", "%s /uninstall\n"])
-def test_another_uninstall_command_is_never_run(pc, command):
-    pc.onedrive(command.replace("LOCAL", str(pc.local)))
-    code, out = pc.run()
-    assert code == 1 and "START" not in out and pc.setup.exists(), out
-    _failed(out, "OneDrive", "uninstall command", NOT_OURS)
-
-
-def test_an_uninstall_command_with_a_variable_is_never_run(pc):
-    pc.onedrive(kind=winreg.REG_EXPAND_SZ)
-    code, out = pc.run()
-    assert code == 1 and "START" not in out, out
-    _failed(out, "OneDrive", "uninstall command", NOT_OURS)
-
-
-def test_a_missing_uninstaller_or_entry_is_a_failure(pc):
-    pc.onedrive()
-    pc.setup.unlink()
-    code, out = pc.run()
-    assert code == 1 and "START" not in out, out
-    _failed(out, "OneDrive", "its uninstaller is not there", NOT_OURS)
-    powershell(f"Remove-Item {q(pc.root + chr(92) + ENTRY)} -Recurse")
-    code, out = pc.run()
-    assert code == 1 and "START" not in out, out
-    _failed(out, "OneDrive", "uninstall command", NOT_OURS, "still there: OneDrive.exe, the autostart")
-
-
-@pytest.mark.parametrize("user", [True, False])
-@pytest.mark.parametrize("key", ["HKLM\\SOFTWARE\\" + UNINSTALL, "HKLM\\SOFTWARE\\WOW6432Node\\" + UNINSTALL])
-def test_an_installation_for_all_users_is_refused(pc, key, user):
-    if user:
-        pc.onedrive()
-    pc.set(key, {"UninstallString": ("x", winreg.REG_SZ)})
-    code, out = pc.run()
-    assert code == 1 and "START" not in out and "it was not installed" not in "".join(
-        line for line in out.splitlines() if "OneDrive" in line), out
-    _failed(out, "OneDrive", "for all users", NOT_OURS)
-
-
-@pytest.mark.parametrize(("breaks", "says"), [
-    ("$global:SignStatus = 'NotSigned'", "NotSigned"), ("$global:SignStatus = 'HashMismatch'", "HashMismatch"),
-    ("$global:SignStatus = 'UnknownError'", "UnknownError"), ("$global:Signer = 'Example Ltd'", "somebody else"),
-    ("$global:Signer = 'Microsoft Corporation Ltd'", "somebody else"), ("$global:Signer = $null", "somebody else"),
-    ("function Get-AuthenticodeSignature { throw 'cannot check' }", "cannot check"),
-    ("function Get-AuthenticodeSignature { }", "signature")])
-def test_an_uninstaller_without_a_valid_microsoft_signature_is_never_run(pc, breaks, says):
-    pc.onedrive()
-    code, out = pc.run(breaks + "\n")
-    assert code == 1 and "START" not in out and pc.setup.exists(), out
-    _failed(out, "OneDrive", says, "still there: the uninstall entry")
-
-
-CLOCK = ("$global:Clock = 0\nfunction Get-Date { param($Format) if ($Format) { return 'now' }\n"
-         "([datetime]'2026-01-01').AddSeconds($global:Clock) }\n")
-
-
-def test_onedrive_is_not_started_late(pc):
-    pc.onedrive()
-    code, out = pc.run(CLOCK + "function Remove-AppxPackage { param($Package) Gone $Package; $global:Clock += 51 }\n")
-    assert code == 1 and "START" not in out, out
-    _failed(out, "OneDrive", "not tried", "still there")
-
-
-def test_the_uninstaller_gets_only_the_time_that_is_left_and_is_never_stopped(pc):
-    pc.onedrive()
-    code, out = pc.run(CLOCK + "$global:Ends = $false\n"
-                       "function Remove-AppxPackage { param($Package) Gone $Package; $global:Clock += 40 }\n")
-    assert code == 1 and "WAIT 70000" in out and "ended with exit code" not in out, out  # until 150 s
-    _failed(out, "OneDrive", "had not ended", "still there: the uninstall entry")
-
-
-def test_a_start_that_fails_is_a_failure_that_is_read_back(pc):
-    pc.onedrive()
-    code, out = pc.run("function Start-Process { throw 'cannot start' }\n")
-    assert code == 1, out
-    _failed(out, "OneDrive", "cannot start", "still there")
-
-
-def test_an_exit_code_that_cannot_be_read_is_unknown(pc):
-    pc.onedrive()
-    code, out = pc.run("$global:ExitCode = $null\n")
-    assert code == 0 and "ended with exit code unknown" in out, out
-
-
-@pytest.mark.parametrize("change", [
-    "[IO.File]::Delete((PROFILE + '\\OneDrive\\file.txt'))", "[IO.Directory]::Delete((PROFILE + '\\OneDrive'), $true)"])
-def test_a_changed_onedrive_folder_is_a_failure(pc, change):
-    pc.onedrive()
-    (pc.profile / "OneDrive").mkdir()
-    (pc.profile / "OneDrive" / "file.txt").write_text("x")
-    code, out = pc.run(f"function Drop-Process {{ {change.replace('PROFILE', q(pc.profile))}; $global:Procs = @() }}\n")
-    assert code == 1 and "removed OneDrive" not in out and "info: OneDrive folders: 1, entries before: 1" in out, out
-    _failed(out, "OneDrive", "its folders changed")
-
-
-def test_folders_that_take_too_long_to_count_stop_it(pc):
-    pc.onedrive()
-    (pc.profile / "OneDrive - Example").mkdir()
-    code, out = pc.run(CLOCK + "function Get-AppxPackage { if (-not $global:Clock) { $global:Clock = 61 }\n"
-                       "$global:Apps.ToArray() }\n")
-    assert code == 1 and "START" not in out and len(_removed(out)) == 2, out
-    _failed(out, "OneDrive", "could not be counted", NOT_OURS)
-
-
-def test_the_real_signature_check_on_a_locked_file():
-    """Read only, on Edge (Microsoft) and this Python (not Microsoft, signed or not). The check starts neither."""
-    start, end = "function Get-SignatureProblem", "function Initialize-FileClass"
-    assert SCRIPT.count(start) == SCRIPT.count(end) == 1
-    helper = SCRIPT[SCRIPT.index(start):SCRIPT.index(end)]
-    out = powershell("$ErrorActionPreference='Stop'\n" + helper + f"""
-foreach ($file in {q(edge())}, {q(Path(sys.base_prefix) / 'python.exe')}) {{
-    $held = [IO.File]::Open($file, 'Open', 'Read', 'Read')
-    try {{ "<$(Get-SignatureProblem $file)>" }} finally {{ $held.Dispose() }}
-}}""")
-    good, other = out.splitlines()
-    assert good == "<>" and ("somebody else" in other or "signature of its uninstaller is" in other), out
-
-
-def test_a_locked_program_really_starts_and_its_exit_code_is_read(tmp_path):
-    """The same calls as in the script, on a copy of cmd.exe in the test's own folder."""
-    start, end = "        $lock = [IO.File]::Open", "        $oneDrive.exitCode = 'unknown'"
-    assert SCRIPT.count(start) == SCRIPT.count(end) == 1
-    calls = SCRIPT[SCRIPT.index(start):SCRIPT.index(end)]
-    for old, new in {"-ArgumentList '/uninstall'": "-ArgumentList '/c exit -2147219813'",
-                     "$problem = Get-SignatureProblem $setup":
-                     "$problem = ''; try { [IO.File]::WriteAllText($setup, 'x'); 'CHANGED' } catch { 'LOCKED' }",
-                     "(150 - (Get-Age))": "60"}.items():
-        assert calls.count(old) == 1, old
-        calls = calls.replace(old, new)
-    path = tmp_path / "copied program.exe"
-    out = powershell(f"""$ErrorActionPreference='Stop'
-$oneDrive = @{{}}
-$setup = {q(path)}
-[IO.File]::Copy((Join-Path $env:SystemRoot 'System32\\cmd.exe'), $setup)
-{calls}
-"$($process.ExitCode) $($oneDrive.ran)"
-[IO.File]::Delete($setup)""")
-    assert out.splitlines() == ["LOCKED", "-2147219813 True"] and not path.exists()
-
-
 # --- the taskbar ----------------------------------------------------------------------------------
 
 
@@ -741,7 +450,7 @@ def test_a_second_run_changes_nothing_and_keeps_the_first_snapshot(pc):
 
 
 @pytest.mark.parametrize(("breaks", "code", "last"), [
-    ("", 0, "RESULT: OK, 32 settings read back"),
+    ("", 0, "RESULT: OK, 31 settings read back"),
     ("function Remove-AppxPackage { }\n", 1, "RESULT: FAILED (2): app Microsoft.BingWeather, app Microsoft.ZuneMusic")])
 def test_it_works_as_the_text_of_a_shell_call(pc, breaks, code, last):
     shortcut(pc.public / NAME, edge())
@@ -758,7 +467,7 @@ def _app_list(prelude: str = "") -> tuple[int, str]:
 
 
 def test_the_skill_lists_the_apps_of_this_pc_by_their_plain_names():
-    fakes = FAKES.split("# OneDrive, only", 1)[0].replace("KEPT", ", ".join(q(name) for name in KEPT))
+    fakes = FAKES.replace("KEPT", ", ".join(q(name) for name in KEPT))
     code, out = _app_list(fakes + "function Remove-AppxPackage { throw 'read only' }\n")
     assert code == 0 and out.splitlines() == [
         "Weather (Microsoft.BingWeather)", "Media Player or Groove Music (Microsoft.ZuneMusic)",

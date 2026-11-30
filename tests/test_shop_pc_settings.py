@@ -59,7 +59,7 @@ def run(tmp_path):
     (("optimize",), "optimize.ps1", "optimize", ""), (("keyboard",), "keyboard.ps1", "keyboard", ""),
     (("background",), "background.ps1", "background", ""),
     (("background", "shop1"), "background.ps1", "background", "shop1"),
-    (("cleanup",), "cleanup.ps1", "cleanup", ""),
+    (("cleanup",), "cleanup.ps1", "cleanup", ""), (("onedrive",), "onedrive.ps1", "onedrive", ""),
     (("optimize", "https://app.example.test:443"), "optimize.ps1", "optimize", "https://app.example.test:443"),
     (("optimize", *SITES), "optimize.ps1", "optimize", " ".join(SITES)),
 ])
@@ -106,7 +106,8 @@ def test_the_scripts_start_bash_directly(name):
 
 
 @pytest.mark.parametrize("args", [
-    ("optimize",), ("optimize", *SITES), ("keyboard",), ("background", "x" * 15), ("cleanup",)])
+    ("optimize",), ("optimize", *SITES), ("keyboard",), ("background", "x" * 15), ("cleanup",),
+    ("onedrive",)])
 def test_the_whole_windows_command_fits_with_a_clear_margin(run, monkeypatch, args):
     # What Windows gets: the Shell tool's own argv, with the longest python.exe path that Windows supports
     folder = "C:\\Program Files\\"
@@ -203,7 +204,7 @@ def test_no_script_uses_the_folders_of_the_older_scripts():
 
 
 def test_only_the_shared_function_makes_folders_and_files():
-    for script in [SKILL / f"{name}.ps1" for name in ("keyboard", "background", "optimize", "cleanup")]:
+    for script in [SKILL / f"{name}.ps1" for name in ("keyboard", "background", "optimize", "cleanup", "onedrive")]:
         assert not re.search(r"CreateDirectory|Set-Acl|SetAccessControl|IO\.FileStream|WriteAll", script.read_text())
     library = (SKILL / "settings-lib.ps1").read_text()
     assert "Set-Acl" not in library
@@ -227,7 +228,7 @@ def test_the_skill_says_what_was_measured_about_spotlight():
     (), (MACHINE,), (MACHINE, "all"), (MACHINE, ""), (MACHINE, "keyboard", "x"), (MACHINE, "optimize", "x"),
     (MACHINE, "background", "'; calc; '"), (MACHINE, "background", "a b"), (MACHINE, "background", ""),
     (MACHINE, "background", "x" * 16), (MACHINE, "background", "a", "b"), (MACHINE, "background", "\u2019"),
-    (MACHINE, "cleanup", "x"), (MACHINE, "optimize", ""), (MACHINE, "optimize", "https://a.test"),
+    (MACHINE, "cleanup", "x"), (MACHINE, "onedrive", "x"), (MACHINE, "optimize", ""), (MACHINE, "optimize", "https://a.test"),
     (MACHINE, "optimize", "http://a.test:80"), (MACHINE, "optimize", "https://a.test:443/"),
     (MACHINE, "optimize", "https://[*.]a.test:443"), (MACHINE, "optimize", "https://*:443"),
     (MACHINE, "optimize", "https://a..test:443"), (MACHINE, "optimize", "https://a.test:0"),
@@ -245,12 +246,12 @@ def test_anything_else_is_refused_before_a_call(run, args):
 
 
 def test_the_background_is_never_part_of_another_choice():
-    for name in ("optimize.ps1", "keyboard.ps1", "cleanup.ps1", "settings-lib.ps1"):
+    for name in ("optimize.ps1", "keyboard.ps1", "cleanup.ps1", "onedrive.ps1", "settings-lib.ps1"):
         source = (SKILL / name).read_text()
         assert "SetWallpaper" not in source and "DesktopSpotlight" not in source, name
     assert "$ShopMode -cne 'background'" in (SKILL / "background.ps1").read_text()
     assert "$ShopMode -cne 'keyboard'" in (SKILL / "keyboard.ps1").read_text()
-    for name in ("optimize", "cleanup"):
+    for name in ("optimize", "cleanup", "onedrive"):
         assert f"$ShopMode -cne '{name}'" in (SKILL / f"{name}.ps1").read_text()
     assert not (SKILL / "desktop.ps1").exists()
 
@@ -281,7 +282,7 @@ def test_the_scheduled_tasks_are_read_and_changed_without_the_cmdlets():
     assert "New-Object -ComObject Schedule.Service" in (SKILL / "optimize.ps1").read_text()
 
 
-@pytest.mark.parametrize("name", ["optimize", "cleanup"])
+@pytest.mark.parametrize("name", ["optimize", "cleanup", "onedrive"])
 def test_the_windows_tests_fakes_share_no_variable_with_the_script(name):
     # Names ignore case: the library's $folders replaced a fake's $global:Folders (#148)
     tests = Path(__file__).resolve().parent.parent / "tests_windows" / f"test_shop_pc_{name}.py"
@@ -319,21 +320,35 @@ def test_the_skill_says_what_to_do_after_an_unknown_run_and_failed_tasks():
     assert step.index("no run is left") < step.index("FIRST snapshot") < step.index("Only then run")
 
 
-def test_the_skill_and_the_script_agree_about_onedrive_and_outlook():
+def test_onedrive_is_only_in_its_own_step_script_and_ok():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     checklist = text.split("## Checklist", 1)[1].split("## Steps", 1)[0]
-    assert "OneDrive uninstalled" in checklist and "Outlook" in checklist
-    step = _step("**6c.", "**6d.")
-    for word in ("**OneDrive.**", "UserEmail", "UserCID", "leftover `UserFolder`", "inside OneDrive",
-                 "for all users", "-2147219813", "exit code alone", "tray icon", "mouse",
-                 "`so it was not uninstalled: ask the owner`", "Outlook", "never stopped", "150"):
+    assert re.search(r"^- \[ \] 6e\. .*owner's OK.* OneDrive", checklist, re.M)
+    assert "OneDrive" not in _step("**6c.", "**6d.") and "OneDrive" not in (SKILL / "cleanup.ps1").read_text()
+    step = _step("**6e. OneDrive.**", "7. **Copilot.**")
+    for word in ("own OK", "run-settings.sh <machine> onedrive", "UserEmail", "UserCID", "`cid`",
+                 "does not prove that nobody is signed in", "leftover `UserFolder`", "inside OneDrive", "for all users",
+                 "-2147219813", "exit code alone", "tray icon", "mouse", "keep OneDrive", "do not run",
+                 "No exception", "signature", "unexpected command", "the number of entries", "never clears",
+                 "only the setup file", "unknown user", "link"):
         assert word in step, word
-    assert "Outlook" in _step("**6d. Taskbar pins, by hand.**", "7. **Copilot.**")
+    # A call that times out ends the whole process tree (run_child)
+    assert "can end the uninstaller partway" in step and "never stopped" not in step
+    assert step.index("exit 3") < step.index("OneDriveSetup.exe") < step.index("run `onedrive` again")
+    assert "finds the first snapshot itself" in step
     after = _step("13. **After the restart.**", "14. **Background**")
-    assert "OneDrive not back" in after and "Outlook" in after
-    source = (SKILL / "cleanup.ps1").read_text()
-    assert "so it was not uninstalled: ask the owner" in source and "TotalSeconds" in source
-    assert "OneDrive" not in " ".join(REMOVED + KEPT)
+    assert "OneDrive not back" in after
+    router = (SKILL.parent.parent.parent / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "`onedrive.ps1`" in router and ".claude/rules/shop-pc-onedrive.md" in router
+    rules = (SKILL.parent.parent / "rules" / "shop-pc-onedrive.md").read_text(encoding="utf-8")
+    assert "onedrive.ps1" in rules.split("---")[1] and "test_shop_pc_onedrive.py" in rules.split("---")[1]
+
+
+def test_the_skill_keeps_outlook_unpins_it_and_lists_leftover_rules():
+    checklist = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("## Checklist", 1)[1].split("## Steps", 1)[0]
+    assert "Outlook" in checklist and "Outlook" in _step("**6c.", "**6d.")
+    assert "Outlook" in _step("**6d. Taskbar pins, by hand.**", "**6e. OneDrive.**")
+    assert "Outlook" in _step("13. **After the restart.**", "14. **Background**")
     leftover = _step("**5a. Leftover remote access.**", "6. **Optimization")
     assert "firewall rules of a program that was removed earlier" in leftover
 
@@ -380,7 +395,7 @@ def test_each_step_is_in_the_checklist_and_checked_after_the_restart():
     for word in ("removed apps", "kept apps", "Edge desktop shortcut", "taskbar", "screen-off", "screensaver",
                  "notifications"):
         assert word in after, word
-    for command in ("optimize", "keyboard", "background", "cleanup"):
+    for command in ("optimize", "keyboard", "background", "cleanup", "onedrive"):
         assert re.search(rf"run-settings\.sh <machine> {command}\b", text), command
 
 
