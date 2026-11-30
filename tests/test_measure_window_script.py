@@ -24,7 +24,7 @@ SCRIPT = Path(__file__).parents[1] / "scripts" / "test-measure-window.sh"
 WRAPPER = """#!{python}
 import os, sys
 with open({pids!r}, "a") as f:
-    f.write(" ".join([str(os.getpid()), *(a for a in sys.argv if a == "serve")]) + "\\n")
+    f.write(" ".join([str(os.getpid()), *(a for a in sys.argv if a in ("add", "expose", "allow", "serve"))]) + "\\n")
 from remoteos.gateway import cli, measure
 measure.Measurement.__init__.__kwdefaults__.update(period_s=2, write_s=0.2, refresh_s=0.2)
 {patch}
@@ -43,6 +43,7 @@ class Run:
         gateway.write_text(WRAPPER.format(python=sys.executable, pids=str(self.pids), patch=patch))
         gateway.chmod(0o755)
         env = {**hermetic_child_env(tmp), "TMPDIR": str(self.files), "GATEWAY": str(gateway), "PORT": str(port),
+               "CURL_HOME": str(tmp),  # where curl looks for a .curlrc first
                "http_proxy": "http://127.0.0.1:9", "all_proxy": "http://127.0.0.1:9"}  # must not be used
         self.process = subprocess.Popen(  # its own group: Ctrl-C reaches the script and its children only
             ["bash", str(SCRIPT)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -59,6 +60,9 @@ class Run:
 
     def serving(self) -> bool:
         return any(line.endswith(" serve") for line in self._lines())
+
+    def commands(self) -> list[str]:
+        return [line.split()[1] for line in self._lines() if " " in line]
 
     def _lines(self) -> list[str]:
         return self.pids.read_text().splitlines() if self.pids.exists() else []
@@ -120,6 +124,27 @@ def test_a_failure_halfway_fails_the_script_and_leaves_nothing(run, patch, why):
     assert code == 1, output
     assert why in output and "OK" not in output
     assert script.serving()
+    script.assert_nothing_is_left()
+
+
+@pytest.mark.parametrize("failing", ["add", "expose", "allow"])
+def test_a_failed_setup_command_stops_the_script_at_once(run, failing):
+    script = run(free_port(), f"sys.exit('setup broke here') if {failing!r} in sys.argv else None")
+    code, output = script.finish()
+
+    assert code == 1
+    assert script.commands() == ["add", "expose", "allow"][: ["add", "expose", "allow"].index(failing) + 1]
+    assert "FAILED: the setup" in output and "setup broke here" in output
+    script.assert_nothing_is_left()
+
+
+def test_the_callers_curlrc_is_not_read(run, tmp_path):
+    (tmp_path / ".curlrc").write_text(f'trace-ascii = "{tmp_path}/curlrc-was-read"\n')
+    script = run(free_port())
+    code, output = script.finish()
+
+    assert code == 0, output
+    assert not (tmp_path / "curlrc-was-read").exists()
     script.assert_nothing_is_left()
 
 
