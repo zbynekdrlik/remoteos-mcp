@@ -361,6 +361,16 @@ def test_machine_host_is_normalised_like_a_declared_address(url, host):
     assert machine_host(url) == host
 
 
+def test_many_double_matches_do_not_hide_another_machines_error(problems, caplog):
+    urls = {"win-a": "http://192.0.2.1:8092/mcp", "win-b": "http://192.0.2.2:8092/mcp"}
+    for i in range(100):  # one account renames its alias again and again
+        match_boxes({"rig-a": frozenset({"192.0.2.1"}), f"alias-{i}": frozenset({"192.0.2.1"})}, urls, problems)
+    match_boxes({"rig-b": frozenset({"192.0.2.2"}), "other": frozenset({"192.0.2.2"})}, urls, problems)
+
+    assert len(caplog.records) <= measure_registry.MAX_PROBLEMS + 2
+    assert "win-b" in caplog.records[-1].getMessage()
+
+
 def test_only_a_one_to_one_match_counts_and_the_rest_is_a_configuration_error(problems, caplog):
     boxes = {
         "rig-one": frozenset({"192.0.2.1", "192.0.2.101"}),

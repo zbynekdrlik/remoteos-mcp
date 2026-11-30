@@ -503,7 +503,9 @@ def test_an_open_get_stream_counts_only_when_it_starts(rig):
 
 @pytest.mark.parametrize("headers_first", [False, True])
 def test_a_cancelled_call_does_not_stay_running_for_ever(rig, headers_first):
-    """The fleet server cancels its inner request when its caller leaves or a limit is reached."""
+    """The fleet server cancels its inner request when its caller leaves or a limit is reached. The
+    box had the request, so the flag must be in the access log even when no answer ever came."""
+    rig.hold("alpha")
 
     async def go():
         rig.transport = box = _Held(headers_first=headers_first)
@@ -519,6 +521,8 @@ def test_a_cancelled_call_does_not_stay_running_for_ever(rig, headers_first):
             return counts
 
     assert asyncio.run(go()) == [1, 0]
+    [record] = rig.log()
+    assert (record["measure_window"], record["outcome"]) == ([_flag("foreign", "alpha")], "client_disconnect")
 
 
 class _Failing(httpx2.AsyncBaseTransport):
@@ -531,6 +535,23 @@ class _Failing(httpx2.AsyncBaseTransport):
         answered = asyncio.Event()
         answered.set()
         return httpx2.Response(200, stream=_HeldBody(answered))
+
+
+def test_an_unexpected_error_before_the_headers_is_logged_and_ends_the_call(rig):
+    rig.hold("alpha")
+
+    async def go():
+        rig.transport = _Failing(RuntimeError("a bug"))
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            with pytest.raises(RuntimeError):
+                await gateway.call()
+            rig.clock.pass_time(PERIOD + 1)
+            return await gateway.count()
+
+    assert asyncio.run(go()) == 0
+    [record] = rig.log()
+    assert (record["measure_window"], record["outcome"]) == ([_flag("foreign", "alpha")], "gateway_error")
 
 
 @pytest.mark.parametrize(
