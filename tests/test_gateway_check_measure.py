@@ -224,6 +224,7 @@ def test_the_box_is_checked_when_nobody_holds_it(world, window):
 
 
 def test_every_account_that_holds_the_box_is_named(world):
+    world.run(contacted=True)
     world.hold("beta")
     world.hold(OWN)
 
