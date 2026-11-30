@@ -346,8 +346,11 @@ def test_onedrive_is_only_in_its_own_step_script_and_ok():
         assert word in step, word
     # A call that times out ends the whole process tree (run_child)
     assert "can end the uninstaller partway" in step and "never stopped" not in step
-    assert step.index("exit 3") < step.index("OneDriveSetup.exe") < step.index("run `onedrive` again")
-    assert "finds the first snapshot itself" in step
+    recovery = step.split("can end the uninstaller partway", 1)[1]
+    order = [recovery.index(text) for text in (
+        "exit 3", "no run is left", "no `OneDriveSetup.exe` runs", "Do not stop", "Keep every file",
+        "run `onedrive` again", "finds the first snapshot itself", "only parts of OneDrive are left", "stays open")]
+    assert order == sorted(order)
     after = _step("13. **After the restart.**", "14. **Background**")
     assert "OneDrive not back" in after
     router = (SKILL.parent.parent.parent / "CLAUDE.md").read_text(encoding="utf-8")
