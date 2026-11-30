@@ -57,9 +57,8 @@ $values += @(
 $tips = @('SoftLandingEnabled', 'SystemPaneSuggestionsEnabled', 'SilentInstalledAppsEnabled')
 $tips += @(310093, 338388, 338389, 338393, 353694, 353696 | ForEach-Object { "SubscribedContent-${_}Enabled" })
 foreach ($name in $tips) { $values += , @("$v\ContentDeliveryManager", $name, 0) }
-# VisualFXSetting is only the choice shown in the Performance dialog: the effects themselves are set through
-# SystemParametersInfo (its "get" action; "set" is the next number). The screensaver
-# is set and read the same way, for the running session.
+# VisualFXSetting is only the dialog's choice: SystemParametersInfo sets the effects themselves, and the
+# screensaver for the running session (these are its get actions; set is the next number).
 $animations = @(
     @(0x0048, 'animation: window minimize/maximize'), @(0x1042, 'animation: controls and windows'),
     @(0x1002, 'animation: menus'), @(0x1004, 'animation: combo boxes'), @(0x1006, 'animation: list scrolling'),
@@ -88,7 +87,50 @@ function Get-AutostartNames {
     (Get-Item -LiteralPath $run).GetValueNames() | Where-Object { $_ -eq 'OneDrive' -or $_ -like 'MicrosoftEdgeAutoLaunch*' }
 }
 
-function Get-OneDriveTasks { Get-ScheduledTask | Where-Object { $_.TaskName -like 'OneDrive*' } }
+# Tasks only through COM, never the cmdlets (#148). An error in a COM property is only a $null
+function Get-TaskValue($From, $Name) {
+    $value = $From.$Name
+    if ($null -eq $value) { throw "got no $Name" }
+    $value
+}
+
+function Get-TaskItems($List) {
+    $count = Get-TaskValue $List 'Count'
+    for ($i = 1; $i -le $count; $i++) {
+        $item = $List.Item($i)
+        if ($null -eq $item) { throw "got no item $i" }
+        $item
+    }
+}
+
+function Get-TaskRoot {
+    $service = New-Object -ComObject Schedule.Service
+    [void]$service.Connect()
+    $service.GetFolder('\')
+}
+
+function Get-FolderTasks($Folder) {
+    $list = $Folder.GetTasks(1)  # also hidden ones
+    foreach ($task in Get-TaskItems $list) {
+        $name = Get-TaskValue $task 'Name'
+        if ($name -like 'OneDrive*') {
+            @{ name = $name; path = Get-TaskValue $task 'Path'
+               enabled = Get-TaskValue $task 'Enabled'; state = Get-TaskValue $task 'State' }
+        }
+    }
+    $list = $Folder.GetFolders(0)
+    foreach ($one in Get-TaskItems $list) { Get-FolderTasks $one }
+}
+
+function Get-OneDriveTasks {
+    try { Get-FolderTasks (Get-TaskRoot) }
+    catch { throw "the scheduled tasks could not be read: $($_.Exception.Message)" }
+}
+
+function Disable-OneDriveTask($Path) {
+    $task = (Get-TaskRoot).GetTask($Path)
+    $task.Enabled = $false
+}
 
 function Invoke-Powercfg {
     powercfg @args | Out-Null
@@ -165,9 +207,7 @@ public static class ShopPcSystem {
             @{ name = $name; exists = [bool]$service; startType = "$($service.StartType)"; status = "$($service.Status)"
                dependents = $dependents }
         })
-        tasks = @(foreach ($task in @(Get-OneDriveTasks)) {
-            @{ name = $task.TaskName; path = $task.TaskPath; state = "$($task.State)" }
-        })
+        tasks = @(Get-OneDriveTasks)
         allowedSites = @(Get-Sites 'Allowed')
         blockedSites = @(Get-Sites 'Blocked')
         activeScheme = $active
@@ -202,7 +242,7 @@ foreach ($name in $present) {
 $autostart = @($snapshot.autostart | ForEach-Object { $_.name })
 foreach ($name in $autostart) { Invoke-Apply "autostart $name" { Remove-ItemProperty -LiteralPath $run -Name $name } }
 foreach ($task in $snapshot.tasks) {
-    Invoke-Apply "task $($task.name)" { Disable-ScheduledTask -TaskName $task.name -TaskPath $task.path }
+    Invoke-Apply "task $($task.path)" { Disable-OneDriveTask $task.path }
 }
 Set-RegValues $values
 foreach ($item in $animations) { Invoke-Apply "$($item[1])" { [ShopPcSystem]::AnimationOff($item[0]) } }
@@ -239,9 +279,10 @@ foreach ($name in $autostart) {
     Write-Result "autostart $name" { if (@(Get-AutostartNames) -contains $name) { 'it is still there' } } "removed autostart $name"
 }
 foreach ($task in $snapshot.tasks) {
-    Write-Result "task $($task.name)" {
-        $now = @(Get-OneDriveTasks | Where-Object { $_.TaskName -eq $task.name -and $_.TaskPath -eq $task.path })
-        foreach ($one in $now) { if ("$($one.State)" -ne 'Disabled') { "it is $($one.State)" } }
+    Write-Result "task $($task.path)" {
+        foreach ($one in @(Get-OneDriveTasks | Where-Object { $_.path -eq $task.path })) {
+            if ($one.enabled -or $one.state -ne 1) { "enabled is $($one.enabled), state $($one.state)" }  # 1 = disabled
+        }
     }
 }
 Write-RegResults $values
