@@ -35,7 +35,7 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 - [ ] 6d. Taskbar pins: no Edge, Microsoft Store, Mail or Outlook, every other pin still there. Unpinned by hand and seen in a
   screenshot of only the taskbar (the script never proves this)
 - [ ] 6e. The owner's OK for that PC to uninstall OneDrive, then `onedrive`, `RESULT: OK` (or his recorded decision to
-  keep it)
+  keep it installed, or his recorded exception in step 6e)
 - [ ] 7. Copilot removed
 - [ ] 8. RustDesk 1.3.8 (hash checked) + its own password
 - [ ] 8a. SSH host key pinned, `check` mode OK
@@ -75,7 +75,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    left. List them the same way (exact `Name` and program path, and whether that program file is still there). Remove
    only the exact rules that the owner OKs, then check that they are gone and no other rule changed.
 6. **Optimization + taskbar + browser pop-ups + tips.** Check that OneDrive is not signed in (signed in = ask first, it may be the
-   backup).
+   backup). `optimize` turns OneDrive's autostart and its scheduled tasks off, long before step 6e. So ask the owner
+   BEFORE this step whether OneDrive must stay usable on that PC. If yes, do not run `optimize`: it has no choice for
+   OneDrive. Tell him that; step 6 stays open until he decides.
 
    **First, which sites may send notifications now?** The script blocks site notifications, also on sites that a
    user allowed. Run this read-only check through Shell as one script. It prints the allowed sites of the
@@ -341,9 +343,11 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
       icon stays until it closes, so look again after the restart.
    3. Take the same screenshot again. Those pins are gone and **every other pin** is still there. Only then tick
       6d. If an icon is unclear or another pin is missing, do not tick it and tell the owner.
+
    **6e. OneDrive.** It needs the owner's own OK for that PC; the OK for `cleanup` does not cover it. If he wants to
    keep OneDrive, do not run `onedrive`: record "OneDrive kept, owner's decision" in the ticket and the reason in the
-   PC's private file. Then 6e can be ticked. That is possible only before the first run: after one that started, go
+   PC's private file. Then 6e can be ticked. "Kept" means only that it stays installed: after `optimize` (step 6), its
+   autostart and scheduled tasks are off. Tell him that. That is possible only before the first run: after one that started, go
    by its result. With his OK, and while the shop's user is signed in, run `run-settings.sh <machine> onedrive`.
    It uninstalls only this user's own OneDrive, with its own uninstaller. The folders are never touched.
    - **What stops it** (nothing is started, `no setting was changed`):
@@ -351,26 +355,30 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
        is signed in: ask the owner too. A leftover `UserFolder` alone does not stop it. A signed-in account may
        be the backup: never sign it out for this.
      - Desktop, Documents or Pictures are inside OneDrive. Or the path of one of them, of a OneDrive folder or of the
-       uninstaller has a link, or is not the full name.
+       uninstaller has a link or cloud folder, or is not the full name. Any link or cloud folder inside a OneDrive
+       folder stops it too: what is inside one would not be counted. Do not remove or change that folder for this.
      - It is installed for all users (an uninstall entry in HKLM). The script never removes that.
      - An unexpected command, a missing uninstaller, or no valid signature of Microsoft Corporation. The command
        must be exactly this user's `OneDriveSetup.exe` in its version folder with `/uninstall`. The lock and the
        signature check cover only the setup file, not other files in its folder.
-     - `OneDriveSetup.exe` already runs, or the first snapshot cannot be used.
-     - `not tried`: the run was too slow, so run it again. It says nothing about the folders.
+     - `OneDriveSetup.exe` already runs.
+     - The first snapshot cannot be used, there is more than one, or nothing proves that it is from this user. Or
+       OneDrive is still there, and one of its folders is not in the first snapshot. Never add that folder to it.
+     - `not tried`: the run was too slow or the clock changed, so run it again. It says nothing about the folders.
+     - `an unexpected error (<type>)`: only the type is printed, because its text can hold a private path.
    - **No exception for an unexpected command or a bad signature.** Somebody may have changed the program. Do not run
      anything from that folder by hand. Step 6e stays open, also if the owner wants to keep OneDrive: tell him
      privately and find the cause first.
    - **Any other stop** also keeps 6e open. Show the reason to the owner. If he then decides to keep OneDrive, and no run
-     has started the uninstaller, record it as above.
+     has started the uninstaller, record it as above. A first snapshot means that a run may have started it: then
+     only (a), (b) or (c) below can apply.
    - **The result.** The exit code alone proves nothing: on two PCs the uninstaller returned -2147219813 although
      OneDrive was gone. The script prints the code. What is left decides: the uninstall entry, `OneDrive.exe`, the
      autostart, this user's process and any `OneDriveSetup.exe`. Another user's OneDrive process does not count, but a
      process of an unknown user is a failure. If everything was already gone, it is OK.
    - **The folders.** The script compares the number of entries of each folder with the first snapshot. The same number
-     does not prove that the contents are the same. A link inside counts as one entry and is not followed. Any
-     difference is a failure, and a later run never clears it, even if the number is the same again. Step 6e then
-     stays open: show the owner the folders privately. Never delete or change the snapshot, its `.changed` or its
+     does not prove that the contents are the same. Any difference is a failure, and a later run never clears it,
+     even if the number is the same again. Step 6e then stays open, see (a). Never delete or change the snapshot, its `.changed` or its
      `.done` file.
    - **The time.** Counted from when PowerShell started, the uninstaller starts only until second 60, is waited for until
      second 120, and the folders are counted until second 150. If the script ends normally, an uninstaller that still
@@ -384,6 +392,25 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
         already gone. If there is no snapshot, the first run had not started the uninstaller.
      4. If it is refused because only parts of OneDrive are left, step 6e stays open. Do not delete the rest, start
         the uninstaller by hand or install OneDrive again: tell the owner.
+   - **(a) A folder difference, and OneDrive is otherwise gone.** An exception is possible only for that PC. The last run
+     must print `removed OneDrive`, and its only `FAILED` line must be `FAILED OneDrive folders: its folders are not as
+     in the first snapshot`, without `could not be read back`. Show the owner privately which folders differ, and let
+     him review them. Only if he then approves it, record "OneDrive removed, folder difference reviewed, owner's
+     exception" in the ticket and the details in the private file. Then 6e can be ticked, but the result is never OK.
+     Keep the snapshot and its `.changed` file: every later run fails again, and that is correct.
+   - **(b) Only partly removed** (after a run that may have started the uninstaller, and the next run cannot finish it).
+     Step 6e stays open until the owner approves a repair plan for that PC, it is done, and its result is checked: the
+     entry, program, autostart, this user's process and any `OneDriveSetup.exe` are gone. Then run `onedrive` again. It
+     still compares the folders with the first snapshot, so (a) or (c) can come after it.
+   - **(c) The first snapshot cannot be used, or there is more than one.** Then nothing can prove that the folders are
+     unchanged. Tell the owner that. Keep every file, and never make a new first snapshot, choose one of them or add a
+     `.done` file. Step 6e stays open until he makes a separate decision for that PC and you record it ("OneDrive: first
+     snapshot not usable, folders not proven, owner's decision"). That is never OK. Before he decides, check privately
+     what is left of OneDrive. If it is still there, do not uninstall it: he can only decide to leave it as it is. If
+     only parts are left, (b) applies too.
+   - **None of these hides** a bad signature, an unexpected command or another user's snapshot: then 6e stays open. If the
+     snapshot is another user's, that user's uninstall is not finished: tell the owner. Do not move, change or delete
+     it. If nothing proves whose it is, it counts as another user's.
    - The tray icon can stay after the uninstall until the mouse moves over it. The script does not change that.
    - A `FAILED end mark` line means that the run is not finished for the script: run `onedrive` again.
 7. **Copilot.** Read the `Microsoft Copilot` uninstall key (HKLM WOW6432Node): run its `copilot_setup.exe` with
@@ -531,7 +558,7 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
     the settings from steps 6, 6a and 6b kept (also the screen-off timeouts, the screensaver, site notifications and
     the allowed sites, and tips), the removed apps not back and the kept apps still there, no Edge desktop shortcut
     (except one with a recorded exception from step 6c), OneDrive not back (entry, program, process and autostart;
-    except when the owner decided to keep it), its folders still there,
+    except when the owner decided to keep it), its folders still there (or the recorded exception from step 6e),
     and, in a new screenshot of only the taskbar, no Edge, Store, Mail or Outlook pin and every other pin there. Also: the
     keyboard Slovak at the sign-in screen and in the session, removed remote access programs not back, and Copilot
     not back. Run `check` again and report `password expires` and the maximum password age, even when there is no
