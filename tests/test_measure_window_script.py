@@ -107,7 +107,7 @@ def test_success_checks_everything_and_leaves_nothing(run):
     code, output = script.finish()
 
     assert code == 0, output
-    for text in ("status 503", "window: unmapped fake-box (fake-account)", '"fake-box": 1', "kind=unmapped", "OK"):
+    for text in ("status 503", "window: unmapped fake-box (fake-account)", '"fake-box": 1', "kind=unmapped", "OK: flagged"):
         assert text in output
     assert script.serving()
     script.assert_nothing_is_left()
