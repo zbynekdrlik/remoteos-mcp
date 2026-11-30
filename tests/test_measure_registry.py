@@ -249,12 +249,14 @@ def test_files_airuleset_accepts_are_accepted(measure, problems, caplog):
 
 def test_a_box_past_the_address_limit_costs_only_itself(measure, problems, caplog, monkeypatch):
     monkeypatch.setattr(measure_registry, "MAX_ADDRESSES", 5)
-    measure.declare("alpha", {"big": [f"192.0.2.{i}" for i in range(6)], "rig-a": [BOX_IP]})
+    boxes = {"first": 3, "big": 6, "second": 3, "rig-a": 1}  # the limit is for all of them together
+    measure.declare("alpha", {box: [f"{box}-{i}.example" for i in range(n)] for box, n in boxes.items()})
     measure.declare("beta", {"rig-b": [f"192.0.2.{i}" for i in range(20, 25)]})
 
-    assert set(_read(measure, problems).boxes) == {"rig-a", "rig-b"}
-    [record] = caplog.records
-    assert "alpha" in record.getMessage() and "big" in record.getMessage()
+    assert set(_read(measure, problems).boxes) == {"first", "rig-a", "rig-b"}
+    ignored = [record.getMessage() for record in caplog.records]
+    assert len(ignored) == 2 and all("alpha" in line for line in ignored)
+    assert "box big" in ignored[0] and "box second" in ignored[1]
 
 
 def test_the_bytes_read_are_limited_per_account(measure, problems, caplog, monkeypatch):
