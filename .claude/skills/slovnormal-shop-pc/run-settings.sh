@@ -9,8 +9,10 @@ set -euo pipefail
 #   run-settings.sh MACHINE keyboard            keyboard.ps1: Slovak first, English added
 #   run-settings.sh MACHINE background [TEXT]   background.ps1: black with TEXT (default: the computer's name)
 #   run-settings.sh MACHINE cleanup             cleanup.ps1: removes the listed apps (no undo: the owner's OK for
-#                                               that PC first), the Edge desktop shortcuts and OneDrive (not its
-#                                               folders). The taskbar pins are NOT VERIFIED, also after RESULT: OK
+#                                               that PC first) and the Edge desktop shortcuts. The taskbar pins are
+#                                               NOT VERIFIED, also after RESULT: OK
+#   run-settings.sh MACHINE onedrive            onedrive.ps1: uninstalls this user's OneDrive, not its folders (its
+#                                               own OK from the owner for that PC first)
 #
 # Exit: 0 = every setting was read back (the last line is "RESULT: OK, N settings read back"); 1 = the last
 # line is "RESULT: FAILED (N): ..."; 2 = refused here, nothing was sent; 3, or anything else = no result line
@@ -72,8 +74,8 @@ die() {
 machine=$1 choice=$2 text=''
 [[ $machine =~ ^win-[a-z0-9-]+$ ]] || die "the machine must be a win-... name"
 case $choice in
-    optimize | keyboard | background | cleanup) script=$choice.ps1 ;;
-    *) die "the choice must be optimize, keyboard, background or cleanup" ;;
+    optimize | keyboard | background | cleanup | onedrive) script=$choice.ps1 ;;
+    *) die "the choice must be optimize, keyboard, background, cleanup or onedrive" ;;
 esac
 shift 2
 # These go into PowerShell source, so nothing that could end the string is let through

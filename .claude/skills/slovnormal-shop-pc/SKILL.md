@@ -29,12 +29,13 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
   taskbar extras off, browser pop-ups, site notifications, password saving and Windows tips off, `RESULT: OK`
 - [ ] 6a. Idle sleep and hibernation off, the screen never turns off, no screensaver, read back
 - [ ] 6b. Keyboard: Slovak first, English added, `RESULT: OK`
-- [ ] 6c. The owner's OK for that PC to remove apps and OneDrive, then `cleanup`, `RESULT: OK` (or the recorded exception in step 6c):
+- [ ] 6c. The owner's OK for that PC to remove apps, then `cleanup`, `RESULT: OK` (or the recorded exception in step 6c):
   - [ ] Preinstalled apps on the list removed, the kept apps still there
   - [ ] Edge desktop shortcuts gone (or the recorded exception), Edge still installed
-  - [ ] OneDrive uninstalled (or the recorded exception), its folders still there
 - [ ] 6d. Taskbar pins: no Edge, Microsoft Store, Mail or Outlook, every other pin still there. Unpinned by hand and seen in a
   screenshot of only the taskbar (the script never proves this)
+- [ ] 6e. The owner's OK for that PC to uninstall OneDrive, then `onedrive`, `RESULT: OK` (or his recorded decision to
+  keep it)
 - [ ] 7. Copilot removed
 - [ ] 8. RustDesk 1.3.8 (hash checked) + its own password
 - [ ] 8a. SSH host key pinned, `check` mode OK
@@ -192,16 +193,16 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    `run-settings.sh` itself checks that line: exit 2 = nothing was sent; **exit 3 or anything else = UNKNOWN**. Then:
    1. Check that no run is left. With `Get-CimInstance Win32_Process`, look for a `powershell.exe` whose `CommandLine`
       has `$ShopMode =`, except the check's own `$PID`. Print only the number and the process IDs, never the command
-      lines. An error, or an empty `CommandLine`, is no proof. After `cleanup`, no `OneDriveSetup.exe` may run either.
+      lines. An error, or an empty `CommandLine`, is no proof. After `onedrive`, no `OneDriveSetup.exe` may run either.
       If one is left, wait until it ends and check again. Do not stop it.
    2. Keep the FIRST snapshot: write its name into the PC's private file. It is the one with the original values. A
       later one can already have the new ones. If there is no new file after step 1, the run had not changed anything
       yet. Never delete or replace a snapshot.
-   3. Only then run the same command again, with the same sites.
+   3. Only then run the same command again, with the same sites. For `onedrive`, step 6e says what comes first.
 
    **A slow run.** The call gets 180 seconds. Do not raise that: Shell has no upper limit, but a higher one only hides
-   why a run is slow, and the wait for a run that hangs gets longer. When the time runs out, Shell stops the script and
-   all its output is lost. Fixed waits are about 16 seconds (the explorer restart). Instead, look at `times` in the
+   why a run is slow, and the wait for a run that hangs gets longer. When the time runs out, Shell ends the script and
+   everything that it started, and all its output is lost. Fixed waits are about 16 seconds (the explorer restart). Instead, look at `times` in the
    snapshot, all in the PC's local time: PowerShell started, the script started, (only `optimize`: its class was
    compiled, all old values were read), and the snapshot folder was ready. `run-settings.sh` also prints when the
    call started and how long it took, but on this computer's clock. Compare the two only if both clocks agree. `times` does
@@ -290,7 +291,7 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    ```
 
    Then ask for the **owner's OK for that PC**: show him privately the plain names that this list printed, and the kept
-   apps. Say that `cleanup` also uninstalls OneDrive. **`Microsoft.ZuneMusic` is Media Player on Windows 11** (newer versions on Windows 10 too; before that, Groove
+   apps. **`Microsoft.ZuneMusic` is Media Player on Windows 11** (newer versions on Windows 10 too; before that, Groove
    Music). It may be the PC's default player, so say that and ask whether the shop plays music or
    video on this PC. If he wants to keep an app on the list, do not run `cleanup`: it has no per-app choice.
    The Edge shortcuts then stay too. 6c stays open until the owner decides how to finish it: record "cleanup not
@@ -311,35 +312,10 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      `--source-shortcut-location=desktop`. It must also still equal the copy. The comparison and the removal use one file
      handle that blocks writes and renames. Anything else can open the shop's app, and a link is never followed: it
      stays, with a `FAILED` line, so ask the owner. The policy from step 6 has no effect on these shortcuts.
-   - **OneDrive.** Only this user's own installation, with its own uninstaller. If there is nothing left of it, that
-     is OK. If one of these is true, it is not uninstalled, and a `FAILED OneDrive` line says why. The apps and
-     shortcuts are still done:
-     - An account is or may be signed in: there is a `UserEmail` or `UserCID` value (also an empty one) below
-       `HKCU\Software\Microsoft\OneDrive\Accounts`. A leftover `UserFolder` alone is not a sign-in.
-     - Desktop, Documents or Pictures are inside OneDrive.
-     - It is installed for all users (an uninstall entry in HKLM). The script never removes that.
-     - The uninstall command is not exactly this user's `OneDriveSetup.exe` in its version folder with `/uninstall`,
-       or that file is missing or does not have a valid signature of Microsoft Corporation. The file is locked from
-       the signature check until it has started.
-     - Its folders could not be counted within 60 seconds of the run, or the run was already 100 seconds old (`not
-       tried`: run it again).
-
-     The exit code alone proves nothing: on two PCs the uninstaller returned -2147219813 although OneDrive was gone.
-     The script prints the code and then looks at what is left: the uninstall entry, `OneDrive.exe`, the process and the
-     autostart. The uninstaller gets time until second 150 of the run and is never stopped. `had not ended` means:
-     wait until no `OneDriveSetup.exe` runs, then run `cleanup` again. The OneDrive folders are never touched: the
-     script counts their files and folders before and after, and any difference is a failure. The numbers do not
-     prove that the contents are the same. The tray icon can stay after the uninstall until the mouse moves over it.
-     The script does not change that.
-   - **Exception for OneDrive that must stay.** Only when the owner decides that for that PC, and the line says
-     `so it was not uninstalled: ask the owner`. Record "OneDrive kept, owner's exception" in the ticket and the reason
-     in the private file. It can be combined only with the shortcut exception below, and the same rule applies: with
-     any other `FAILED` line there is no exception, and it is never OK. An account that is signed in may be the
-     backup: ask first, never sign it out for this.
    - **Exception for a shortcut that must stay.** It applies only when the owner approves each kept shortcut for that
-     PC. **The only `FAILED` lines** are then the ones for those shortcuts (at most two, one per desktop; the OneDrive
-     line is allowed only with its own exception), and each shortcut line says both `it is still there` and `so it was not removed: ask the owner`. With any other `FAILED` line there is no
-     exception. The script still exits with 1 (`RESULT: FAILED (1)`, `(2)` or, with both exceptions, `(3)`). That is not `RESULT: OK`,
+     PC. **The only `FAILED` lines** are then the ones for those shortcuts (at most two, one per desktop), and each says
+     both `it is still there` and `so it was not removed: ask the owner`. With any other `FAILED` line there is no
+     exception. The script still exits with 1 (`RESULT: FAILED (1)` or `(2)`). That is not `RESULT: OK`,
      so never call it OK. A shortcut line without both texts has no exception (for example a link to a real Edge
      shortcut, or a read-only file that Windows refuses to delete): the owner approves a manual fix, then run
      `cleanup` again. For a kept shortcut, record the exception: in the ticket only "shortcut kept, owner's exception", and
@@ -365,6 +341,51 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
       icon stays until it closes, so look again after the restart.
    3. Take the same screenshot again. Those pins are gone and **every other pin** is still there. Only then tick
       6d. If an icon is unclear or another pin is missing, do not tick it and tell the owner.
+   **6e. OneDrive.** It needs the owner's own OK for that PC; the OK for `cleanup` does not cover it. If he wants to
+   keep OneDrive, do not run `onedrive`: record "OneDrive kept, owner's decision" in the ticket and the reason in the
+   PC's private file. Then 6e can be ticked. That is possible only before the first run: after one that started, go
+   by its result. With his OK, and while the shop's user is signed in, run `run-settings.sh <machine> onedrive`.
+   It uninstalls only this user's own OneDrive, with its own uninstaller. The folders are never touched.
+   - **What stops it** (nothing is started, `no setting was changed`):
+     - An account key has `UserEmail`, `UserCID` or `cid` (also an empty one). None of them does not prove that nobody
+       is signed in: ask the owner too. A leftover `UserFolder` alone does not stop it. A signed-in account may
+       be the backup: never sign it out for this.
+     - Desktop, Documents or Pictures are inside OneDrive. Or the path of one of them, of a OneDrive folder or of the
+       uninstaller has a link, or is not the full name.
+     - It is installed for all users (an uninstall entry in HKLM). The script never removes that.
+     - An unexpected command, a missing uninstaller, or no valid signature of Microsoft Corporation. The command
+       must be exactly this user's `OneDriveSetup.exe` in its version folder with `/uninstall`. The lock and the
+       signature check cover only the setup file, not other files in its folder.
+     - `OneDriveSetup.exe` already runs, or the first snapshot cannot be used.
+     - `not tried`: the run was too slow, so run it again. It says nothing about the folders.
+   - **No exception for an unexpected command or a bad signature.** Somebody may have changed the program. Do not run
+     anything from that folder by hand. Step 6e stays open, also if the owner wants to keep OneDrive: tell him
+     privately and find the cause first.
+   - **Any other stop** also keeps 6e open. Show the reason to the owner. If he then decides to keep OneDrive, and no run
+     has started the uninstaller, record it as above.
+   - **The result.** The exit code alone proves nothing: on two PCs the uninstaller returned -2147219813 although
+     OneDrive was gone. The script prints the code. What is left decides: the uninstall entry, `OneDrive.exe`, the
+     autostart, this user's process and any `OneDriveSetup.exe`. Another user's OneDrive process does not count, but a
+     process of an unknown user is a failure. If everything was already gone, it is OK.
+   - **The folders.** The script compares the number of entries of each folder with the first snapshot. The same number
+     does not prove that the contents are the same. A link inside counts as one entry and is not followed. Any
+     difference is a failure, and a later run never clears it, even if the number is the same again. Step 6e then
+     stays open: show the owner the folders privately. Never delete or change the snapshot, its `.changed` or its
+     `.done` file.
+   - **The time.** Counted from when PowerShell started, the uninstaller starts only until second 60, is waited for until
+     second 120, and the folders are counted until second 150. If the script ends normally, an uninstaller that still
+     runs goes on (`still running`): wait until no `OneDriveSetup.exe` runs, then run `onedrive` again.
+   - **A call that runs out of its 180 seconds can end the uninstaller partway** (exit 3): Shell ends the script and
+     everything that it started. Then:
+     1. Check that no run is left, as after any exit 3 (step 6), and that no `OneDriveSetup.exe` runs. Do not stop
+        one that runs: wait.
+     2. Keep every file in the snapshot folder.
+     3. Then run `onedrive` again. It finds the first snapshot itself and compares with it, also when OneDrive is
+        already gone. If there is no snapshot, the first run had not started the uninstaller.
+     4. If it is refused because only parts of OneDrive are left, step 6e stays open. Do not delete the rest, start
+        the uninstaller by hand or install OneDrive again: tell the owner.
+   - The tray icon can stay after the uninstall until the mouse moves over it. The script does not change that.
+   - A `FAILED end mark` line means that the run is not finished for the script: run `onedrive` again.
 7. **Copilot.** Read the `Microsoft Copilot` uninstall key (HKLM WOW6432Node): run its `copilot_setup.exe` with
    the key's arguments + `--force-uninstall` (exit 19 = removed; check that the key is gone), then set
    `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot` `TurnOffWindowsCopilot`=1. Check that Edge,
@@ -510,7 +531,7 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
     the settings from steps 6, 6a and 6b kept (also the screen-off timeouts, the screensaver, site notifications and
     the allowed sites, and tips), the removed apps not back and the kept apps still there, no Edge desktop shortcut
     (except one with a recorded exception from step 6c), OneDrive not back (entry, program, process and autostart;
-    except with its recorded exception), its folders still there,
+    except when the owner decided to keep it), its folders still there,
     and, in a new screenshot of only the taskbar, no Edge, Store, Mail or Outlook pin and every other pin there. Also: the
     keyboard Slovak at the sign-in screen and in the session, removed remote access programs not back, and Copilot
     not back. Run `check` again and report `password expires` and the maximum password age, even when there is no
