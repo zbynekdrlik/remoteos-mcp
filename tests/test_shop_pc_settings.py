@@ -347,6 +347,12 @@ def test_a_shortcut_that_must_stay_needs_a_recorded_exception():
     assert "it is still there" in source and "so it was not removed: ask the owner" in source
 
 
+def test_the_skill_names_the_only_two_arguments_of_a_plain_edge_shortcut():
+    text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
+    assert "`--source-shortcut-location=desktop`" in text and "(a profile choice is fine)" not in text
+    assert "--source-shortcut-location=desktop" in (SKILL / "cleanup.ps1").read_text()
+
+
 def test_the_skill_says_which_site_entries_stop_which_runs():
     text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
     for word in ("stops **every** run, also one without sites", "A **blocked** entry stops only runs with sites",

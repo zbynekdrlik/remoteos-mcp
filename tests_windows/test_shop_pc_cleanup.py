@@ -227,7 +227,14 @@ def test_a_slow_first_read_uses_up_the_time_too(pc):
 # --- the Edge desktop shortcuts -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("arguments", ["", "--profile-directory=Default", '--profile-directory="Profile 1"'])
+SOURCE = "--source-shortcut-location=desktop"
+PROFILE, QUOTED = "--profile-directory=Default", '--profile-directory="Profile 1"'
+URL = "https://app.example.test"
+
+
+@pytest.mark.parametrize("arguments", [
+    "", PROFILE, QUOTED, SOURCE, f"{SOURCE} {PROFILE}", f"{PROFILE} {SOURCE}", f"{SOURCE} {QUOTED}",
+    f"{QUOTED} {SOURCE}"])
 def test_edge_shortcuts_on_both_desktops_are_saved_and_removed(pc, arguments):
     old = {place: shortcut(folder / NAME, edge(), arguments)
            for place, folder in (("user", pc.desktop), ("public", pc.public))}
@@ -254,6 +261,18 @@ def test_edge_shortcuts_on_both_desktops_are_saved_and_removed(pc, arguments):
     ("", "--app=https://app.example.test", "arguments"), ("", "https://app.example.test", "arguments"),
     ("", "--profile-directory=Default --app=https://app.example.test", "arguments"),
     ("", "--profile-directory=Default https://app.example.test", "arguments"),
+    *(("", arguments, "arguments") for arguments in (
+        "--source-shortcut-location=taskbar", SOURCE + "2", "--source-shortcut-location=", "--source-shortcut-location",
+        '--source-shortcut-location="desktop"', f'"{SOURCE}"', SOURCE.upper(),
+        f"{SOURCE} {SOURCE}", f"{SOURCE} {PROFILE} {SOURCE}", f"{PROFILE} {SOURCE} {PROFILE}", f"{PROFILE} {PROFILE}",
+        f"{SOURCE} --kiosk", f"--kiosk {SOURCE}", f"{PROFILE} --kiosk {SOURCE}", f"{SOURCE} {PROFILE} --kiosk",
+        f"{SOURCE} {URL}", f"{URL} {SOURCE}", f"{SOURCE} {URL} {PROFILE}", f"{PROFILE} {SOURCE} {URL}",
+        f"{SOURCE} --app={URL}", f'{SOURCE} "{URL}"',
+        # Quotes: no space after one, one left open, and a backslash before one (part of the value for Windows)
+        f"{QUOTED}{SOURCE}", f'{SOURCE} --profile-directory="Default', f'--profile-directory="a"{URL} {SOURCE}',
+        r'--profile-directory="a\"', rf'--profile-directory="a\" {SOURCE}',
+        rf'{SOURCE} --profile-directory="a\" "{URL}"',
+    )),
 ])
 def test_a_shortcut_that_is_not_plain_edge_stays_and_is_a_failure(pc, target, arguments, says):
     before = shortcut(pc.desktop / NAME, target or edge(), arguments)
