@@ -377,8 +377,9 @@ def test_the_skill_says_how_each_open_onedrive_failure_can_end():
         assert word in partly, word
     for word in ("nothing can prove", "Keep every file", "new first snapshot", "separate", "more than one", "never OK"):
         assert word in unusable, word
-    for word in ("bad signature", "unexpected command", "another user's snapshot", "stays open"):
-        assert word in step[end:end + 500], word
+    for word in ("bad signature", "unexpected command", "another user's snapshot", "stays open",
+                 "can be read and has no `user` or another one", "(c) does not apply"):
+        assert word in step[end:end + 700], word
 
 
 def test_the_skill_asks_about_onedrive_before_optimize_turns_its_autostart_off():
