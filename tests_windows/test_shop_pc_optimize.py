@@ -61,7 +61,7 @@ function Get-TaskParent($Path) {
 }
 function New-FakeTask($Path, $Hidden) {
     $task = [pscustomobject]@{ Name = $Path.Substring($Path.LastIndexOf('\') + 1); Path = $Path; On = $true
-        Hidden = [bool]$Hidden }
+        Hidden = [bool]$Hidden; Leftover = $false }
     $task | Add-Member ScriptProperty Enabled { $this.On } { Set-FakeEnabled $this $args[0] }
     $task | Add-Member ScriptProperty State { if ($this.On) { 3 } else { 1 } } -PassThru
 }
@@ -71,7 +71,10 @@ function New-FakeList($Where, $Items) {
     $list = [pscustomobject]@{ Items = $all; Count = $all.Count }
     if ($global:TaskError -eq "Count $Where") { $list.Count = $null }
     if ($global:TaskError -eq "Item $Where") { $list.Items = @($null) * $all.Count }
-    $list | Add-Member ScriptMethod Item { param($n) $this.Items[$n - 1] } -PassThru  # from 1, as in COM
+    $list | Add-Member NoteProperty Broken ($global:TaskError -eq "Item throws $Where")
+    $list | Add-Member ScriptMethod Item { param($n)
+        if ($this.Broken) { throw 'item cannot be read' }
+        $this.Items[$n - 1] } -PassThru  # from 1, as in COM
 }
 function New-FakeFolder($Path) {
     $folder = [pscustomobject]@{ Path = $Path }
@@ -85,7 +88,7 @@ function New-FakeFolder($Path) {
             ForEach-Object { New-FakeFolder $_ }) }
     $folder | Add-Member ScriptMethod GetTask { param($path)
         $found = @($global:Tasks | Where-Object { $_.Path -eq $path })
-        if (-not $found.Count) { throw 'no such task' }
+        if (-not $found.Count -or $found[0].Leftover) { throw 'no such task' }
         $found[0] } -PassThru
 }
 $global:TaskError = ''
@@ -269,24 +272,31 @@ def test_a_second_run_keeps_the_first_snapshot(pc):
 NO_CONNECT = "function Get-TaskRoot { throw 'no connection' }\n"
 
 
-@pytest.mark.parametrize(("breaks", "helpers", "says"), [
-    ("", "", ""),
-    ("", NO_CONNECT, "no connection"),
-    (r"$global:TaskError = 'GetTasks \'", "", "tasks cannot be read"),
-    (r"$global:TaskError = 'GetTasks \Vendor\Deep'", "", "tasks cannot be read"),
-    (r"$global:TaskError = 'GetFolders \'", "", "folders cannot be read"),
-    (r"$global:TaskError = 'GetFolders \Vendor\Deep'", "", "folders cannot be read"),
+CALL, GOT_NO = "MethodInvocationException: ", "RuntimeException: got no "  # the exception's type
+
+
+@pytest.mark.parametrize(("breaks", "helpers", "where", "kind", "says"), [
+    ("", "", "", "", ""),
+    ("", NO_CONNECT, "connecting", "RuntimeException: ", "no connection"),
+    (r"$global:TaskError = 'GetTasks \'", "", "\\", CALL, "tasks cannot be read"),
+    (r"$global:TaskError = 'GetTasks \Vendor\Deep'", "", r"\Vendor\Deep", CALL, "tasks cannot be read"),
+    (r"$global:TaskError = 'GetFolders \'", "", "\\", CALL, "folders cannot be read"),
+    (r"$global:TaskError = 'GetFolders \Vendor\Deep'", "", r"\Vendor\Deep", CALL, "folders cannot be read"),
+    (r"$global:TaskError = 'Item throws tasks \Vendor\Deep'", "", r"\Vendor\Deep", CALL, "item cannot be read"),
+    (r"$global:TaskError = 'Item throws folders \Vendor'", "", r"\Vendor", CALL, "item cannot be read"),
     # PowerShell turns an error in a COM property into $null
-    (r"$global:TaskError = 'Count tasks \Vendor\Deep'", "", "no Count"),
-    (r"$global:TaskError = 'Count folders \Vendor'", "", "no Count"),
-    (r"$global:TaskError = 'Item tasks \Vendor\Deep'", "", "no item"),
-    (r"$global:TaskError = 'Item folders \Vendor'", "", "no item"),
-    ("$global:Tasks[1].Name = $null", "", "no Name"),  # it may be a OneDrive task
-    ("$global:Tasks[0].Path = $null; function Get-TaskParent { '\\' }; $global:Folders = @()", "", "no Path"),
-    ("$global:Tasks[0].On = $null", "", "no Enabled"),
-    ("$global:Tasks[0] | Add-Member ScriptProperty State { $null } -Force", "", "no State"),
+    (r"$global:TaskError = 'Count tasks \Vendor\Deep'", "", r"\Vendor\Deep", GOT_NO, "no Count"),
+    (r"$global:TaskError = 'Count folders \Vendor'", "", r"\Vendor", GOT_NO, "no Count"),
+    (r"$global:TaskError = 'Item tasks \Vendor\Deep'", "", r"\Vendor\Deep", GOT_NO, "no item"),
+    (r"$global:TaskError = 'Item folders \Vendor'", "", r"\Vendor", GOT_NO, "no item"),
+    # Any task without a name may be a OneDrive task
+    ("$global:Tasks[1].Name = $null", "", r"\Vendor\Deep", GOT_NO, "no Name"),
+    ("$global:Tasks[0].Path = $null; function Get-TaskParent { '\\' }; $global:Folders = @()", "", "\\", GOT_NO,
+     "no Path"),
+    ("$global:Tasks[0].On = $null", "", "\\", GOT_NO, "no Enabled"),
+    ("$global:Tasks[0] | Add-Member ScriptProperty State { $null } -Force", "", "\\", GOT_NO, "no State"),
 ])
-def test_nothing_changes_when_the_snapshot_fails(pc, breaks, helpers, says):
+def test_nothing_changes_when_the_snapshot_fails(pc, breaks, helpers, where, kind, says):
     data = None
     if not says:
         blocked = pc.tmp / "a-file"
@@ -296,7 +306,7 @@ def test_nothing_changes_when_the_snapshot_fails(pc, breaks, helpers, says):
     code, out = pc.run(breaks + calls, data, helpers=helpers)
     assert code == 1 and "no setting was changed" in out and "RESULT: FAILED" in out, out
     if says:
-        assert "FAILED snapshot: the scheduled tasks could not be read: " in out and says in out, out
+        assert f"FAILED snapshot: the scheduled tasks could not be read ({where}): {kind}" in out and says in out, out
         assert not list(pc.data.rglob("*.json"))
     assert "RAN" not in out and "must not run" not in out
     assert "OneDrive" in pc.run_names() and not pc.policy_exists()
@@ -369,6 +379,25 @@ function Set-FakeEnabled($Task, $Value) { if ($Task.Path -ne '\OneDrive A') { $T
     assert "FAILED task \\OneDrive A: enabled is True, state 3" in out and r"ok task \Vendor\OneDrive A" in out, out
 
 
+def test_a_task_with_the_disabled_state_that_is_still_enabled_is_a_failure(pc):
+    code, out = pc.run("$global:Tasks[0] | Add-Member ScriptProperty State { 1 } -Force\n"
+                       "function Set-FakeEnabled { }\n")
+    assert code == 1 and "FAILED task \\OneDrive Reporting: enabled is True, state 1" in out.splitlines(), out
+
+
+def test_a_listed_task_that_cannot_be_opened_does_not_stop_the_run_unless_it_is_a_onedrive_task(pc):
+    """Seen in the field: Name, Path, Enabled and State can be read, but GetTask finds no such task (#148)."""
+    broken = ("$global:Tasks += New-FakeTask '\\{0}'; $global:Tasks[-1].Leftover = $true\n"
+              "try {{ [void](New-FakeFolder '\\').GetTask('\\{0}') }}\n"
+              "catch {{ [Console]::Out.WriteLine('CANNOT OPEN') }}\n")
+    code, out = pc.run(broken.format("Leftover") + TASKS_AT_THE_END)
+    assert code == 0 and "CANNOT OPEN" in out and "task at the end: \\Leftover True" in out, out
+    assert [task["path"] for task in pc.snapshot()["tasks"]] == ["\\OneDrive Reporting"]
+    code, out = pc.run(broken.format("OneDrive Leftover"))
+    assert code == 1 and "no such task" in out, out
+    assert out.splitlines()[-1] == "RESULT: FAILED (1): task \\OneDrive Leftover", out
+
+
 def test_a_task_that_disappears_before_it_is_disabled_is_a_failure(pc):
     code, out = pc.run("function Set-Service { param($Name, $StartupType) $global:Tasks = @()\n"
                        "$global:Services[$Name].StartType = $StartupType }\n")
@@ -384,7 +413,7 @@ def test_a_task_that_disappears_after_it_was_disabled_is_off(pc):
 def test_a_task_that_cannot_be_read_back_is_a_failure(pc):
     code, out = pc.run("function Start-Process { $global:Explorer = $true\n"
                        "$global:TaskError = 'GetTasks \\Vendor\\Deep' }\n")
-    assert code == 1 and "could not be read back: the scheduled tasks could not be read" in out, out
+    assert code == 1 and "could not be read back: the scheduled tasks could not be read (\\Vendor\\Deep): " in out, out
     assert out.splitlines()[-1] == "RESULT: FAILED (1): task \\OneDrive Reporting", out
 
 
