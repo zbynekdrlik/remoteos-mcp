@@ -275,8 +275,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      has 180 seconds: the rest is a margin for a removal that has started, not proof. One that hangs
      gives UNKNOWN. Windows can still install these apps for a new Windows user.
    - **Edge desktop shortcuts.** Only `Microsoft Edge.lnk` on the user's and the public desktop. The file is copied
-     to the snapshot folder first. It is removed only if that copy opens the real `msedge.exe` without arguments
-     (a profile choice is fine), and only if it still equals the copy. The comparison and the removal use one file
+     to the snapshot folder first. It is removed only if that copy opens the real `msedge.exe` with no arguments
+     or only these, each at most once and in either order: a profile choice (`--profile-directory=...`) and exactly
+     `--source-shortcut-location=desktop`. It must also still equal the copy. The comparison and the removal use one file
      handle that blocks writes and renames. Anything else can open the shop's app, and a link is never followed: it
      stays, with a `FAILED` line, so ask the owner. The policy from step 6 has no effect on these shortcuts.
    - **Exception for a shortcut that must stay.** It applies only when the owner approves each kept shortcut for that
