@@ -13,6 +13,8 @@ import json
 import logging
 import os
 import stat
+import threading
+import time
 from contextlib import asynccontextmanager
 
 import httpx2
@@ -716,6 +718,23 @@ def test_a_clean_stop_ends_both_tasks_and_removes_the_file(rig, caplog):
     assert asyncio.run(go()) == []
     assert os.listdir(rig.own) == []
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_the_stop_waits_for_a_read_in_progress(rig, monkeypatch):
+    real, reading = measure_module.read_registry, threading.Event()
+
+    def slow(*args):
+        reading.set()
+        time.sleep(0.3)
+        return real(*args)
+
+    async def go():
+        async with rig.running(refresh_s=0.01):
+            monkeypatch.setattr(measure_module, "read_registry", slow)
+            await _until(reading.is_set)
+        return [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+
+    assert asyncio.run(go()) == []
 
 
 def test_a_write_in_progress_at_the_stop_cannot_bring_the_file_back(rig, monkeypatch):

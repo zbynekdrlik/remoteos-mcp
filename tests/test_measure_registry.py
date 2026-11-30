@@ -163,6 +163,7 @@ def test_an_unreadable_root_is_logged_and_empty(measure, problems, caplog):
         b'{"state": "open", "until": 1' + b"0" * 400 + b"}",
         b'{"state": "open", "until": 1' + b"0" * 5000 + b"}",
         b'{"state": "open", "until": 99999999999, "x": "' + b"a" * 2_000_000 + b'"}',
+        b'{"state": "open", "until": 99999999999}' + b" " * 2_000_000,  # still valid JSON when cut off
     ],
 )
 def test_a_bad_window_file_is_ignored_alone_and_logged_once(measure, problems, caplog, content):
