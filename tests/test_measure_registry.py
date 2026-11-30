@@ -6,9 +6,11 @@ followed or waited for, and each problem is logged once, without a value from th
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
+import tracemalloc
 
 import pytest
 from measure_harness import DECISION, Clock, MeasureDir
@@ -17,6 +19,7 @@ from remoteos.gateway import measure_registry
 from remoteos.gateway.measure_registry import (
     MeasureRegistry,
     ProblemLog,
+    Window,
     machine_host,
     match_boxes,
     read_registry,
@@ -49,7 +52,8 @@ def _read(measure, problems):
 
 
 def _holders(registry, host=BOX_IP, now=NOW):
-    return {account: window.box for account, window in registry.holders(host, now).items()}
+    at_host = registry.windows_at({host}).get(host, {})
+    return {account: window.box for account, window in at_host.items() if window.until > now}
 
 
 def _good(measure):
@@ -233,16 +237,16 @@ def test_a_bad_box_costs_only_itself_and_is_logged_once(measure, problems, caplo
 
 
 def test_files_airuleset_accepts_are_accepted(measure, problems, caplog):
-    """airuleset limits a file to 1 MiB, and neither the boxes nor the addresses of one box."""
-    many = {f"rig-{i}": [f"box-{i}.example"] for i in range(1000)}
-    measure.declare("alpha", {"rig-a": [BOX_IP, *(f"alias-{i}.example" for i in range(500))], **many})
+    """Far more than the 17 boxes on dev1 today: 500 boxes, one with 500 addresses, long texts."""
+    many = {f"rig-{i}": [f"box-{i}.example"] for i in range(499)}
+    measure.declare("alpha", {"rig-a": [BOX_IP, *(f"alias-{i}.example" for i in range(499))], **many})
     measure.window("alpha", "rig-a", NOW + 60, accept="why " * 100_000)
     for name in many:
         measure.window("alpha", name, NOW - 60, state="closed")
 
     registry = _read(measure, problems)
 
-    assert len(registry.boxes) == 1001 and len(registry.boxes["rig-a"]) == 501
+    assert len(registry.boxes) == 500 and len(registry.boxes["rig-a"]) == 500
     assert _holders(registry) == {"alpha": "rig-a"}
     assert caplog.text == ""
 
@@ -257,6 +261,17 @@ def test_a_box_past_the_address_limit_costs_only_itself(measure, problems, caplo
     ignored = [record.getMessage() for record in caplog.records]
     assert len(ignored) == 2 and all("alpha" in line for line in ignored)
     assert "box big" in ignored[0] and "box second" in ignored[1]
+
+
+def test_boxes_past_the_limit_are_not_even_looked_at(measure, problems, caplog, monkeypatch):
+    monkeypatch.setattr(measure_registry, "MAX_BOXES", 3)
+    boxes = {"rig-a": {"addresses": [BOX_IP]}, **{f"bad-{i}": None for i in range(50)}}
+    measure.declare("alpha", {}).write_text(json.dumps({"boxes": boxes}), encoding="utf-8")
+    measure.declare("beta", {f"rig-{i}": [f"192.0.2.{i}"] for i in range(3)})
+
+    assert set(_read(measure, problems).boxes) == {"rig-a", "rig-0", "rig-1", "rig-2"}
+    assert len(caplog.records) == 3  # two bad boxes, and one line for all the rest
+    assert "more than 3 boxes" in caplog.text
 
 
 def test_the_bytes_read_are_limited_per_account(measure, problems, caplog, monkeypatch):
@@ -424,6 +439,62 @@ def test_one_account_cannot_flood_the_log_or_hide_another_accounts_problem(caplo
 )
 def test_machine_host_is_normalised_like_a_declared_address(url, host):
     assert machine_host(url) == host
+
+
+def test_the_window_that_ends_last_counts_unless_it_ends_too_late():
+    """One window per account and address, so a short or a far-off one must not hide the one that counts."""
+    registry = _registry(alpha={name: [BOX_IP] for name in ("a-short", "b-long", "c-far")})
+    windows = tuple(Window("alpha", box, NOW + s) for box, s in (("a-short", 10), ("b-long", 100), ("c-far", 10**6)))
+    registry = MeasureRegistry(registry.declared, windows)
+
+    assert registry.windows_at({BOX_IP})[BOX_IP]["alpha"].box == "c-far"
+    assert registry.windows_at({BOX_IP}, NOW + 3600)[BOX_IP]["alpha"].box == "b-long"
+    assert registry.windows_at({"192.0.2.99"}) == {}
+
+
+class _Name(str):
+    """A box name that counts how often names are compared, which is the work of a sort."""
+
+    compared = 0
+    __hash__ = str.__hash__
+
+    def __lt__(self, other):
+        type(self).compared += 1
+        return str.__lt__(self, other)
+
+
+def test_matching_many_names_for_one_machine_sorts_them_once(problems, monkeypatch):
+    work = []
+    for count in (100, 1000):
+        registry = MeasureRegistry(tuple(("evil", _Name(f"box-{i}"), BOX_IP) for i in range(count)))
+        _Name.compared = 0
+        assert match_boxes(registry, {"win-a": f"http://{BOX_IP}:8092/mcp"}, problems) == {}
+        work.append(_Name.compared)
+
+    assert work[1] < 20 * work[0]  # ten times the names: not a hundred times the work
+    assert work[1] < 30_000
+
+
+def test_full_accounts_stay_far_below_the_gateways_memory_limit(measure, problems):
+    """Every account at its limits, with long names and addresses. The gateway has 512 MB, and needs
+    about 95 MB at rest and 320 MB for large replies. A new read overlaps the old one, so measure both."""
+    addresses = measure_registry.MAX_ADDRESSES
+    for n in range(measure_registry.MAX_ACCOUNTS):
+        boxes = {f"box-{n}-{i}-" + "x" * 45: [f"a{n}-{i}-" + "y" * 220] for i in range(addresses)}
+        measure.declare(f"account-{n}", boxes)
+    hosts = {f"host-{i}" for i in range(100)}
+    tracemalloc.start()
+    try:
+        kept = []
+        for _ in range(2):
+            registry = read_registry(measure.root, problems)
+            kept.append((registry, registry.windows_at(hosts)))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert len(registry.boxes) == addresses * measure_registry.MAX_ACCOUNTS
+    assert peak < 100 * 1024 * 1024, f"{peak / 1024 / 1024:.0f} MiB"
 
 
 def _registry(**accounts):

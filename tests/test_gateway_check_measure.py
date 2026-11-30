@@ -440,6 +440,13 @@ def test_one_window_holds_a_box_for_at_most_twelve_hours_and_a_few_minutes(world
     assert ("does not stop the check" in caplog.text) is not held
 
 
+def test_a_window_that_ends_too_late_does_not_hide_a_valid_one_of_the_same_account(world):
+    world.measure.declare("alpha", {BOX: ["127.0.0.1"], "rig-z": ["127.0.0.1"]})
+    world.hold(seconds=10 * 365 * 86_400)
+    world.measure.window("alpha", "rig-z", world.now.timestamp() + 3600)
+    world.run(contacted=False)
+
+
 # -- 24 hours without a real check -------------------------------------------------------------
 
 

@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -148,7 +149,7 @@ class Rig:
             manifest_path=self.manifest,
             local_host=HOST,
             clock=self.clock,
-            **{"refresh_s": 3600, "write_s": 3600, **timing},
+            **{"refresh_s": 3600, "write_s": 3600, "write_counter": True, **timing},
         )
         upstream = httpx2.AsyncClient(transport=self.transport or httpx2.ASGITransport(app=self.machine.app()))
         app = create_app(config, AccessLog(self.access_log), upstream_client=upstream, measurement=measurement)
@@ -932,31 +933,216 @@ def test_a_stuck_final_delete_does_not_hold_up_the_stop(rig, monkeypatch):
         stuck.release.set()
 
 
-def test_a_second_gateway_never_touches_the_counter_and_takes_over_after_the_first(rig, caplog):
+def test_without_the_setting_calls_are_flagged_but_the_counter_is_never_touched(rig, caplog):
+    rig.counter_file.write_text("the managed gateway's")
     rig.hold("alpha")
 
     async def go():
-        async with rig.running() as first:
-            rig.clock.pass_time(PERIOD)
-            await first.call(BETA)
-            assert await first.count() == 1
-            content = rig.counter_file.read_text()
-            async with rig.running() as second:  # its start would have deleted the file
+        async with rig.running(write_counter=False, write_s=0.01, refresh_s=0.01) as gateway:
+            for _ in range(3):
                 rig.clock.pass_time(PERIOD)
-                for _ in range(3):
-                    await second.write()
-                status = (await second.call(BETA)).status_code
-                seen = [rig.counter_file.read_text() == content]
-            seen.append(rig.counter_file.read_text() == content)  # and its stop, too
-        after = []
-        async with rig.running() as third:
-            rig.clock.pass_time(PERIOD)
-            after.append(await third.count())
-        return status, seen, after
+                await gateway.write()
+            return (await gateway.call(BETA)).status_code
 
-    assert asyncio.run(go()) == (200, [True, True], [0])
-    assert _flags(rig) == [[_flag("foreign", "alpha")]] * 2  # the second one flags too
-    assert caplog.text.count("another gateway process") == 1
+    assert asyncio.run(go()) == 200
+    assert _flags(rig) == [[_flag("foreign", "alpha")]]
+    assert os.listdir(rig.own) == ["mcp-calls.json"]  # not even a lock file
+    assert rig.counter_file.read_text() == "the managed gateway's"
+    [line] = [r for r in caplog.records if "no call counter" in r.getMessage()]
+    assert line.levelno == logging.WARNING and "--write-counter" in line.getMessage()
+
+
+def test_the_log_says_at_the_start_that_the_counter_is_on(rig, caplog):
+    async def go():
+        async with rig.running():
+            pass
+
+    asyncio.run(go())
+    assert "call counter: on" in caplog.text and "no call counter" not in caplog.text
+
+
+def test_a_second_process_with_the_setting_never_gets_the_counter_not_even_later(rig, caplog):
+    """It would wait for the first one's restart and then write its own zeros."""
+
+    async def go():
+        first = rig.running()
+        gateway = await first.__aenter__()
+        rig.clock.pass_time(PERIOD)
+        await gateway.call(BETA)
+        assert await gateway.count() == 1
+        content = rig.counter_file.read_text()
+        async with rig.running(write_s=0.01, refresh_s=0.01) as second:
+            rig.clock.pass_time(PERIOD)
+            await second.write()
+            kept = rig.counter_file.read_text() == content
+            await first.__aexit__(None, None, None)
+            for _ in range(3):
+                rig.clock.pass_time(PERIOD)
+                await second.write()
+            later = rig.counter_file.exists()
+            status = (await second.call(BETA)).status_code
+        async with rig.running() as restarted:
+            rig.clock.pass_time(PERIOD)
+            return kept, later, status, await restarted.count()
+
+    assert asyncio.run(go()) == (True, False, 200, 0)
+    [line] = [r for r in caplog.records if "another gateway process" in r.getMessage()]
+    assert line.levelno == logging.ERROR
+
+
+def test_the_sixty_seconds_start_when_the_lock_is_taken(rig):
+    """Not at the process's start: until then another process may have handled the calls."""
+    away = rig.own.with_name("away")
+    rig.own.rename(away)
+
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(5 * PERIOD)
+            await gateway.write()
+            away.rename(rig.own)
+            seen = []
+            for seconds in (0, PERIOD - 1, 1):
+                rig.clock.pass_time(seconds)
+                await gateway.write()
+                seen.append(rig.counter_file.exists())
+            return seen
+
+    assert asyncio.run(go()) == [False, False, True]
+
+
+@pytest.mark.parametrize("change", ["deleted", "replaced"])
+def test_a_lock_file_that_is_not_ours_any_more_ends_the_writing(rig, caplog, change):
+    """Another process can lock a new file at the same path, and then there would be two writers."""
+
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            assert await gateway.count() == 0
+            (rig.own / LOCK).unlink()
+            if change == "replaced":
+                (rig.own / LOCK).touch()
+            rig.counter_file.write_text("the other process's")
+            for _ in range(3):
+                rig.clock.pass_time(1)
+                await gateway.write()
+            (rig.own / LOCK).touch()  # whatever appears there later, this process is out
+            await gateway.write()
+
+    asyncio.run(go())
+    assert rig.counter_file.read_text() == "the other process's"  # also not deleted by the stop
+    assert caplog.text.count("its lock file was deleted or replaced") == 1
+
+
+def test_a_lock_file_replaced_while_it_is_locked_is_not_a_lock(rig, monkeypatch):
+    import fcntl
+
+    real = fcntl.flock
+
+    def swapped(fd, how):
+        real(fd, how)
+        (rig.own / LOCK).unlink()
+        (rig.own / LOCK).touch()
+
+    monkeypatch.setattr(fcntl, "flock", swapped)
+    rig.counter_file.write_text("the other process's")
+    assert CounterFile(rig.counter_file, ProblemLog(logging.getLogger("remoteos.test"))).take() is False
+    assert rig.counter_file.read_text() == "the other process's"
+
+
+def test_a_slow_reads_thirty_seconds_start_when_it_starts(rig, monkeypatch):
+    """What it brings is as old as its beginning."""
+    real = measure_module.read_registry
+
+    async def go():
+        async with rig.running() as gateway:
+            rig.clock.pass_time(PERIOD)
+            await gateway.write()
+            first = rig.counted()["updated"]
+
+            def slow(*args):
+                rig.clock.pass_time(31)
+                return real(*args)
+
+            monkeypatch.setattr(measure_module, "read_registry", slow)
+            await gateway.write()
+            return rig.counted()["updated"] - first
+
+    assert asyncio.run(go()) == 0
+
+
+def test_a_stop_that_cannot_start_its_thread_is_logged_and_ends_cleanly(rig, caplog, monkeypatch):
+    async def go():
+        async with rig.running() as gateway:
+            await gateway.write()
+
+            async def no_thread(*args):
+                raise RuntimeError("can't start new thread")
+
+            monkeypatch.setattr(measure_module, "in_daemon_thread", no_thread)
+
+    asyncio.run(go())
+    assert "the call counter was not deleted (RuntimeError)" in caplog.text
+
+
+# -- the cost of a call ------------------------------------------------------------------------
+
+
+def _lines_run(function) -> int:
+    """How many lines of Python *function* runs: the same on every machine, unlike a time."""
+    lines = 0
+
+    def trace(frame, event, arg):
+        nonlocal lines
+        lines += event == "line"
+        return trace
+
+    sys.settrace(trace)
+    try:
+        function()
+    finally:
+        sys.settrace(None)
+    return lines
+
+
+def test_a_call_costs_the_same_however_many_boxes_are_declared(rig):
+    costs = []
+    for count in (1, 1000):
+        names = [f"rig-{i}" for i in range(count)]
+        rig.measure.declare("alpha", {name: [BOX_IP] for name in names})
+        for name in (names[0], names[-1]):
+            rig.hold("alpha", name)
+
+        async def go():
+            async with rig.running() as gateway:
+                registry = load_registry(rig.registry)
+                measurement = gateway.measurement
+                flags, _end = measurement.contact(BETA, registry, f"http://{BOX_IP}:8092/mcp", running=True)
+                assert len(flags) == 1
+                return _lines_run(
+                    lambda: measurement.contact(BETA, registry, f"http://{BOX_IP}:8092/mcp", running=True)
+                )
+
+        costs.append(asyncio.run(go()))
+    assert costs[0] == costs[1]
+
+
+def test_a_count_looks_only_at_addresses_with_recorded_calls(rig):
+    class Addresses:
+        """20,000 addresses would be looked up one by one if they were iterated over."""
+
+        asked = 0
+
+        def __contains__(self, host) -> bool:
+            self.asked += 1
+            return host == BOX_IP
+
+    addresses, counter = Addresses(), CallCounter(PERIOD, rig.clock.monotonic)
+    counter.touch(BOX_IP)
+    counter.begin(BOX_IP)
+    counter.begin(OTHER_IP)
+
+    assert counter.count(addresses) == 2
+    assert addresses.asked == 2
 
 
 def test_the_counter_stops_after_thirty_seconds_without_a_finished_read(rig, caplog, monkeypatch):
@@ -1007,18 +1193,20 @@ def test_a_missing_registry_is_a_finished_read(rig):
 
 
 class Served:
-    """A real ``remoteos-gateway serve``. *patch* is code that runs before it starts."""
+    """A real ``remoteos-gateway serve``. *managed* = with the setting of the systemd unit. *patch* is
+    code that runs before it starts."""
 
-    def __init__(self, rig: Rig, port: int, patch: str = "") -> None:
+    def __init__(self, rig: Rig, port: int, patch: str = "", *, managed: bool = True) -> None:
         self.url = f"http://127.0.0.1:{port}/healthz"
         self.log = rig.tmp / f"serve-{time.monotonic_ns()}.log"
         paths = ["--registry", rig.registry, "--machines", rig.keystore, "--manifest", rig.manifest,
                  "--access-log", rig.access_log, "--measure-root", rig.measure.root]
         script = f"import threading\nfrom remoteos.gateway import cli, measure\n{patch}\ncli.main()"
+        setting = {"REMOTEOS_GATEWAY_WRITE_COUNTER": "1"} if managed else {}
         with self.log.open("wb") as log:
             self.process = subprocess.Popen(
                 [sys.executable, "-c", script, *map(str, paths), "serve", "--host", "127.0.0.1", "--port", str(port)],
-                env=hermetic_child_env(rig.tmp), stdout=log, stderr=log,
+                env={**hermetic_child_env(rig.tmp), **setting}, stdout=log, stderr=log,
             )
 
     def wait_until_it_answers(self) -> None:
@@ -1050,8 +1238,8 @@ def _wait(condition, seconds: float) -> None:
 def serve(rig):
     started: list[Served] = []
 
-    def start(port: int, patch: str = "") -> Served:
-        started.append(Served(rig, port, patch))
+    def start(port: int, patch: str = "", **options) -> Served:
+        started.append(Served(rig, port, patch, **options))
         return started[-1]
 
     yield start
@@ -1061,31 +1249,39 @@ def serve(rig):
         served.process.wait(timeout=10)
 
 
-def test_a_second_process_leaves_the_counter_alone_and_takes_over_when_the_first_dies(rig, serve):
+def test_only_the_managed_process_ever_touches_the_counter(rig, serve):
     quick = "measure.Measurement.__init__.__kwdefaults__['write_s'] = 0.2"
-    rig.counter_file.write_text("from an earlier run")
-    port = free_port()
-    first = serve(port, quick)
-    first.wait_until_it_answers()
-    _wait(lambda: not rig.counter_file.exists(), 10)  # it owns the counter
-    rig.counter_file.write_text("the first one's")
+    rig.counter_file.write_text("old")
+    before = serve(free_port(), quick, managed=False)
+    before.wait_until_it_answers()
+    time.sleep(1)  # five rounds
+    assert os.listdir(rig.own) == ["mcp-calls.json"] and "no call counter" in before.log.read_text()
 
+    port = free_port()
+    managed = serve(port, quick)
+    managed.wait_until_it_answers()
+    _wait(lambda: not rig.counter_file.exists(), 10)
+    rig.counter_file.write_text("the managed one's")
     failed = serve(port, quick)  # uvicorn runs the start-up before it finds the port taken
     assert failed.process.wait(timeout=30) != 0
     assert "address already in use" in failed.log.read_text()
-    assert rig.counter_file.read_text() == "the first one's"
+    after = serve(free_port(), quick, managed=False)
+    after.wait_until_it_answers()
 
-    manual = serve(free_port(), quick)
-    manual.wait_until_it_answers()
-    _wait(lambda: "another gateway process" in manual.log.read_text(), 10)
-    manual.stop()
-    assert rig.counter_file.read_text() == "the first one's"
-    assert manual.log.read_text().count("another gateway process") == 1
+    managed.stop(signal.SIGKILL)  # no clean-up at all: the system releases the lock
+    time.sleep(1)
+    after.stop()
+    assert rig.counter_file.read_text() == "the managed one's"  # neither manual one took it
 
-    successor = serve(free_port(), quick)
-    _wait(lambda: "another gateway process" in successor.log.read_text(), 30)
-    first.stop(signal.SIGKILL)  # no clean-up at all: the system releases the lock
+    restarted = serve(port, quick)  # the managed one needs only its first try
+    restarted.wait_until_it_answers()
     _wait(lambda: not rig.counter_file.exists(), 10)
+    assert "another gateway process" not in restarted.log.read_text()
+
+
+def test_the_unit_turns_the_counter_on():
+    unit = (Path(__file__).parents[1] / "deploy" / "remoteos-gateway.service").read_text(encoding="utf-8")
+    assert "\nEnvironment=REMOTEOS_GATEWAY_WRITE_COUNTER=1\n" in unit
 
 
 @pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGINT])
@@ -1217,7 +1413,7 @@ def test_the_fleet_path_is_flagged_and_counted_once_per_request_the_box_gets(rig
         config = LiveConfig(rig.registry, rig.keystore)
         measurement = Measurement(
             config, rig.measure.root, manifest_path=rig.manifest, local_host=HOST, clock=rig.clock,
-            refresh_s=3600, write_s=3600,
+            refresh_s=3600, write_s=3600, write_counter=True,
         )
         app = create_app(config, AccessLog(rig.access_log), measurement=measurement)
 
@@ -1292,6 +1488,7 @@ def test_serve_uses_the_registry_the_manifest_and_its_own_folder(rig, monkeypatc
     import uvicorn
 
     monkeypatch.setenv("REMOTEOS_GATEWAY_LOCAL_HOST", HOST)
+    monkeypatch.setenv("REMOTEOS_GATEWAY_WRITE_COUNTER", "1")  # as the systemd unit does
     rig.counter_file.write_text("{}")  # left by an earlier run: gone at the start
     rig.hold("alpha")
     seen = {}

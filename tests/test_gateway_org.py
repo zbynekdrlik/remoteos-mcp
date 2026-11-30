@@ -326,7 +326,7 @@ def test_fleet_down_is_one_text_grouped_slovnormal_then_nlmedia_then_none():
         "linux-ok": _record("ok", "nlmedia"),
     }
 
-    notice = fleet_notice.build(machines, "dev1")[fleet_notice.DOWN]
+    notice = fleet_notice.build_kind(fleet_notice.DOWN, {"machines": machines}, "dev1")
 
     lines = notice.text.splitlines()
     assert lines[0] == "MCP brána (dev1): nefunkčné stroje (4)"
@@ -337,8 +337,10 @@ def test_fleet_down_is_one_text_grouped_slovnormal_then_nlmedia_then_none():
 
 
 def test_a_machine_changing_org_changes_the_fleet_down_fingerprint():
-    before = fleet_notice.build({"linux-a": _record("unreachable", None)}, "dev1")[fleet_notice.DOWN]
-    after = fleet_notice.build({"linux-a": _record("unreachable", "nlmedia")}, "dev1")[fleet_notice.DOWN]
+    before, after = (
+        fleet_notice.build_kind(fleet_notice.DOWN, {"machines": {"linux-a": _record("unreachable", org)}}, "dev1")
+        for org in (None, "nlmedia")
+    )
     assert before.fingerprint != after.fingerprint
 
 
@@ -350,7 +352,7 @@ def test_a_cut_grouped_fleet_down_counts_only_hidden_boxes_and_never_ends_on_a_h
     for index in range(5):
         machines[f"linux-no-{index}"] = _record("401", None)
 
-    text = fleet_notice.build(machines, "dev1")[fleet_notice.DOWN].text
+    text = fleet_notice.build_kind(fleet_notice.DOWN, {"machines": machines}, "dev1").text
 
     lines = text.splitlines()
     shown = sum(1 for line in lines if line.startswith("• "))
