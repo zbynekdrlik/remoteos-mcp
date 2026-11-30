@@ -386,7 +386,7 @@ def test_the_skill_asks_about_onedrive_before_optimize_turns_its_autostart_off()
     question = step.index("BEFORE this step")
     assert question < step.index("run-settings.sh <machine> optimize")
     for word in ("autostart", "scheduled tasks", "stay usable", "no choice", "step 6 stays open"):
-        assert word in step[question - 400:question + 500], word
+        assert word in step[max(0, question - 400):question + 500], word
 
 
 def test_the_skill_keeps_outlook_unpins_it_and_lists_leftover_rules():

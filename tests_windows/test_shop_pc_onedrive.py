@@ -737,7 +737,8 @@ def test_the_owner_of_a_real_process_is_read(program):
     assert SCRIPT.count(start) == SCRIPT.count(end) == 1
     helper = SCRIPT[SCRIPT.index(start):SCRIPT.index(end)]
     helper = helper.replace("OneDriveSetup.exe", "no-such-program.exe").replace("OneDrive.exe", program.name)
-    call = "$ErrorActionPreference='Stop'\n" + helper + "\n\"<$(@(Get-OneDriveProcesses) -join ',')>\""
+    [me] = re.findall(r"^\$me = .*$", SCRIPT, re.M)
+    call = "$ErrorActionPreference='Stop'\n" + me + "\n" + helper + "\n\"<$(@(Get-OneDriveProcesses) -join ',')>\""
     assert powershell(call) == "<>"
     process = subprocess.Popen(f'"{program}" {LONG}', stdin=subprocess.DEVNULL)
     try:
