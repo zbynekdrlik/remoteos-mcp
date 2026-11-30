@@ -2,8 +2,9 @@
 
 Its first version stopped only a shell wrapper, and its gateway went on listening. So after each case
 here (success, a failure halfway, a used port, Ctrl-C) no process and no file may be left. The script
-is the real one and its gateway is the real command. A small wrapper makes the counter's times short,
-and it writes down each PID it runs as.
+is the real one and its gateway is the real command. A small wrapper writes the first counter at once,
+but leaves the 60 s for which a call counts. With a shorter time, a slow machine would forget the call
+before the script looks at the count. The wrapper also writes down each PID it runs as.
 """
 
 from __future__ import annotations
@@ -26,7 +27,10 @@ import os, sys
 with open({pids!r}, "a") as f:
     f.write(" ".join([str(os.getpid()), *(a for a in sys.argv if a in ("add", "expose", "allow", "serve"))]) + "\\n")
 from remoteos.gateway import cli, measure
-measure.Measurement.__init__.__kwdefaults__.update(period_s=2, write_s=0.2, refresh_s=0.2)
+measure.Measurement.__init__.__kwdefaults__.update(write_s=0.2, refresh_s=0.2)
+def lock_taken(when):
+    measure.Measurement._locked_at = property(lambda self: when, lambda self, value: None)
+lock_taken(float("-inf"))  # long ago, so the first counter does not wait for a minute
 {patch}
 cli.main()
 """
@@ -184,8 +188,8 @@ def test_another_listener_is_not_taken_for_our_gateway(run):
 @pytest.mark.parametrize("when", ["at once", "while the gateway runs"])
 @pytest.mark.parametrize(("how", "code"), [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
 def test_ctrl_c_stops_the_gateway_too_and_leaves_nothing(run, when, how, code):
-    # A long period keeps it waiting for the first counter until the signal comes.
-    script = run(free_port(), "measure.Measurement.__init__.__kwdefaults__['period_s'] = 600")
+    # It never gets its first counter, so the script waits for it until the signal comes.
+    script = run(free_port(), 'lock_taken(float("inf"))')
     deadline = time.monotonic() + 30
 
     def ready() -> bool:
