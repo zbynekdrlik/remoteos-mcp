@@ -28,22 +28,29 @@ the window's own account is never flagged, even when another project makes it.
   calls). Any other box is left out: missing means unknown.
 - Counting uses the monotonic clock, so a clock jump changes nothing. Only ``updated`` (and a
   window's ``until``) is wall-clock time.
-- The file never claims more history than this process has. An old one is deleted at the start (it
-  would still look fresh), the first one is written after a whole period, and a clean stop deletes it.
+- The file never claims more history than this process has. An old one is deleted first (it would
+  still look fresh), and nothing is written until that worked. The first one is written after a whole
+  period, and a clean stop deletes it. Only one process owns the file (``counter_file.py``).
+- Without a finished registry read for ``STALE_S`` the file is not updated, so it becomes unknown.
 
-One task reads the registry and the manifest, and another writes the counter. All file work happens
-in threads, and a call only looks at memory. Calls that do not go through this process are not
-seen: direct entries, SSH, and the probes of ``remoteos-gateway check`` and the other commands.
+One task reads the registry and the manifest, and another writes the counter, both from the start on
+and in the background: until the first read has finished, no call is flagged. File work runs in
+daemon threads (``bounded.py``), so a file call that hangs holds up neither the start, nor a call,
+nor the stop. A call only looks at memory.
+
+**Not covered:** the counter covers the gateway's requests, not the work on the box. A tool can go on
+after its client disconnected or the gateway restarted, and nothing here sees that. Nor does it see
+calls that do not go through this process: direct entries, SSH, and the probes of
+``remoteos-gateway check`` and the other commands.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
-import os
-import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
@@ -51,7 +58,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Protocol
 
-from remoteos.gateway.fileops import atomic_write
+from remoteos.gateway.bounded import in_daemon_thread
+from remoteos.gateway.counter_file import COUNTER_NAME, CounterFile
 from remoteos.gateway.manifest import ManifestError, load_manifest
 from remoteos.gateway.measure_registry import (
     MeasureRegistry,
@@ -65,11 +73,11 @@ from remoteos.gateway.registry import SYNC_MANAGER, LiveConfig, Registry, file_s
 
 logger = logging.getLogger("remoteos.gateway.measure")
 
-COUNTER_NAME = "mcp-calls.json"
-COUNTER_MODE = 0o644  # preflight reads it from every account; it holds only box names, counts and times
 PERIOD_S = 60  # preflight's own default; it treats a file older than two periods as unknown
 WRITE_S = 10.0
 REFRESH_S = 5.0
+STALE_S = 30.0  # without a finished read for this long, the counter is no longer updated
+STOP_WAIT_S = 3.0
 
 FOREIGN = "foreign"
 UNMAPPED = "unmapped"
@@ -164,11 +172,9 @@ class Measurement:
         self._refresh_s = refresh_s
         self._problems = ProblemLog(logger, clock.monotonic)
         self._counter = CallCounter(period_s, clock.monotonic)
-        self._started = clock.monotonic()
+        self._started = self._refreshed = clock.monotonic()
         account = current_account()
-        self._file = self._root / account / COUNTER_NAME if account else None
-        self._file_lock = threading.Lock()
-        self._closed = False
+        self._file = CounterFile(self._root / account / COUNTER_NAME if account else None, self._problems)
         self._accounts: dict[str, str] = {}  # consumer -> account, from the manifest
         self._manifest_signature: object = object()  # never equal to a real one: the first read loads it
 
@@ -216,8 +222,11 @@ class Measurement:
     # -- the registry and the manifest ---------------------------------------------------------
 
     async def refresh(self) -> None:
-        """Read the registry and the manifest, in a thread: the event loop never waits for a file."""
-        self.registry = await asyncio.to_thread(self._read)
+        """Read the registry and the manifest, in a thread: the event loop never waits for a file. A
+        missing or bad registry is a finished read, too."""
+        begun = self._clock.monotonic()  # what a slow read brings is as old as its beginning
+        self.registry = await in_daemon_thread(self._read)
+        self._refreshed = begun
 
     def _read(self) -> MeasureRegistry:
         self._read_manifest()
@@ -246,54 +255,36 @@ class Measurement:
     # -- the counter file ----------------------------------------------------------------------
 
     async def write(self) -> None:
-        """Write the counter as it is now, once this process has a whole period of history."""
-        if self._clock.monotonic() - self._started < self._period_s:
+        """Take the file over if it is free. Once this process has a whole period of history, write the
+        counter as it is now, unless what we know about the boxes is too old."""
+        if not await in_daemon_thread(self._file.take):
             return
-        urls = {name: upstream.url for name, upstream in self._config.snapshot()[1].items()}
+        now = self._clock.monotonic()
+        if now - self._started < self._period_s:
+            return
+        if now - self._refreshed > STALE_S:
+            self._problems.report(
+                "gateway", "the registry", f"no finished read for {STALE_S:.0f} s: the call counter is not updated"
+            )
+            return
         registry = self.registry
-        matched = await asyncio.to_thread(match_boxes, registry, urls, self._problems)
+        urls = {name: upstream.url for name, upstream in self._config.snapshot()[1].items()}
+        matched = await in_daemon_thread(match_boxes, registry, urls, self._problems)
         data = {
             "updated": self._clock.time(),
             "period_s": self._period_s,
             "boxes": {box: self._counter.count(registry.boxes[box]) for box in sorted(matched)},
         }
-        await asyncio.to_thread(self._write_file, (json.dumps(data) + "\n").encode("utf-8"))
-
-    def _write_file(self, data: bytes) -> None:
-        with self._file_lock:
-            if self._closed:
-                return
-            try:
-                if self._file is None:
-                    raise OSError("this process has no account name")
-                if not self._file.parent.is_dir():  # atomic_write would create it; airuleset owns these folders
-                    raise FileNotFoundError(None, "its folder does not exist")
-                atomic_write(str(self._file), data, mode=COUNTER_MODE)
-            except OSError as exc:
-                reason = exc.strerror or str(exc)
-                self._problems.report("gateway", "the call counter", f"cannot be written ({reason})")
-
-    def _remove_file(self, *, close: bool = False) -> None:
-        with self._file_lock:
-            self._closed = close
-            if self._file is None:
-                return
-            try:
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(self._file)
-            except OSError as exc:
-                self._problems.report(
-                    "gateway", "the old call counter", f"cannot be deleted ({exc.strerror})", logging.ERROR
-                )
+        await in_daemon_thread(self._file.write, (json.dumps(data) + "\n").encode("utf-8"))
 
     # -- running -------------------------------------------------------------------------------
 
     @asynccontextmanager
     async def lifespan(self) -> AsyncIterator[None]:
-        """Run both tasks. The stop waits for a write in progress, so it cannot bring the file back."""
-        self._started = self._clock.monotonic()
-        await asyncio.to_thread(self._remove_file)
-        await self._guarded(self.refresh)  # the first call is checked too
+        """Run both tasks. The start waits for neither, and the stop waits at most ``STOP_WAIT_S`` for
+        them and as long again for the final delete. Each task waits for its own thread, so a file
+        call that hangs costs one thread per task, never one per round."""
+        self._started = self._refreshed = self._clock.monotonic()
         stop = asyncio.Event()
         tasks = [
             asyncio.create_task(self._every(self._refresh_s, self.refresh, stop)),
@@ -303,16 +294,23 @@ class Measurement:
             yield
         finally:
             stop.set()
-            await asyncio.gather(*tasks)
-            await asyncio.to_thread(self._remove_file, close=True)
+            _done, stuck = await asyncio.wait(tasks, timeout=STOP_WAIT_S)
+            for task in stuck:  # this ends the task, not its thread (counter_file.py)
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if stuck:
+                logger.warning("measurement windows: %d task(s) still wait for a file, stopping anyway", len(stuck))
+            close = functools.partial(self._file.close, busy=bool(stuck))
+            try:
+                await asyncio.wait_for(in_daemon_thread(close), STOP_WAIT_S)
+            except asyncio.TimeoutError:
+                logger.warning("measurement windows: the call counter could not be deleted in time")
 
     async def _every(self, seconds: float, step: Callable[[], Awaitable[None]], stop: asyncio.Event) -> None:
-        while True:
+        while not stop.is_set():
+            await self._guarded(step)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), seconds)
-            if stop.is_set():
-                return
-            await self._guarded(step)
 
     async def _guarded(self, step: Callable[[], Awaitable[None]]) -> None:
         try:

@@ -27,7 +27,7 @@ def _start(function: Callable[..., Any], *args: Any) -> concurrent.futures.Futur
         else:
             future.set_result(result)
 
-    threading.Thread(target=run, name=f"bounded-{function.__name__}", daemon=True).start()
+    threading.Thread(target=run, name="bounded-file-work", daemon=True).start()
     return future
 
 
