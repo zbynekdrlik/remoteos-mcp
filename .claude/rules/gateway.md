@@ -456,41 +456,70 @@ paths:
   forgets the box (`test_after_remove_check_forgets_the_box_in_the_status_and_the_fleet_down_item`).
 - Tests (`tests/test_gateway_machine_remove.py`) never touch a live machine: temp copies only.
 
-## Measurement windows (#151): `measure_registry.py`, `measure.py`, `check.held_machines`
+## Measurement windows (#151): `measure_registry.py`, `measure.py`, `counter_file.py`, `bounded.py`, `unchecked.py`, `check.hold_machines`
 
 - **Flag only.** Refusing, delaying or changing a call because of a window needs the owner's direct OK
   (airuleset#1419). Never add a switch for it.
+- **Two different rules (decided on #151):** a CALL from the window's own account is not flagged, but
+  `check` skips a box in ANY open window, its own account's too, like airuleset's `measure check`. It is
+  a standing job, and several projects share its account. Never filter by account in `hold_machines`.
 - airuleset owns the registry format (`cli_measure.py`). The folder is the account and the file name is
-  the box, never the fields. We write only `<our account>/mcp-calls.json` and never create a folder.
+  the box, never the fields. We write only `mcp-calls.json` and `.mcp-calls.lock` in our own account's
+  folder, and never create a folder. A declared address must be the host in the machine's url: the
+  box's name alone never matches.
 - **One place:** `Gateway.contact` flags and counts. Whatever sends a request to a box must go through
   it. `handle` covers both paths, so the outer `/fleet/mcp` request is never counted.
   `FleetEndpoint._list_machines` has its own `/health` probes and calls it itself.
 - A POST is `begin` + `entry.end_call`. `_record` ends it on every path, also when the call is cancelled
-  before the headers: one missed end makes a box look busy until the next restart.
+  before the headers: one missed end makes a box look busy until the next restart. The counter covers
+  requests, not a tool that goes on after its client left or the gateway restarted.
 - **Consumer -> account** is the manifest's `account`, only for a `managed_by` consumer of a project whose
   `host` is this host. There is no second mapping to keep in step. `account_of` never uses a name: the same
   account name on another host is another account.
 - **Untrusted files:** open relative to the parent folder with `O_NOFOLLOW | O_NONBLOCK`, then check
   `S_ISREG`. `open(fd)` on a folder raises WITHOUT closing the descriptor (one leaked per read, so the
   gateway would run out of them): always `closefd=False` and `os.close` in `finally`. JSON accepts
-  `Infinity`, `1e999` and integers too big for a float.
-- Limits and logged problems are per account, so no account can use up another's share. `ProblemLog`
-  texts hold no value from a file. The manifest's own error texts repeat values: log only the type.
+  `Infinity`, `1e999` and integers too big for a float. Check a file's size before reading it.
+- **Limits and logged problems are per account, never only overall:** with one overall limit, a full
+  share hides another account's problem (this was review finding B3). A `ProblemLog` key is account,
+  file or box, and level. A match problem is logged under EVERY account that declares the box. The texts
+  hold no value from a file. The manifest's own error texts repeat values: log only the type. Our limits
+  must cover what airuleset accepts (1 MiB per file, any number of addresses per box). One bad box
+  costs only itself.
 - `--measure-root` is a `click.Path` with NO checks (`readable=False` too): click would refuse to start
   the gateway, and every command, on an unreadable registry.
 - A machine with several boxes is flagged for each held one but never counted. Otherwise one wrong
   `boxes.json` could hide another project's window.
-- **The counter never claims history it does not have:** the old file is deleted at the start (it would
-  look fresh for two periods), the first one waits a whole period, and nothing is written after the stop
-  (`_closed` under `_file_lock`). Counts use the monotonic clock only.
+- **File work that can hang = `bounded.py`, never `asyncio.to_thread`.** Cancelling `to_thread` leaves the
+  thread running, and Python waits for the executor's threads at exit. A daemon thread holds up nothing.
+  Each task awaits its own thread, so stuck threads cannot pile up. Start-up waits for none of it
+  (until the first read is done, no call is flagged), and the stop waits at most 2 x `STOP_WAIT_S`.
+  `check` uses `call_within` with `REGISTRY_LIMIT_S`. Prove such a change with a REAL process that has
+  to exit: an in-process test cannot see the wait at exit.
+- **One process owns the counter (`counter_file.py`):** uvicorn runs the start-up BEFORE it binds, so even a
+  `serve` that fails on a taken port would have deleted the live counter. `flock` on `.mcp-calls.lock`
+  next to it (0600, our folder). Without the lock, never write or delete. A stuck thread cannot be
+  stopped, so a write asks "closed?" at its final rename, under the same lock as the delete, and a stop
+  with a busy thread keeps the `flock` until the process ends.
+- **The counter never claims history it does not have:** nothing is written until the old file is really
+  deleted and a whole period has passed, nor after 30 s without a finished read (`STALE_S`, from the
+  START of the read). A missing or bad registry is a finished read. Counts use the monotonic clock only.
 - `check`: a skipped machine is in `status["machines"]` but not in `checked`. Anything that judges or
-  announces takes `checked`. `fleet_notice._waits` keeps an owed alert back and a delivered one open,
-  so a skip never changes a kind's box set. `sleep_rule.keep` copies `asleep` and never judges it again.
-- `current_account()` (the effective user, as in airuleset) decides which windows are our own. Limit:
-  `check` runs as the same account as some projects, so THEIR windows do not stop it.
+  announces takes `checked`. `sleep_rule.keep` copies `asleep` and never judges it again.
+- **A skipped box is part of a fleet notice only if the last DELIVERED fingerprint names it** and its
+  record has the condition (`fleet_notice._boxes`, for what is open, sent and cleared). Never use
+  `notified` for this: a later change that was not delivered resets it, and a skip then cleared the
+  delivered alert of a box that was still down (review finding Y2).
+- **A window limit per file does not protect the watchdog:** windows are renewed. `status["skipped_since"]`
+  (`unchecked.py`) does. It is apart from `machines` (a never-checked box has no record), only a real
+  check removes an entry, and after 24 h `fleet-unchecked` tells the owner without contacting the box.
+- **A repair logs in to its recipe's ssh host, which may be another box than the url's.** `_repair_held`
+  blocks a held box (address or name) and, while any window is open, every host it cannot place.
 - **Tests:** the registry's default path is absolute, and a started gateway deletes and writes its file
-  there. `conftest` and `hermetic_child_env` both set `REMOTEOS_GATEWAY_MEASURE_ROOT`; a new child
-  process must set it too. `measure_harness.Clock` moves the wall and the monotonic clock separately.
+  there. `conftest` and `hermetic_child_env` both set `REMOTEOS_GATEWAY_MEASURE_ROOT`, and a new child
+  process must set it too. `measure_harness.Clock` moves the wall and the monotonic clock separately, and
+  a jump of over 30 s needs a `refresh()` before a `write()`. To try it by hand on dev1, use the README's
+  made-up box with its own `--measure-root`, never a second `serve` on the live registry.
 
 ## Enrollment (#26): `enroll.py`, `cli_enroll.py`, `manifest.add_machine`
 

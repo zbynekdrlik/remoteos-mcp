@@ -995,21 +995,70 @@ through `fleet` alike (a `ListMachines` `/health` read too):
 - **A missing box or file means unknown, never 0.** A box is listed only when it matches exactly one
   machine and that machine matches only it. The host in the machine's url must be one of the declared
   addresses: the text is compared and there is no DNS lookup, so declare the address that the gateway
-  uses. A double match is a configuration error in the service log.
-- It is written every 10 s, also when idle. The first file comes one period after a start, which also
-  deletes the old file. A clean stop deletes it too.
-- Not seen: direct entries, SSH, `remoteos-gateway check` and the other commands.
+  uses. **A url whose host is only the box's name does not match**, unless that name is declared as an
+  address too. A double match is a configuration error in the service log.
+- It is written every 10 s, also when idle. The old file is deleted first, and the first new one comes
+  one period after a start. A clean stop deletes it too. After 30 s without a finished read of the
+  registry it is no longer updated.
+- **One process owns it**, through a lock on `.mcp-calls.lock` next to it. A second `serve` with the
+  same registry flags and serves calls but never writes or deletes the counter, and takes over when
+  the owner ends. If it is the first to run, it is the owner, so **give any test gateway its own
+  `--measure-root`** (see below).
+- **It counts the gateway's requests, not the work on the box.** A tool can go on after its client
+  disconnected or after a gateway restart, and then it is not counted. Not seen either: direct
+  entries, SSH, `remoteos-gateway check` and the other commands.
 
-**`check`** does not contact a box that another account holds: no `initialize`, no `/health`, no
-repair over SSH. The machine keeps its last record, marked `skipped`, and causes no alert. An alert
-still owed waits for the next real check. Windows of the account that runs `check` do not stop it, and
-neither does one that ends more than 24 h from now (airuleset allows 12 h). A box that sleeps after
-hours may be reported after a long skip if it is off by then, because nobody saw it up that day.
+**`check`** does not contact a box in ANY open window, whoever opened it, its own account included: no
+`initialize`, no `/health`, no repair over SSH. It is a standing job and never part of a measurement.
+(Flags on calls are different: a call from the window's own account is not flagged.)
 
-The registry's files are untrusted input. Limits are per account, links are never followed, and a bad
-file is ignored on its own and logged once. Without a usable registry nothing is flagged, every count
-is unknown, and `check` checks every box. `--measure-root` (env `REMOTEOS_GATEWAY_MEASURE_ROOT`)
-moves the registry.
+- The machine keeps its last record, marked `skipped`, so that record is OLD. A machine that was never
+  checked has none. The summary counts them apart: `20 ok, 1 not ok, 2 skipped`.
+- A skip announces nothing: an alert still owed waits, and one already delivered stays open.
+- **After 24 h without a real check** the owner is told once (the `fleet-unchecked` notice, or a plain
+  message), still without contacting the box. `skipped_since` in the status file keeps the start of
+  each skip. Only a real check clears it: not another account's window, and not a gap without a run.
+- One window counts for at most 12 h and 5 minutes before its end (airuleset's own limit is 12 h).
+- A repair is also skipped when its recipe's ssh host is a held box (its address or name). While any
+  window is open, it is also skipped when that host is neither a declared box nor the host in the
+  machine's url, because it may be another name for a held box. The `401` is reported as usual.
+- The windows are read once, before the first contact, for at most 10 s. A window opened after that
+  does not stop the run. If the read fails or takes longer, every box is checked (logged).
+- A box that sleeps after hours may be reported after a long skip if it is off by then, because
+  nobody saw it up that day.
+
+The registry's files are untrusted input. Links are never followed, and limits are per account: 4 MiB
+read in total, 20,000 addresses, and 1 MiB per file (airuleset's own limit). A bad file, or a bad box
+in `boxes.json`, is ignored on its own. airuleset itself ignores the whole `boxes.json` then; here
+the good boxes stay, so a window on one of them is still seen. The gateway logs a problem once, and
+again only after it has been gone for an hour. `check` logs it on every run, because each run is a new
+process. Without a usable registry nothing is flagged, every count is unknown, and `check` checks
+every box. `--measure-root` (env `REMOTEOS_GATEWAY_MEASURE_ROOT`) moves the registry.
+
+**Test it with a made-up box, never in the live registry.** A made-up box with a real machine's address
+would make that machine match two boxes, so both would drop out of the counter. This test uses its own
+root, files and port, and a machine url on this host where nothing listens. So no other host is
+contacted, and the call ends in a 503 but is still flagged and counted. Save it as a file and run it
+with `bash`, as any account:
+
+```bash
+set -eu
+T=$(mktemp -d); R="$T/measure"; mkdir -p "$R/fake-account/windows" "$R/$(id -un)"
+TOKEN=$(openssl rand -hex 24); HASH=$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)
+echo '{"boxes": {"fake-box": {"addresses": ["127.0.0.1"], "owner": "test"}}}' > "$R/fake-account/boxes.json"
+echo "{\"state\": \"open\", \"until\": $(( $(date +%s) + 600 ))}" > "$R/fake-account/windows/fake-box.json"
+echo '{"fake-pc": {"url": "http://127.0.0.1:9/mcp", "key": "not-a-real-key"}}' > "$T/machines.json"
+gw() { ~/.local/share/remoteos-gateway/venv/bin/remoteos-gateway --measure-root "$R" --machines "$T/machines.json" \
+  --registry "$T/registry.json" --manifest "$T/projects.toml" --access-log "$T/access.jsonl" "$@"; }
+gw consumer add tester --sha256 "$HASH"; gw expose fake-pc; gw allow tester fake-pc
+gw serve --host 127.0.0.1 --port 18796 2> "$T/serve.log" &
+GW=$!; trap 'kill $GW' EXIT; sleep 65                  # the first counter comes after one period
+curl -s -m 30 -H "Authorization: Bearer $TOKEN" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+  http://127.0.0.1:18796/fake-pc/mcp; echo
+gw log                                                 # ... window: unmapped fake-box (fake-account)
+sleep 12; cat "$R/$(id -un)/mcp-calls.json"            # {"updated": ..., "period_s": 60, "boxes": {"fake-box": 1}}
+grep 'held box' "$T/serve.log"                         # kind=unmapped: this test has no projects.toml
+```
 
 ## Scripts: `remoteos-call` (#70)
 

@@ -62,7 +62,7 @@ line shows consumer `-` and a `--consumer` filter would hide it), and find the m
 | A brand-new machine | `remoteos-gateway machine set-key <machine> --url http://<box>:8092/mcp` (key on stdin, it is probed), then the line above. |
 | A new project | One `[projects.<name>]` table, then `remoteos-gateway sync-configs`, then `link-mcp.sh <project>` (below). |
 | What would change? | `remoteos-gateway sync-configs --dry-run`: every key and token is masked. |
-| Which machines work? | `~/.local/state/remoteos-gateway/machines-status.json`, written every 10 min by `remoteos-gateway check`. Each change is announced once. |
+| Which machines work? | `~/.local/state/remoteos-gateway/machines-status.json`, written every 10 min by `remoteos-gateway check`. Each change is announced once. A record with `skipped` is OLD: the box is in a measurement window and was not contacted (#151), so its state is from an earlier check. A box that was never checked may have no record at all. `skipped_since` says since when a machine has had no real check. |
 
 Claude Code reads `.mcp.json` only at session start. A session started BEFORE `sync-configs`
 changed its project's config (the first migration, an added or removed machine, a new token)
