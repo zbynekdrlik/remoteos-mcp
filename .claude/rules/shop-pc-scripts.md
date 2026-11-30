@@ -7,7 +7,7 @@ paths:
   - "tests_windows/test_shop_pc_*.py"
 ---
 
-# The shop PC scripts (#141): gotchas
+# The shop PC scripts (#141, #148): gotchas
 
 - **The repo is public: nothing about a customer goes in these files.** The account and the address are parameters.
 - **A password by variable name = `/proc/$$/environ`, never `${!name}`.** Indirect expansion also reaches
@@ -146,4 +146,33 @@ paths:
   showed the shortcut's (equal) bytes, but the list of files was what failed. The skill's check of allowed sites is run from SKILL.md (`<!-- notification sites -->`).
 - **A fake cannot prove a Windows ID (#148).** The hibernate-timeout GUID had one wrong character in the script and in
   the fake, so every test passed. The first real run failed on both hibernate timeouts (`-1` = Windows has no such
-  setting). Check every power GUID against `powercfg /aliases` in a real Windows test.
+  setting). Check every power GUID against `powercfg /aliases` in a real Windows test. Another test reads all three
+  settings of `$idle` through the real API and refuses `-1`: correct GUIDs in the wrong pair would fail there.
+  **A `-1` for hibernate in an old snapshot means that the old value was not saved:** never restore it. The plan that
+  was active before should still have its own value, because only High performance was changed (not tested).
+- **180 s is the limit in run-settings.sh, not in Shell (#148).** Shell has no upper limit, and the gateway's read
+  timeout is 3700 s. When time runs out, Shell kills the script's processes and the output is lost. Do not just raise
+  it: that hides the cause and makes a run that hangs take longer. It also has to change together with the limits in
+  cleanup.ps1 (100 s) and onedrive.ps1 (60, 120 and 150 s). The first slow run wrote its
+  snapshot after about 85 s. The cause is not known. So each snapshot has `times` (local time, whole seconds): process
+  start, script start, what the script adds (optimize: class compiled, values read) and snapshot folder ready.
+  They do not cover the changes after the snapshot. run-settings.sh prints its own start time and the length of the call.
+- **optimize.ps1 is right at the margin:** the next addition to it needs a split. onedrive.ps1 is apart for its own OK,
+  time and later runs (`.claude/rules/shop-pc-onedrive.md`).
+- **The scripts share their variables with settings-lib.ps1.** A new `$folders` in onedrive.ps1 would have replaced the
+  library's list of open folder handles, and `Save-Snapshot` would have failed. A Linux test compares the names. Only
+  `$times +=` is allowed.
+- **Sources of the names in `$values` and `$tips` (checked 30.11.2026).** Reading a value back proves only that it was
+  stored, not what it does.
+  - Official: the 8 Edge policies (Microsoft's Edge policy pages), `CreateDesktopShortcutDefault` (EdgeUpdate policies),
+    Chrome's `TranslateEnabled`, `DefaultBrowserSettingEnabled`, `PromotionsEnabled` and `FeedbackSurveysEnabled`
+    (Chromium's YAML, none deprecated; the two others were checked before), and `DisableWindowsConsumerFeatures`,
+    `AllowTelemetry` and `EnableFeeds` (Microsoft's "Manage connections from Windows operating system components to
+    Microsoft services"). `Microsoft.OutlookForWindows` is in Microsoft's Outlook documentation.
+  - Field-only, no official source found for the name and its key: `HideSCAMeetNow`, `VisualFXSetting`,
+    `TaskbarAnimations`, `EnableTransparency`, `SearchboxTaskbarMode`, `ShowTaskViewButton`, `ShowCortanaButton`,
+    `PeopleBand`, `ScoobeSystemSettingEnabled` and everything in `$tips`. The policy pages and one search found none.
+    That does not prove that there is no source. `ScreenSaveActive` as a registry value was not looked up; the
+    running session is set through the documented `SystemParametersInfo`.
+- **`TASK_LOGON_TYPE` (step 9):** 1 = password, 6 = interactive token or password, 2 = S4U, 3 = interactive token,
+  4 = group, 5 = service account, 0 = none. Only 1 and 6 can have a stored password.

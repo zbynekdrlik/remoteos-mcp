@@ -1,8 +1,7 @@
-# Shop PC: performance settings, a screen that stays on, no idle sleep or hibernation, a clean taskbar, no browser
-# pop-ups, site notifications or Windows tips. Deletes no files and no programs, and never closes a browser (the
-# shop's app runs in one). $ShopText = the sites that may still send notifications (https://host:port, separated by
-# spaces). Sent after settings-lib.ps1 (the contract): run-settings.sh <machine> optimize [site...]. Before that,
-# check that OneDrive is not signed in, and which sites may send notifications now.
+# Shop PC: performance, sleep, screen, taskbar, browser pop-ups, site notifications and Windows tips. Deletes no
+# files or programs, and never closes a browser (the shop's app runs in one). $ShopText = the sites that may still
+# send notifications (https://host:port, separated by spaces). Sent after settings-lib.ps1 (the contract) by
+# run-settings.sh. The skill has the checks that come first.
 # ASCII only (Windows PowerShell 5.1).
 $high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
 $idle = [ordered]@{  # subgroup, setting
@@ -188,6 +187,7 @@ public static class ShopPcSystem {
 }
 '@
     }
+    $times += [DateTime]::Now
     $active = [ShopPcSystem]::ActiveScheme()
     $snapshot = [ordered]@{
         format = 1
@@ -221,6 +221,7 @@ public static class ShopPcSystem {
             @{ action = $item[0]; name = $item[1]; on = [ShopPcSystem]::Animation($item[0]) }
         })
     }
+    $times += [DateTime]::Now
     $file = Save-Snapshot 'optimize' $snapshot
 } catch { Exit-Unchanged 'snapshot' $_ }
 "snapshot: $file"

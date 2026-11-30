@@ -11,10 +11,15 @@ set -euo pipefail
 #   run-settings.sh MACHINE cleanup             cleanup.ps1: removes the listed apps (no undo: the owner's OK for
 #                                               that PC first) and the Edge desktop shortcuts. The taskbar pins are
 #                                               NOT VERIFIED, also after RESULT: OK
+#   run-settings.sh MACHINE onedrive            onedrive.ps1: uninstalls this user's OneDrive, not its folders (its
+#                                               own OK from the owner for that PC first)
 #
 # Exit: 0 = every setting was read back (the last line is "RESULT: OK, N settings read back"); 1 = the last
 # line is "RESULT: FAILED (N): ..."; 2 = refused here, nothing was sent; 3, or anything else = no result line
 # that matches the exit code: UNKNOWN, the script may have run, so look at the PC before running it again.
+#
+# The call gets 180 s. Shell has no upper limit, but when the time runs out it stops the script and all of its output
+# is lost. A higher limit would only hide why a run is slow. The snapshot keeps the PC's own times.
 LC_ALL=C
 work='' sent=0 planned='' why='the script ended early' call_pid=''
 
@@ -24,6 +29,9 @@ on_exit() {
     trap - EXIT
     trap '' INT TERM HUP
     if [[ -n $work ]]; then rm -rf -- "$work" || true; fi
+    if [[ $sent -eq 1 ]]; then
+        echo "info: the call started at $started (this computer) and took $((SECONDS - begun)) s" >&2 || true
+    fi
     if [[ -n $planned ]]; then exit "$planned"; fi
     if [[ $sent -eq 0 ]]; then
         echo "REFUSED: $why; nothing was sent" >&2 || true
@@ -66,8 +74,8 @@ die() {
 machine=$1 choice=$2 text=''
 [[ $machine =~ ^win-[a-z0-9-]+$ ]] || die "the machine must be a win-... name"
 case $choice in
-    optimize | keyboard | background | cleanup) script=$choice.ps1 ;;
-    *) die "the choice must be optimize, keyboard, background or cleanup" ;;
+    optimize | keyboard | background | cleanup | onedrive) script=$choice.ps1 ;;
+    *) die "the choice must be optimize, keyboard, background, cleanup or onedrive" ;;
 esac
 shift 2
 # These go into PowerShell source, so nothing that could end the string is let through
@@ -99,6 +107,8 @@ work=$(mktemp -d)
 
 # In the background + wait: a signal is handled at once, and the call is stopped before the script ends
 rc=0
+printf -v started '%(%T)T' -1
+begun=$SECONDS
 sent=1
 remoteos-call "$machine" Shell "\$ShopMode = '$choice'; \$ShopText = '$text'
 $body" --timeout 180 > "$work/out" &

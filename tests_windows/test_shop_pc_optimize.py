@@ -14,6 +14,7 @@ import re
 import secrets
 import subprocess
 import winreg
+from datetime import datetime
 
 import pytest
 from shop_pc_harness import (
@@ -239,6 +240,10 @@ def test_the_snapshot_holds_the_old_values_and_the_absent_ones(pc):
     assert 0x1014 in [entry["action"] for entry in snapshot["animations"]]  # the selection fade
     assert snapshot["animations"] and all(entry["on"] for entry in snapshot["animations"])
     assert snapshot["hiberfil"] is False
+    # The process, the script, the compiled class, all values read, and the snapshot folder ready
+    assert len(snapshot["times"]) == 5
+    times = [datetime.strptime(one, "%m/%d/%Y %H:%M:%S") for one in snapshot["times"]]
+    assert times == sorted(times) and (times[-1] - times[0]).total_seconds() < 180
 
 
 def test_an_unprotected_snapshot_folder_stops_the_run_before_any_change(pc):
@@ -747,15 +752,27 @@ def _native(body: str) -> str:
     return powershell("$ErrorActionPreference='Stop'\n" + native_class(SCRIPT, "ShopPcSystem") + "\n" + body)
 
 
-def test_the_real_native_class_reads_the_active_power_plan():
-    got = _native("""$s = [ShopPcSystem]::ActiveScheme()
-$v = [ShopPcSystem]::PowerValue($s,
-    '238c9fa8-0aad-41ed-83f4-97be242c8f20', '29f6c1db-86da-48c5-9fdb-f2b67b1f44da', $true)
-"$s $v"
-""")
-    scheme, value = got.split()
-    assert scheme in powershell("powercfg /getactivescheme").lower()
-    assert int(value) >= -1
+def test_the_real_native_class_reads_every_power_setting_of_the_active_plan():
+    table = re.search(r"\$idle = \[ordered\]@\{.*?\n\}", SCRIPT, re.S)
+    assert table
+    got = _native(table[0] + """
+$s = [ShopPcSystem]::ActiveScheme()
+"$s"
+foreach ($which in $idle.Keys) { foreach ($ac in $true, $false) {
+    "$which $ac $([ShopPcSystem]::PowerValue($s, $idle[$which][0], $idle[$which][1], $ac))"
+} }
+""").splitlines()
+    assert got[0] in powershell("powercfg /getactivescheme").lower()
+    read = [line.split() for line in got[1:]]
+    assert [line[:2] for line in read] == [
+        [which, ac] for which in ("standby", "hibernate", "monitor") for ac in ("True", "False")]
+    assert all(int(line[2]) >= 0 for line in read), got  # -1 = Windows has no such setting
+
+
+def test_the_high_performance_plan_is_the_one_windows_names():
+    [guid] = re.findall(r"^\$high = '([^']+)'", SCRIPT, re.M)
+    aliases = powershell("powercfg /aliases").lower()
+    assert any(line.split() == [guid, "scheme_min"] for line in aliases.splitlines()), aliases
 
 
 def test_the_visual_effects_value_alone_leaves_an_animation_on_and_the_native_call_turns_it_off():

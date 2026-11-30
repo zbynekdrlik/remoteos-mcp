@@ -27,7 +27,7 @@ NAME = "Microsoft Edge.lnk"
 TASKBAND = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband"
 KEPT = ("Microsoft.WindowsCalculator", "Microsoft.Windows.Photos", "Microsoft.WindowsStore",
         "microsoft.windowscommunicationsapps", "Microsoft.Office.OneNote", "Microsoft.MicrosoftStickyNotes",
-        "Microsoft.People")
+        "Microsoft.People", "Microsoft.OutlookForWindows")
 
 FAKES = r"""
 function App($Name, $Version = '1.0.0.0', $Framework = $false, $Fixed = $false) {
@@ -138,7 +138,7 @@ def test_only_the_listed_apps_are_removed(pc):
     assert "ok app Microsoft.SkypeApp: it was not installed" in out
     for name in KEPT:
         assert f"ok kept app {name}: still installed" in out
-    assert re.search(r"RESULT: OK, 30 settings read back\s*\Z", out), out  # 21 apps, 7 kept apps, 2 desktops
+    assert re.search(r"RESULT: OK, 31 settings read back\s*\Z", out), out  # 21 apps, 8 kept apps, 2 desktops
 
 
 def test_the_snapshot_holds_what_was_installed_before(pc):
@@ -362,6 +362,10 @@ def test_a_desktop_without_the_shortcut_is_ok(pc):
     assert code == 0 and out.count("it was not there") == 2 and pc.snapshot()["shortcuts"] == [], out
 
 
+def test_the_arguments_of_a_shortcut_are_read_once():
+    assert SCRIPT.count("$link.Arguments") == 1
+
+
 # --- the taskbar ----------------------------------------------------------------------------------
 
 
@@ -371,7 +375,7 @@ def test_the_pins_are_saved_left_alone_and_never_called_ok(pc, breaks):
     (pc.pins / NAME).write_bytes(b"edge")
     _, out = pc.run(breaks)
     lines = out.strip().splitlines()
-    assert lines[-2].startswith("NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail):"), out
+    assert lines[-2].startswith("NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail or Outlook):"), out
     assert not [line for line in lines if line.startswith(("ok", "removed")) and "taskbar" in line]
     assert sorted(path.name for path in pc.pins.iterdir()) == [NAME, "Shop.lnk"]
     values = read_values(winreg.HKEY_CURRENT_USER, f"{pc.key}\\{TASKBAND}", ("Favorites",))
@@ -446,7 +450,7 @@ def test_a_second_run_changes_nothing_and_keeps_the_first_snapshot(pc):
 
 
 @pytest.mark.parametrize(("breaks", "code", "last"), [
-    ("", 0, "RESULT: OK, 30 settings read back"),
+    ("", 0, "RESULT: OK, 31 settings read back"),
     ("function Remove-AppxPackage { }\n", 1, "RESULT: FAILED (2): app Microsoft.BingWeather, app Microsoft.ZuneMusic")])
 def test_it_works_as_the_text_of_a_shell_call(pc, breaks, code, last):
     shortcut(pc.public / NAME, edge())

@@ -1,6 +1,6 @@
 ---
 name: slovnormal-shop-pc
-description: The full setup of a Slovnormal shop PC (pokladňa), from the enroll line to the checks after the restart. Use when the owner adds a new predajňa/pokladňa PC ("pridaj počítač", "link na github pre pc predajna ...") or asks whether such a PC is fully set up (RustDesk, old remote access, optimization, screen, notifications, preinstalled apps, taskbar, keyboard, background, browser pop-ups, rename, password, automatic sign-in).
+description: The full setup of a Slovnormal shop PC (pokladňa), from the enroll line to the checks after the restart. Use when the owner adds a new predajňa/pokladňa PC ("pridaj počítač", "link na github pre pc predajna ...") or asks whether such a PC is fully set up (RustDesk, old remote access, optimization, screen, notifications, preinstalled apps, OneDrive, taskbar, keyboard, background, browser pop-ups, rename, password, automatic sign-in).
 ---
 
 # Shop PC: the full setup
@@ -32,8 +32,10 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 - [ ] 6c. The owner's OK for that PC to remove apps, then `cleanup`, `RESULT: OK` (or the recorded exception in step 6c):
   - [ ] Preinstalled apps on the list removed, the kept apps still there
   - [ ] Edge desktop shortcuts gone (or the recorded exception), Edge still installed
-- [ ] 6d. Taskbar pins: no Edge, Microsoft Store or Mail, every other pin still there. Unpinned by hand and seen in a
+- [ ] 6d. Taskbar pins: no Edge, Microsoft Store, Mail or Outlook, every other pin still there. Unpinned by hand and seen in a
   screenshot of only the taskbar (the script never proves this)
+- [ ] 6e. The owner's OK for that PC to uninstall OneDrive, then `onedrive`, `RESULT: OK` (or his recorded decision to
+  keep it installed, or his recorded exception in step 6e)
 - [ ] 7. Copilot removed
 - [ ] 8. RustDesk 1.3.8 (hash checked) + its own password
 - [ ] 8a. SSH host key pinned, `check` mode OK
@@ -69,8 +71,13 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    uninstall key, service, process and listening port are all gone. Remove only its own firewall rules: by the
    program path, or by the exact names written down before, never by a name pattern. Report leftover files and
    leave them. RustDesk and our own agent stay.
+   The firewall rules of a program that was removed earlier belong to this step too, even when nothing else of it is
+   left. List them the same way (exact `Name` and program path, and whether that program file is still there). Remove
+   only the exact rules that the owner OKs, then check that they are gone and no other rule changed.
 6. **Optimization + taskbar + browser pop-ups + tips.** Check that OneDrive is not signed in (signed in = ask first, it may be the
-   backup).
+   backup). `optimize` turns OneDrive's autostart and its scheduled tasks off, long before step 6e. So ask the owner
+   BEFORE this step whether OneDrive must stay usable on that PC. If yes, do not run `optimize`: it has no choice for
+   OneDrive. Tell him that; step 6 stays open until he decides.
 
    **First, which sites may send notifications now?** The script blocks site notifications, also on sites that a
    user allowed. Run this read-only check through Shell as one script. It prints the allowed sites of the
@@ -180,9 +187,33 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    back`. `RESULT: FAILED (n): ...` (exit 1) lists what did not stick: fix the cause, do not tick the line.
    **A `FAILED task` line with `enabled is False`** and state 2 (queued) or state 4 (running) means that the task is
    off but has not ended yet. Wait until it ends by itself, then run `optimize` again. Never force a task to stop.
-   `the scheduled tasks could not be read (<folder>)` names the folder that failed, or says `connecting`.
-   `run-settings.sh` itself checks that line: exit 2 = nothing was sent; **exit 3 or anything else = UNKNOWN**, so
-   look at the PC before running it again.
+   `the scheduled tasks could not be read (<folder>)` names the folder that failed, or says `connecting`. Before the
+   snapshot, no setting was changed, so run it once more. If it fails again, step 6 stays open: keep the line in the
+   PC's private file and tell the owner. After the changes it is a `FAILED task` line: nothing proves that those tasks
+   are off. **A OneDrive task that cannot be opened** was not disabled and stays `FAILED`: show its path to the owner
+   privately, step 6 stays open. Never repair or delete a task entry for either.
+   `run-settings.sh` itself checks that line: exit 2 = nothing was sent; **exit 3 or anything else = UNKNOWN**. Then:
+   1. Check that no run is left. With `Get-CimInstance Win32_Process`, look for a `powershell.exe` whose `CommandLine`
+      has `$ShopMode =`, except the check's own `$PID`. Print only the number and the process IDs, never the command
+      lines. An error, or an empty `CommandLine`, is no proof. After `onedrive`, no `OneDriveSetup.exe` may run either.
+      If one is left, wait until it ends and check again. Do not stop it.
+   2. Keep the FIRST snapshot: write its name into the PC's private file. It is the one with the original values. A
+      later one can already have the new ones. If there is no new file after step 1, the run had not changed anything
+      yet. Never delete or replace a snapshot.
+   3. Only then run the same command again, with the same sites. For `onedrive`, step 6e says what comes first.
+
+   **A slow run.** The call gets 180 seconds. Do not raise that: Shell has no upper limit, but a higher one only hides
+   why a run is slow, and the wait for a run that hangs gets longer. When the time runs out, Shell ends the script and
+   everything that it started, and all its output is lost. Fixed waits are about 16 seconds (the explorer restart). Instead, look at `times` in the
+   snapshot, all in the PC's local time: PowerShell started, the script started, (only `optimize`: its class was
+   compiled, all old values were read), and the snapshot folder was ready. `run-settings.sh` also prints when the
+   call started and how long it took, but on this computer's clock. Compare the two only if both clocks agree. `times` does
+   not cover the changes after the snapshot. The cause of the slow first run in the field (its snapshot came after
+   about 85 seconds) is not known.
+   **An old snapshot with `-1` for a hibernate timeout** (from version 0.7.0.dev72 or older): the script asked for a
+   setting that does not exist, so the old value was not saved. `-1` is no setting: never restore it. The plan that
+   was active before should still have its own value, because the script changed only High performance. That was
+   not tested.
    **`... cannot be used (...)`** means that the snapshot or wallpaper folder was already there but is not safely
    ours (a link, a file, another owner or other rights). No setting was changed. Do not delete, repair or trust it:
    show it to the owner. A run that stops before its first change removes the files it made itself; a
@@ -272,8 +303,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    `run-settings.sh <machine> cleanup`.
    - **Apps.** For the signed-in user only, it removes the packages with the exact names on the list, never a
      framework or non-removable one. It saves the full names first. Then it checks each name on the list and that
-     each kept app that was there before is still there (Calculator, Photos, Store, Mail, OneNote, Sticky Notes,
-     People). A `FAILED app` line says what is `still installed` and what is `gone`. After 100 seconds,
+     each kept app that was there before is still there (Calculator, Photos, Store, Mail, the new Outlook, OneNote,
+     Sticky Notes, People). A `FAILED app` line says what is `still installed` and what is `gone`. After 100 seconds,
      counted from before the first package list, it starts no new removal: `not tried` means run it again. The call
      has 180 seconds: the rest is a margin for a removal that has started, not proof. One that hangs
      gives UNKNOWN. Windows can still install these apps for a new Windows user.
@@ -292,23 +323,97 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      `cleanup` again. For a kept shortcut, record the exception: in the ticket only "shortcut kept, owner's exception", and
      the details (which desktop, what it opens) in the PC's private file on dev1. Then 6c can be ticked.
 
-   Edge, Store and Mail stay installed. The snapshot also has a record of the old taskbar settings. It is
+   Edge, Store, Mail and the new Outlook stay installed. The snapshot also has a record of the old taskbar settings. It is
    not a tested way to restore pins.
 
-   **6d. Taskbar pins, by hand.** `cleanup` always prints `NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail)`
-   when it gets to the end, also with `RESULT: OK`: it neither changes nor checks them. No supported method that can
-   be checked afterwards was found. `IStartMenuPinnedList` also answers OK for an item that was not pinned, and no
+   **6d. Taskbar pins, by hand.** `cleanup` always prints
+   `NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail or Outlook)` when it gets to the end, also with
+   `RESULT: OK`: it neither changes nor checks them. No supported method that can be checked afterwards was found. `IStartMenuPinnedList` also answers OK for an item that was not pinned, and no
    documented call was found that unpins another app's normal pin. A missing `.lnk` file or a text search of the
    `Favorites` value proves nothing. Do not edit `Favorites`, do not set a layout policy (it can change the shop's
-   own pins), and do not use a script to unpin. Instead:
+   own pins), and do not use a script to unpin.
+   The new Outlook app can be there in place of Mail, and its pin is called "Outlook". It counts as the mail pin: unpin
+   it, but keep the app. If it could be the Outlook from Office, or the shop uses it, ask the owner first.
+   Do this by hand:
    1. Take a screenshot of **only the taskbar**: `DisplayInventory` gives the screen's origin and size, then `Zoom`
       with `coords="screen"` takes the strip along its edge. Note every pin privately.
-   2. For each of Edge, Microsoft Store and Mail that is pinned: right-click its icon (`Click` with
+   2. For each of Edge, Microsoft Store, Mail and Outlook that is pinned: right-click its icon (`Click` with
       `coords="screen"`), look at the menu with `Zoom` on just that area, and choose "Unpin from taskbar" (in the PC's
       language). Never choose anything that closes a window: the shop's app may run there. If an app is running, its
       icon stays until it closes, so look again after the restart.
-   3. Take the same screenshot again. The three pins are gone and **every other pin** is still there. Only then tick
+   3. Take the same screenshot again. Those pins are gone and **every other pin** is still there. Only then tick
       6d. If an icon is unclear or another pin is missing, do not tick it and tell the owner.
+
+   **6e. OneDrive.** It needs the owner's own OK for that PC; the OK for `cleanup` does not cover it. If he wants to
+   keep OneDrive, do not run `onedrive`: record "OneDrive kept, owner's decision" in the ticket and the reason in the
+   PC's private file. Then 6e can be ticked. "Kept" means only that it stays installed: after `optimize` (step 6), its
+   autostart and scheduled tasks are off. Tell him that. This decision is possible only before the first run:
+   after one that started, go by its result. With his OK, and while the shop's user is signed in, run `run-settings.sh <machine> onedrive`.
+   It uninstalls only this user's own OneDrive, with its own uninstaller. The folders are never touched.
+   - **What stops it** (nothing is started, `no setting was changed`):
+     - An account key has `UserEmail`, `UserCID` or `cid` (also an empty one). None of them does not prove that nobody
+       is signed in: ask the owner too. A leftover `UserFolder` alone does not stop it. A signed-in account may
+       be the backup: never sign it out for this.
+     - Desktop, Documents or Pictures are inside OneDrive. Or the path of one of them, of a OneDrive folder or of the
+       uninstaller has a link or cloud folder, or is not the full name. Any link or cloud folder inside a OneDrive
+       folder stops it too: what is inside one would not be counted. Do not remove or change that folder for this.
+     - It is installed for all users (an uninstall entry in HKLM). The script never removes that.
+     - An unexpected command, a missing uninstaller, or no valid signature of Microsoft Corporation. The command
+       must be exactly this user's `OneDriveSetup.exe` in its version folder with `/uninstall`. The lock and the
+       signature check cover only the setup file, not other files in its folder.
+     - `OneDriveSetup.exe` already runs.
+     - The first snapshot cannot be used, there is more than one, or nothing proves that it is from this user. Or
+       OneDrive is still there, and one of its folders is not in the first snapshot. Never add that folder to it.
+     - `not tried`: the run was too slow or the clock changed, so run it again. It says nothing about the folders.
+     - `an unexpected error (<type>)`: only the type is printed, because its text can hold a private path.
+   - **No exception for an unexpected command or a bad signature.** Somebody may have changed the program. Do not run
+     anything from that folder by hand. Step 6e stays open, also if the owner wants to keep OneDrive: tell him
+     privately and find the cause first.
+   - **Any other stop** also keeps 6e open. Show the reason to the owner. If he then decides to keep OneDrive, and no run
+     has started the uninstaller, record it as above. A first snapshot means that a run may have started it: then
+     only (a), (b) or (c) below can apply.
+   - **The result.** The exit code alone proves nothing: on two PCs the uninstaller returned -2147219813 although
+     OneDrive was gone. The script prints the code. What is left decides: the uninstall entry, `OneDrive.exe`, the
+     autostart, this user's process and any `OneDriveSetup.exe`. Another user's OneDrive process does not count, but a
+     process of an unknown user is a failure. If everything was already gone, it is OK.
+   - **The folders.** The script compares the number of entries of each folder with the first snapshot. The same number
+     does not prove that the contents are the same. Any difference is a failure, and a later run never clears it,
+     even if the number is the same again. Step 6e then stays open, see (a). Never delete or change the snapshot, its
+     `.changed` or its `.done` file.
+   - **The time.** Counted from when PowerShell started, the uninstaller starts only until second 60, is waited for until
+     second 120, and the folders are counted until second 150. If the script ends normally, an uninstaller that still
+     runs goes on (`still running`): wait until no `OneDriveSetup.exe` runs, then run `onedrive` again.
+   - **A call that runs out of its 180 seconds can end the uninstaller partway** (exit 3): Shell ends the script and
+     everything that it started. Then:
+     1. Check that no run is left, as after any exit 3 (step 6), and that no `OneDriveSetup.exe` runs. Do not stop
+        one that runs: wait.
+     2. Keep every file in the snapshot folder.
+     3. Then run `onedrive` again. It finds the first snapshot itself and compares with it, also when OneDrive is
+        already gone. If there is no snapshot, the first run had not started the uninstaller.
+     4. If it is refused because only parts of OneDrive are left, step 6e stays open. Do not delete the rest, start
+        the uninstaller by hand or install OneDrive again: tell the owner.
+   - **(a) A folder difference, and OneDrive is otherwise gone.** An exception is possible only for that PC. The last run
+     must print `removed OneDrive`, and its only `FAILED` line must be `FAILED OneDrive folders: its folders are not as
+     in the first snapshot`, without `could not be read back`. Show the owner privately which folders differ, and let
+     him review them. Only if he then approves it, record "OneDrive removed, folder difference reviewed, owner's
+     exception" in the ticket and the details in the private file. Then 6e can be ticked, but the result is never OK.
+     Keep the snapshot and its `.changed` file: every later run fails again, and that is correct.
+   - **(b) Only partly removed** (after a run that may have started the uninstaller, and the next run cannot finish it).
+     Step 6e stays open until the owner approves a repair plan for that PC, it is done, and its result is checked: the
+     entry, program, autostart, this user's process and any `OneDriveSetup.exe` are gone. Then run `onedrive` again. It
+     still compares the folders with the first snapshot, so (a) or (c) can come after it.
+   - **(c) The first snapshot cannot be used, or there is more than one.** Then nothing can prove that the folders are
+     unchanged. Tell the owner that. Keep every file, and never make a new first snapshot, choose one of them or add a
+     `.done` file. Step 6e stays open until he makes a separate decision for that PC and you record it ("OneDrive: first
+     snapshot not usable, folders not proven, owner's decision"). That is never OK. Before he decides, check privately
+     what is left of OneDrive. If it is still there, do not uninstall it: he can only decide to leave it as it is. If
+     only parts are left, (b) applies too.
+   - **None of these hides** a bad signature, an unexpected command or another user's snapshot: then 6e stays open. A
+     snapshot that can be read and has no `user` or another one counts as another user's, also when there is more than
+     one snapshot: (c) does not apply. That user's uninstall may not be finished: tell the owner. Do not move, change
+     or delete it. A snapshot that cannot be read belongs to (c), and nothing proves whose it is: tell him that too.
+   - The tray icon can stay after the uninstall until the mouse moves over it. The script does not change that.
+   - A `FAILED end mark` line means that the run is not finished for the script: run `onedrive` again.
 7. **Copilot.** Read the `Microsoft Copilot` uninstall key (HKLM WOW6432Node): run its `copilot_setup.exe` with
    the key's arguments + `--force-uninstall` (exit 19 = removed; check that the key is gone), then set
    `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot` `TurnOffWindowsCopilot`=1. Check that Edge,
@@ -385,6 +490,10 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    - For each task, read `Path`, `Definition`, its `Principal`, and that one's `UserId` and `GroupId`. A listed task
      may not open: one had a name, a path, `Enabled` and `State` 3, but `GetTask` failed with 0x80070002 and its
      `Definition` was empty. So `Enabled` and `State` do not prove that a task can be opened, or who it runs as.
+   - For each task whose `UserId` is this account, read its principal's `LogonType` too. **1 or 6**: the task can have a
+     stored password, and it would stop working after the change. If it is 1 or 6, or cannot be read, stop until the owner
+     approves a plan to update that task (who enters the new password, and how the task is tested). 2 and 3 have
+     no stored password, but these tasks still count in step 10. Any other value is unknown: the list is not complete.
    - Exactly one of `UserId` and `GroupId` must have a value. Both empty, or both set: the list is not complete.
    - Convert each `UserId` to a SID and compare SIDs, never names: one account can be written in several ways. If it
      is already a SID, use it as it is. One that cannot be converted may be this account: the list is not complete.
@@ -392,8 +501,16 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    - With any error, or a missing `Count`, item, `Path`, `Definition` or `Principal`, the list is **not complete** too.
      Then nothing proves that no task uses the account: do not ask for a password, do not change or reset one, and
      tell the owner. Never repair or delete a task entry to get past this.
+   - **Exception for a task that cannot be opened.** Only for an entry that was listed with its path, when its
+     `Definition` or `Principal` cannot be read. Never for a folder or list that cannot be read, or for any other
+     problem in this check. Show the owner the entry's path privately, and say that its account is unknown and that a
+     stored password there could break. Go on only with his exception for that PC and that entry (one for each entry).
+     In the ticket, write only "task check not complete, owner's exception", never "check complete". The path goes
+     into the PC's private file. Without it, step 9 stays open, and steps 11 to 14 stay open too: step 11 would store
+     the old password, step 12 needs step 11 to come back after the restart, and 13 and 14 come after that restart.
 
-   Only after a complete check, go on. Ask for the CURRENT and the NEW password in ONE
+   Go on only after a complete check (or with that exception for each such entry and no other problem), and with an
+   approved plan for each task that can have a stored password. Ask for the CURRENT and the NEW password in ONE
    form that says which is which (`secret request --ttl 3600 <SHOP>_SUCASNE <SHOP>_NOVE`, no `--persist`). Never
    read the owner's own password list, and never ask a peer for a value. Run the change BEFORE step 10.
    **Record a check right before each change or reset** (also before each retry): run `check`, and save its whole
@@ -420,7 +537,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
     `Get-LocalGroupMember` fails on an orphaned SID), and what runs as each account (services, tasks). Show the
     owner privately each account that is not `<account>`, and remove it only after he says yes to that account.
     For the tasks, run the task check from step 9 again, for each account. If that list is **not complete**, do not
-    remove any account: tell the owner.
+    remove any account, also with an exception from step 9: tell the owner and record "not removed, check not
+    complete". That alone does not close step 10. It can be closed only when there is no account to remove, or when the
+    owner decides to keep each one (record that too).
     Refuse if it has a profile or anything still runs as it (disabled OneDrive tasks do not count). Old profile
     folders are data: never delete them without his OK. Check the shares too: report them to the owner
     privately, do not change them.
@@ -439,8 +558,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
     RustDesk running with the same ID, a Shell as each granted project, the cash register software installed,
     the settings from steps 6, 6a and 6b kept (also the screen-off timeouts, the screensaver, site notifications and
     the allowed sites, and tips), the removed apps not back and the kept apps still there, no Edge desktop shortcut
-    (except one with a recorded exception from step 6c),
-    and, in a new screenshot of only the taskbar, no Edge, Store or Mail pin and every other pin there. Also: the
+    (except one with a recorded exception from step 6c), OneDrive not back (entry, program, process and autostart;
+    except when the owner decided to keep it), its folders still there (or the recorded exception from step 6e),
+    and, in a new screenshot of only the taskbar, no Edge, Store, Mail or Outlook pin and every other pin there. Also: the
     keyboard Slovak at the sign-in screen and in the session, removed remote access programs not back, and Copilot
     not back. Run `check` again and report `password expires` and the maximum password age, even when there is no
     limit.

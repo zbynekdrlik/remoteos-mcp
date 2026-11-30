@@ -59,7 +59,7 @@ def run(tmp_path):
     (("optimize",), "optimize.ps1", "optimize", ""), (("keyboard",), "keyboard.ps1", "keyboard", ""),
     (("background",), "background.ps1", "background", ""),
     (("background", "shop1"), "background.ps1", "background", "shop1"),
-    (("cleanup",), "cleanup.ps1", "cleanup", ""),
+    (("cleanup",), "cleanup.ps1", "cleanup", ""), (("onedrive",), "onedrive.ps1", "onedrive", ""),
     (("optimize", "https://app.example.test:443"), "optimize.ps1", "optimize", "https://app.example.test:443"),
     (("optimize", *SITES), "optimize.ps1", "optimize", " ".join(SITES)),
 ])
@@ -106,7 +106,8 @@ def test_the_scripts_start_bash_directly(name):
 
 
 @pytest.mark.parametrize("args", [
-    ("optimize",), ("optimize", *SITES), ("keyboard",), ("background", "x" * 15), ("cleanup",)])
+    ("optimize",), ("optimize", *SITES), ("keyboard",), ("background", "x" * 15), ("cleanup",),
+    ("onedrive",)])
 def test_the_whole_windows_command_fits_with_a_clear_margin(run, monkeypatch, args):
     # What Windows gets: the Shell tool's own argv, with the longest python.exe path that Windows supports
     folder = "C:\\Program Files\\"
@@ -203,7 +204,7 @@ def test_no_script_uses_the_folders_of_the_older_scripts():
 
 
 def test_only_the_shared_function_makes_folders_and_files():
-    for script in [SKILL / f"{name}.ps1" for name in ("keyboard", "background", "optimize", "cleanup")]:
+    for script in [SKILL / f"{name}.ps1" for name in ("keyboard", "background", "optimize", "cleanup", "onedrive")]:
         assert not re.search(r"CreateDirectory|Set-Acl|SetAccessControl|IO\.FileStream|WriteAll", script.read_text())
     library = (SKILL / "settings-lib.ps1").read_text()
     assert "Set-Acl" not in library
@@ -227,7 +228,7 @@ def test_the_skill_says_what_was_measured_about_spotlight():
     (), (MACHINE,), (MACHINE, "all"), (MACHINE, ""), (MACHINE, "keyboard", "x"), (MACHINE, "optimize", "x"),
     (MACHINE, "background", "'; calc; '"), (MACHINE, "background", "a b"), (MACHINE, "background", ""),
     (MACHINE, "background", "x" * 16), (MACHINE, "background", "a", "b"), (MACHINE, "background", "\u2019"),
-    (MACHINE, "cleanup", "x"), (MACHINE, "optimize", ""), (MACHINE, "optimize", "https://a.test"),
+    (MACHINE, "cleanup", "x"), (MACHINE, "onedrive", "x"), (MACHINE, "optimize", ""), (MACHINE, "optimize", "https://a.test"),
     (MACHINE, "optimize", "http://a.test:80"), (MACHINE, "optimize", "https://a.test:443/"),
     (MACHINE, "optimize", "https://[*.]a.test:443"), (MACHINE, "optimize", "https://*:443"),
     (MACHINE, "optimize", "https://a..test:443"), (MACHINE, "optimize", "https://a.test:0"),
@@ -245,12 +246,12 @@ def test_anything_else_is_refused_before_a_call(run, args):
 
 
 def test_the_background_is_never_part_of_another_choice():
-    for name in ("optimize.ps1", "keyboard.ps1", "cleanup.ps1", "settings-lib.ps1"):
+    for name in ("optimize.ps1", "keyboard.ps1", "cleanup.ps1", "onedrive.ps1", "settings-lib.ps1"):
         source = (SKILL / name).read_text()
         assert "SetWallpaper" not in source and "DesktopSpotlight" not in source, name
     assert "$ShopMode -cne 'background'" in (SKILL / "background.ps1").read_text()
     assert "$ShopMode -cne 'keyboard'" in (SKILL / "keyboard.ps1").read_text()
-    for name in ("optimize", "cleanup"):
+    for name in ("optimize", "cleanup", "onedrive"):
         assert f"$ShopMode -cne '{name}'" in (SKILL / f"{name}.ps1").read_text()
     assert not (SKILL / "desktop.ps1").exists()
 
@@ -281,7 +282,7 @@ def test_the_scheduled_tasks_are_read_and_changed_without_the_cmdlets():
     assert "New-Object -ComObject Schedule.Service" in (SKILL / "optimize.ps1").read_text()
 
 
-@pytest.mark.parametrize("name", ["optimize", "cleanup"])
+@pytest.mark.parametrize("name", ["optimize", "cleanup", "onedrive"])
 def test_the_windows_tests_fakes_share_no_variable_with_the_script(name):
     # Names ignore case: the library's $folders replaced a fake's $global:Folders (#148)
     tests = Path(__file__).resolve().parent.parent / "tests_windows" / f"test_shop_pc_{name}.py"
@@ -290,6 +291,121 @@ def test_the_windows_tests_fakes_share_no_variable_with_the_script(name):
     own = {one.lower() for one in re.findall(r"^\s*\$(?:script:)?(\w+)\s*\+?=", script, re.M)}
     own |= {one.lower() for one in re.findall(r"(?:foreach|for) \(\$(\w+)", script)}
     assert "folders" in own and fakes and not fakes & own
+
+
+@pytest.mark.parametrize("name", ["optimize", "keyboard", "background", "cleanup", "onedrive"])
+def test_no_script_replaces_a_variable_of_the_library(name):
+    # A new $folders would replace the library's list of open folder handles; $times may only be added to
+    own = re.findall(r"^\$(\w+) = ", (SKILL / "settings-lib.ps1").read_text(), re.M)
+    assert {"failed", "applyErrors", "seen", "made", "folders", "times"} <= set(own)
+    script = (SKILL / f"{name}.ps1").read_text()
+    changed = {one.lower() for one in re.findall(r"\$(?:script:)?(\w+)\s*=(?!=)", script)}
+    looped = {one.lower() for one in re.findall(r"foreach \(\$(\w+) in", script)}
+    preferences = {"erroractionpreference", "progresspreference"}
+    assert not (changed | looped) & ({one.lower() for one in own} - preferences)
+
+
+def _step(start: str, end: str) -> str:
+    text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
+    assert text.count(start) == 1
+    return text.split(start, 1)[1].split(end, 1)[0]
+
+
+def test_the_skill_stops_for_a_stored_password_and_has_one_narrow_exception():
+    step = _step("9. **The admin account's", "Ask for the CURRENT and the NEW password")
+    for word in ("`LogonType`", "1 or 6", "cannot be read", "approves a plan to update that task", "2 and 3",
+                 "still count in step 10", "Any other value is unknown",
+                 "Exception for a task that cannot be opened", "path privately", "its account is unknown",
+                 "stored password there could break", "for that PC and that entry", 'never "check complete"',
+                 "Never for a folder or list that cannot be read", "steps 11 to 14 stay open"):
+        assert word in step, word
+    old = _step("10. **Old accounts.**", "11. **Automatic sign-in**")
+    for word in ("also with an exception", '"not removed, check not complete"', "does not close step 10"):
+        assert word in old, word
+
+
+def test_the_skill_says_what_to_do_after_an_unknown_run_and_failed_tasks():
+    step = _step("6. **Optimization", "**Browser pop-ups.**")
+    for word in ("no run is left", "FIRST snapshot", "original values", "Only then run", "`times`",
+                 "fails again", "cannot be opened", "never restore", "old value was not saved", "Do not raise"):
+        assert word in step, word
+    assert step.index("no run is left") < step.index("FIRST snapshot") < step.index("Only then run")
+
+
+def test_onedrive_is_only_in_its_own_step_script_and_ok():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    checklist = text.split("## Checklist", 1)[1].split("## Steps", 1)[0]
+    assert re.search(r"^- \[ \] 6e\. .*owner's OK.* OneDrive", checklist, re.M)
+    assert "OneDrive" not in _step("**6c.", "**6d.") and "OneDrive" not in (SKILL / "cleanup.ps1").read_text()
+    step = _step("**6e. OneDrive.**", "7. **Copilot.**")
+    for word in ("own OK", "run-settings.sh <machine> onedrive", "UserEmail", "UserCID", "`cid`",
+                 "does not prove that nobody is signed in", "leftover `UserFolder`", "inside OneDrive", "for all users",
+                 "-2147219813", "exit code alone", "tray icon", "mouse", "keep OneDrive", "do not run",
+                 "No exception", "signature", "unexpected command", "the number of entries", "never clears",
+                 "only the setup file", "unknown user", "link or cloud folder", "another user's snapshot",
+                 "stays installed"):
+        assert word in step, word
+    text_lines = text.splitlines()
+    [start] = [n for n, line in enumerate(text_lines) if line.startswith("   **6e. OneDrive.**")]
+    assert text_lines[start - 1] == ""  # or it becomes part of the list above it
+    # A call that times out ends the whole process tree (run_child)
+    assert "can end the uninstaller partway" in step and "never stopped" not in step
+    recovery = step.split("can end the uninstaller partway", 1)[1]
+    order = [recovery.index(text) for text in (
+        "exit 3", "no run is left", "no `OneDriveSetup.exe` runs", "Do not stop", "Keep every file",
+        "run `onedrive` again", "finds the first snapshot itself", "only parts of OneDrive are left", "stays open")]
+    assert order == sorted(order)
+    after = _step("13. **After the restart.**", "14. **Background**")
+    assert "OneDrive not back" in after
+    router = (SKILL.parent.parent.parent / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "`onedrive.ps1`" in router and ".claude/rules/shop-pc-onedrive.md" in router
+    rules = (SKILL.parent.parent / "rules" / "shop-pc-onedrive.md").read_text(encoding="utf-8")
+    assert "onedrive.ps1" in rules.split("---")[1] and "test_shop_pc_onedrive.py" in rules.split("---")[1]
+
+
+def test_the_skill_says_how_each_open_onedrive_failure_can_end():
+    step = _step("**6e. OneDrive.**", "7. **Copilot.**")
+    parts = [step.index(text) for text in ("**(a) A folder difference", "**(b) Only partly removed",
+                                           "**(c) The first snapshot cannot be used")]
+    assert parts == sorted(parts)
+    end = step.index("**None of these hides")
+    difference, partly, unusable = step[parts[0]:parts[1]], step[parts[1]:parts[2]], step[parts[2]:end]
+    for word in ("only for that PC", "only `FAILED` line", "`removed OneDrive`", "privately", "`.changed`", "never OK",
+                 '"OneDrive removed, folder difference reviewed, owner\'s exception"'):
+        assert word in difference, word
+    for word in ("stays open", "repair plan", "approves", "checked"):
+        assert word in partly, word
+    for word in ("nothing can prove", "Keep every file", "new first snapshot", "separate", "more than one", "never OK"):
+        assert word in unusable, word
+    for word in ("bad signature", "unexpected command", "another user's snapshot", "stays open",
+                 "can be read and has no `user` or another one", "(c) does not apply"):
+        assert word in step[end:end + 700], word
+
+
+def test_the_skill_asks_about_onedrive_before_optimize_turns_its_autostart_off():
+    step = _step("6. **Optimization", "**Browser pop-ups.**")
+    question = step.index("BEFORE this step")
+    assert question < step.index("run-settings.sh <machine> optimize")
+    for word in ("autostart", "scheduled tasks", "stay usable", "no choice", "step 6 stays open"):
+        assert word in step[max(0, question - 400):question + 500], word
+
+
+def test_the_skill_keeps_outlook_unpins_it_and_lists_leftover_rules():
+    checklist = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("## Checklist", 1)[1].split("## Steps", 1)[0]
+    assert "Outlook" in checklist and "Outlook" in _step("**6c.", "**6d.")
+    assert "Outlook" in _step("**6d. Taskbar pins, by hand.**", "**6e. OneDrive.**")
+    assert "Outlook" in _step("13. **After the restart.**", "14. **Background**")
+    leftover = _step("**5a. Leftover remote access.**", "6. **Optimization")
+    assert "firewall rules of a program that was removed earlier" in leftover
+
+
+@pytest.mark.parametrize(("rc", "out", "code"), [(0, OK, 0), (1, FAILED, 1), (126, "", 3)])
+def test_the_wrapper_says_how_long_the_call_took(run, rc, out, code):
+    result, _ = run(MACHINE, "keyboard", rc=rc, out=out)
+    assert result.returncode == code
+    assert re.search(r"^info: the call started at \d\d:\d\d:\d\d \(this computer\) and took \d+ s$",
+                     result.stderr, re.M)
+    assert "info: the call" not in run(MACHINE, "wrong")[0].stderr
 
 
 def test_the_skill_proves_which_tasks_use_an_account_before_the_password_form():
@@ -325,7 +441,7 @@ def test_each_step_is_in_the_checklist_and_checked_after_the_restart():
     for word in ("removed apps", "kept apps", "Edge desktop shortcut", "taskbar", "screen-off", "screensaver",
                  "notifications"):
         assert word in after, word
-    for command in ("optimize", "keyboard", "background", "cleanup"):
+    for command in ("optimize", "keyboard", "background", "cleanup", "onedrive"):
         assert re.search(rf"run-settings\.sh <machine> {command}\b", text), command
 
 
@@ -335,7 +451,8 @@ Microsoft.Wallet Microsoft.Windows.DevHome Microsoft.WindowsFeedbackHub Microsof
 Microsoft.XboxApp Microsoft.XboxGameOverlay Microsoft.XboxGamingOverlay Microsoft.XboxIdentityProvider
 Microsoft.XboxSpeechToTextOverlay Microsoft.YourPhone Microsoft.ZuneMusic Microsoft.ZuneVideo""".split()
 KEPT = """Microsoft.WindowsCalculator Microsoft.Windows.Photos Microsoft.WindowsStore
-microsoft.windowscommunicationsapps Microsoft.Office.OneNote Microsoft.MicrosoftStickyNotes Microsoft.People""".split()
+microsoft.windowscommunicationsapps Microsoft.Office.OneNote Microsoft.MicrosoftStickyNotes Microsoft.People
+Microsoft.OutlookForWindows""".split()
 
 
 def _list(source: str, name: str) -> list[str]:
@@ -397,7 +514,7 @@ def test_the_taskbar_pins_are_never_changed_and_never_reported_as_ok():
         found = re.search(r"taskbarunpin|InvokeVerb|DoIt\(|LayoutModification|StartLayout", source, re.I)
         assert not found, script.name
     source = (SKILL / "cleanup.ps1").read_text()
-    assert "NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail)" in source
+    assert "NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail or Outlook)" in source
     step = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("**6c.", 1)[1].split("7. **Copilot.**", 1)[0]
     for word in ("NOT VERIFIED", "right-click", "Unpin from taskbar", "only the taskbar", "Zoom", "every other pin",
                  "owner's OK for that PC", "cannot be undone", "local data", "has no effect", "stay installed"):

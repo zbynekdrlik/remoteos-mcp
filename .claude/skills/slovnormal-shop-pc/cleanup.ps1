@@ -1,6 +1,6 @@
 # Shop PC, as the signed-in user: removes the listed preinstalled apps (for this user only) and the plain Edge
-# desktop shortcuts. Edge, Store and Mail stay installed. Removing an app can delete its data and no snapshot
-# brings it back, so it needs the owner's OK for that PC first. It never changes the taskbar pins.
+# desktop shortcuts. Edge, Store, Mail and the new Outlook stay installed. Removing an app can delete its data and
+# no snapshot brings it back, so it needs the owner's OK for that PC first. It never changes the taskbar pins.
 # Sent after settings-lib.ps1 (the contract) by run-settings.sh. ASCII only (Windows PowerShell 5.1).
 # The whole call has 180 s, and one that runs out loses its whole answer. So the time starts here, before the
 # package list (it can be slow), and no removal starts after 100 s: 80 s are left for one that has started,
@@ -17,7 +17,7 @@ $removeNames = @(
 $keepNames = @(
     'Microsoft.WindowsCalculator', 'Microsoft.Windows.Photos', 'Microsoft.WindowsStore',
     'microsoft.windowscommunicationsapps', 'Microsoft.Office.OneNote', 'Microsoft.MicrosoftStickyNotes',
-    'Microsoft.People'
+    'Microsoft.People', 'Microsoft.OutlookForWindows'
 )
 $shortcutName = 'Microsoft Edge.lnk'
 $taskband = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband'
@@ -51,13 +51,14 @@ function Get-ShortcutProblem([string]$Path) {
         Join-Path ([Environment]::GetFolderPath($root)) 'Microsoft\Edge\Application\msedge.exe'
     })
     if ($edge -notcontains $link.TargetPath) { return 'it opens another program, or is no shortcut' }
-    # A failed read of a COM property is only a $null, not "no arguments"
-    if ($null -eq $link.Arguments) { return 'its arguments could not be read' }
+    # A failed read of a COM property is only a $null, not "no arguments". Read once: what is checked is what was read.
+    $linkText = $link.Arguments
+    if ($null -eq $linkText) { return 'its arguments could not be read' }
     # Each of these at most once, in either order, and nothing else. No backslash: Windows reads \" as part of a value.
     # No %: the shell can expand %NAME% to something else when the shortcut is opened.
     $one = '--profile-directory=("[^"\\%]*"|[^\s"\\%]+)'
     $from = '--source-shortcut-location=desktop'
-    if ("$($link.Arguments)" -cnotmatch "^ *($one( +$from)?|$from( +$one)?)? *\z") { return 'it has other arguments' }
+    if ("$linkText" -cnotmatch "^ *($one( +$from)?|$from( +$one)?)? *\z") { return 'it has other arguments' }
     return ''
 }
 
@@ -187,5 +188,5 @@ foreach ($place in 'user', 'public') {
         elseif ($applyErrors.ContainsKey("Edge desktop shortcut ($place)")) { 'it is no longer there' }
     } $good
 }
-'NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail): left as they are. No supported way to unpin them can be checked. Do the manual step; the RESULT line says nothing about them.'
+'NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail or Outlook): left as they are. No supported way to unpin them can be checked. Do the manual step; the RESULT line says nothing about them.'
 Exit-WithResult
