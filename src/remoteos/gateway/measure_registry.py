@@ -16,9 +16,9 @@ window on time.
 - Each step below the root is opened relative to its parent folder with ``O_NOFOLLOW`` (no link is
   followed) and ``O_NONBLOCK`` (a FIFO or a leased file cannot make the open wait). A file must be a
   regular one and at most ``MAX_FILE_BYTES``.
-- All limits are per account, so one account cannot use up another's share. A file may have 1 MiB,
-  as in airuleset, which limits nothing else. The total and address limits are far above what its
-  commands write.
+- All limits are per account, and so is the number of accounts limited: no account can use up
+  another's share, and together they limit the memory and the work. A file may have 1 MiB, as in
+  airuleset, which limits nothing else. The other limits are far above real use (17 boxes on dev1).
 - Every value is checked. A bad file, or a bad box in ``boxes.json``, is ignored on its own, and
   ``read_registry`` never raises for what it finds.
 - Each problem is logged once (``ProblemLog``), under the account it belongs to. Its text never holds
@@ -37,6 +37,7 @@ elsewhere later. A box that the gateway knows under another address must declare
 from __future__ import annotations
 
 import ipaddress
+import itertools
 import json
 import logging
 import math
@@ -45,7 +46,7 @@ import re
 import stat
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,9 +56,10 @@ DEFAULT_MEASURE_ROOT = Path("/var/lib/airuleset/measure")
 
 MAX_FILE_BYTES = 1024 * 1024  # airuleset's own limit (its MAX_READ)
 MAX_ACCOUNT_BYTES = 4 * MAX_FILE_BYTES  # read from one account's files in one round
-MAX_ADDRESSES = 20_000  # per account, all its boxes together (checking them takes about 50 ms)
-MAX_ACCOUNTS = 256
-MAX_WINDOWS = 1024  # per account; a closed window's file stays, so about one per box
+MAX_BOXES = 500  # per account
+MAX_ADDRESSES = 500  # per account, all its boxes together
+MAX_ACCOUNTS = 64  # root makes their folders (24 on dev1)
+MAX_WINDOWS = 500  # per account; a closed window's file stays, so about one per box
 MAX_ENTRIES = 4 * MAX_WINDOWS  # names looked at in one folder, whatever they are
 MAX_PROBLEMS = 20  # logged per account (ProblemLog)
 PROBLEM_GONE_S = 3600.0  # a problem that comes back is logged again only after this long without it
@@ -76,19 +78,18 @@ class ProblemLog:
     def __init__(self, logger: logging.Logger, monotonic: Callable[[], float] = time.monotonic) -> None:
         self._logger = logger
         self._monotonic = monotonic
-        self._seen: dict[tuple[str, str, int], float] = {}
+        self._seen: dict[str, dict[tuple[str, int], float]] = {}  # per account, so its size never costs others
         self._lock = threading.Lock()
 
     def report(self, account: str, what: str, problem: str, level: int = logging.WARNING) -> None:
         with self._lock:
             now = self._monotonic()
-            self._seen = {key: at for key, at in self._seen.items() if now - at < PROBLEM_GONE_S}
-            key = (account, what, level)
-            if key not in self._seen and sum(seen[0] == account for seen in self._seen) >= MAX_PROBLEMS:
+            seen = {key: at for key, at in self._seen.get(account, {}).items() if now - at < PROBLEM_GONE_S}
+            self._seen[account] = seen
+            if (what, level) not in seen and len(seen) >= MAX_PROBLEMS:
                 what, problem = "more problems", "not logged one by one"
-                key = (account, what, level)
-            known = key in self._seen
-            self._seen[key] = now
+            known = (what, level) in seen
+            seen[what, level] = now
         if not known:
             self._logger.log(level, "measurement registry: %s: %s: %s", account, what, problem)
 
@@ -110,30 +111,24 @@ class MeasureRegistry:
     windows: tuple[Window, ...] = ()  # state "open"; the caller's clock says whether they still are
     boxes: dict[str, frozenset[str]] = field(init=False)  # box -> its addresses
     accounts_of: dict[str, frozenset[str]] = field(init=False)  # box -> who declares it
-    _boxes_at: dict[str, frozenset[str]] = field(init=False, repr=False, compare=False)
-    _windows_on: dict[str, tuple[Window, ...]] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "boxes", _grouped((box, address) for _, box, address in self.declared))
         object.__setattr__(self, "accounts_of", _grouped((box, account) for account, box, _ in self.declared))
-        object.__setattr__(self, "_boxes_at", _grouped((address, box) for _, box, address in self.declared))
-        windows: dict[str, tuple[Window, ...]] = {}
+
+    def windows_at(self, hosts: Set[str], latest: float = math.inf) -> dict[str, dict[str, Window]]:
+        """``host -> account -> window`` for *hosts* only (the machines'), so neither its size nor a
+        lookup depends on what others declare. Each account has one window per host, however many names
+        it declares for it: the one that ends last, without those that end after *latest*. The caller
+        compares its ``until``."""
+        found: dict[str, dict[str, Window]] = {}
         for window in self.windows:
-            windows[window.box] = (*windows.get(window.box, ()), window)
-        object.__setattr__(self, "_windows_on", windows)
-
-    def is_declared(self, address: str | None) -> bool:
-        return address in self._boxes_at
-
-    def holders(self, host: str | None, now: float, latest: float = math.inf) -> dict[str, Window]:
-        """Who holds the box at *host* at *now*: one window per account, the first by box name, so an
-        account that declares many names for one address still counts once. A window that ends after
-        *latest* does not count."""
-        found: dict[str, Window] = {}
-        for box in sorted(self._boxes_at.get(host or "", ())):
-            for window in self._windows_on.get(box, ()):
-                if now < window.until <= latest:
-                    found.setdefault(window.account, window)
+            if window.until > latest:
+                continue
+            for host in self.boxes.get(window.box, frozenset()) & hosts:  # the shorter one is gone through
+                at_host = found.setdefault(host, {})
+                if window.account not in at_host or at_host[window.account].until < window.until:
+                    at_host[window.account] = window
         return found
 
 
@@ -190,6 +185,7 @@ def match_boxes(registry: MeasureRegistry, urls: Mapping[str, str], problems: Pr
         for box, addresses in registry.boxes.items()
     }
     boxes_of = _grouped((name, box) for box, names in machines_of.items() for name in names)
+    shown = {name: _some(found) for name, found in boxes_of.items()}  # once: many boxes may share one
     matched = {}
     for box, names in machines_of.items():
         shared = sorted(name for name in names if len(boxes_of[name]) > 1)
@@ -202,7 +198,7 @@ def match_boxes(registry: MeasureRegistry, urls: Mapping[str, str], problems: Pr
         elif len(names) > 1:
             problem = f"configuration error, it matches several machines ({_some(names)})"
         else:
-            problem = f"configuration error, {shared[0]} also matches other boxes ({_some(boxes_of[shared[0]])})"
+            problem = f"configuration error, {shared[0]} also matches other boxes ({shown[shared[0]]})"
         for account in sorted(registry.accounts_of[box]):
             problems.report(account, f"box {box}", f"{problem}: it is not in the call counter", level)
     return matched
@@ -271,7 +267,9 @@ class _Account:
         if not isinstance(boxes, dict):
             raise _Bad('not {"boxes": {...}}')
         left = MAX_ADDRESSES
-        for box, spec in boxes.items():
+        if len(boxes) > MAX_BOXES:
+            self._problems.report(self.name, "boxes.json, the rest", f"ignored (more than {MAX_BOXES} boxes)")
+        for box, spec in itertools.islice(boxes.items(), MAX_BOXES):
             named = _NAME_RE.fullmatch(box)
             with self._ignoring(f"boxes.json, box {box}" if named else "boxes.json, a box"):
                 if not named:

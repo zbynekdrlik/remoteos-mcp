@@ -232,19 +232,6 @@ def build_kind(slug: str, status: dict, host: str) -> KindNotice | None:
     return _no_admin(machines, host)
 
 
-def build(machines: dict[str, dict], host: str, pending: list[list[str]] | None = None) -> dict[str, KindNotice]:
-    """The kind notices that are open in *machines* and *pending*, by slug."""
-    status = {"machines": machines, PENDING_KEY: pending}
-    made = (build_kind(slug, status, host) for slug in KINDS)
-    return {notice.slug: notice for notice in made if notice is not None}
-
-
-def open_slugs(machines: dict[str, dict], pending: list[list[str]] | None = None) -> set[str]:
-    """The kind slugs open in *machines*: a kind with at least one box; ``enroll-pending`` when a
-    registration waits."""
-    return open_in({"machines": machines, PENDING_KEY: pending})
-
-
 def open_in(status: dict) -> set[str]:
     """The kind slugs open in a final *status*."""
     open_now = {slug for slug in _OPEN if _boxes(slug, status)}

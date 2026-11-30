@@ -29,8 +29,9 @@ the window's own account is never flagged, even when another project makes it.
 - Counting uses the monotonic clock, so a clock jump changes nothing. Only ``updated`` (and a
   window's ``until``) is wall-clock time.
 - The file never claims more history than this process has. An old one is deleted first (it would
-  still look fresh), and nothing is written until that worked. The first one is written after a whole
-  period, and a clean stop deletes it. Only one process owns the file (``counter_file.py``).
+  still look fresh), and nothing is written until that worked. The first one is written when the
+  lock has been ours for a whole period, and a clean stop deletes it. Only the managed gateway writes it
+  (``counter_file.py``). Any other one only flags calls.
 - Without a finished registry read for ``STALE_S`` the file is not updated, so it becomes unknown.
 
 One task reads the registry and the manifest, and another writes the counter, both from the start on
@@ -53,7 +54,7 @@ import json
 import logging
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Container
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Protocol
@@ -64,6 +65,7 @@ from remoteos.gateway.manifest import ManifestError, load_manifest
 from remoteos.gateway.measure_registry import (
     MeasureRegistry,
     ProblemLog,
+    Window,
     current_account,
     machine_host,
     match_boxes,
@@ -127,10 +129,15 @@ class CallCounter:
 
         return end
 
-    def count(self, hosts: Iterable[str]) -> int:
-        """The requests active at any moment of the last period, at all of *hosts* together."""
+    def count(self, hosts: Container[str]) -> int:
+        """The requests active at any moment of the last period, at all of *hosts* together. Goes
+        through the addresses with calls, never through *hosts*: a box can declare very many."""
         self.prune()
-        return sum(self._running.get(host, 0) + len(self._ended.get(host, ())) for host in hosts)
+        return sum(
+            self._running.get(host, 0) + len(self._ended.get(host, ()))
+            for host in self._running.keys() | self._ended.keys()
+            if host in hosts
+        )
 
     def prune(self) -> None:
         for ended in self._ended.values():
@@ -160,8 +167,11 @@ class Measurement:
         period_s: int = PERIOD_S,
         write_s: float = WRITE_S,
         refresh_s: float = REFRESH_S,
+        write_counter: bool = False,
     ) -> None:
+        """*write_counter*: only for the managed gateway (``counter_file.py``)."""
         self.registry = MeasureRegistry()
+        self._windows: dict[str, dict[str, Window]] = {}  # machine host -> account -> window
         self._config = config
         self._root = Path(root)
         self._manifest_path = Path(manifest_path)
@@ -172,9 +182,12 @@ class Measurement:
         self._refresh_s = refresh_s
         self._problems = ProblemLog(logger, clock.monotonic)
         self._counter = CallCounter(period_s, clock.monotonic)
-        self._started = self._refreshed = clock.monotonic()
-        account = current_account()
-        self._file = CounterFile(self._root / account / COUNTER_NAME if account else None, self._problems)
+        self._refreshed = clock.monotonic()
+        self._locked_at: float | None = None  # our history for the counter starts here
+        self._file: CounterFile | None = None
+        if write_counter:
+            account = current_account()
+            self._file = CounterFile(self._root / account / COUNTER_NAME if account else None, self._problems)
         self._accounts: dict[str, str] = {}  # consumer -> account, from the manifest
         self._manifest_signature: object = object()  # never equal to a real one: the first read loads it
 
@@ -208,29 +221,33 @@ class Measurement:
         return self._accounts.get(consumer)
 
     def _flags(self, consumer: str | None, registry: Registry, host: str) -> list[dict[str, str]]:
-        holders = self.registry.holders(host, self._clock.time())
-        if not holders:
+        windows = self._windows.get(host)
+        if not windows:
             return []
+        now = self._clock.time()
         account = self.account_of(consumer, registry)
         kind = UNMAPPED if account is None else FOREIGN
         return [
             {"box": window.box, "account": holder, "kind": kind}
-            for holder, window in sorted(holders.items())
-            if holder != account
+            for holder, window in sorted(windows.items())
+            if holder != account and window.until > now
         ]
 
     # -- the registry and the manifest ---------------------------------------------------------
 
     async def refresh(self) -> None:
         """Read the registry and the manifest, in a thread: the event loop never waits for a file. A
-        missing or bad registry is a finished read, too."""
+        missing or bad registry is a finished read, too. The windows are looked up for the machines
+        known now: calls to a new machine are checked from the next read on."""
         begun = self._clock.monotonic()  # what a slow read brings is as old as its beginning
-        self.registry = await in_daemon_thread(self._read)
+        urls = [upstream.url for upstream in self._config.snapshot()[1].values()]
+        self.registry, self._windows = await in_daemon_thread(self._read, urls)
         self._refreshed = begun
 
-    def _read(self) -> MeasureRegistry:
+    def _read(self, urls: list[str]) -> tuple[MeasureRegistry, dict[str, dict[str, Window]]]:
         self._read_manifest()
-        return read_registry(self._root, self._problems)
+        registry = read_registry(self._root, self._problems)
+        return registry, registry.windows_at({machine_host(url) for url in urls})
 
     def _read_manifest(self) -> None:
         """A deleted manifest maps nobody. A broken one keeps the last good mapping, like the gateway's other files."""
@@ -255,12 +272,15 @@ class Measurement:
     # -- the counter file ----------------------------------------------------------------------
 
     async def write(self) -> None:
-        """Take the file over if it is free. Once this process has a whole period of history, write the
-        counter as it is now, unless what we know about the boxes is too old."""
-        if not await in_daemon_thread(self._file.take):
+        """Write the counter as it is now, once its lock has been ours for a whole period and the old
+        file is gone, unless what we know about the boxes is too old."""
+        if self._file is None:
             return
+        ready = await in_daemon_thread(self._file.take)
         now = self._clock.monotonic()
-        if now - self._started < self._period_s:
+        if self._locked_at is None and self._file.locked:
+            self._locked_at = now
+        if not ready or now - self._locked_at < self._period_s:
             return
         if now - self._refreshed > STALE_S:
             self._problems.report(
@@ -284,12 +304,17 @@ class Measurement:
         """Run both tasks. The start waits for neither, and the stop waits at most ``STOP_WAIT_S`` for
         them and as long again for the final delete. Each task waits for its own thread, so a file
         call that hangs costs one thread per task, never one per round."""
-        self._started = self._refreshed = self._clock.monotonic()
+        self._refreshed = self._clock.monotonic()
         stop = asyncio.Event()
-        tasks = [
-            asyncio.create_task(self._every(self._refresh_s, self.refresh, stop)),
-            asyncio.create_task(self._every(self._write_s, self.write, stop)),
-        ]
+        tasks = [asyncio.create_task(self._every(self._refresh_s, self.refresh, stop))]
+        if self._file is None:
+            logger.warning(
+                "no call counter: this gateway only flags calls. Only the managed one counts (serve --write-counter,"
+                " set by REMOTEOS_GATEWAY_WRITE_COUNTER=1 in deploy/remoteos-gateway.service)"
+            )
+        else:
+            logger.info("call counter: on")
+            tasks.append(asyncio.create_task(self._every(self._write_s, self.write, stop)))
         try:
             yield
         finally:
@@ -300,11 +325,12 @@ class Measurement:
             await asyncio.gather(*tasks, return_exceptions=True)
             if stuck:
                 logger.warning("measurement windows: %d task(s) still wait for a file, stopping anyway", len(stuck))
-            close = functools.partial(self._file.close, busy=bool(stuck))
-            try:
-                await asyncio.wait_for(in_daemon_thread(close), STOP_WAIT_S)
-            except asyncio.TimeoutError:
-                logger.warning("measurement windows: the call counter could not be deleted in time")
+            if self._file is not None:
+                close = functools.partial(self._file.close, busy=bool(stuck))
+                try:
+                    await asyncio.wait_for(in_daemon_thread(close), STOP_WAIT_S)
+                except Exception as exc:  # too slow, or no thread: never an error at the stop
+                    logger.warning("measurement windows: the call counter was not deleted (%s)", type(exc).__name__)
 
     async def _every(self, seconds: float, step: Callable[[], Awaitable[None]], stop: asyncio.Event) -> None:
         while not stop.is_set():

@@ -1,11 +1,19 @@
 """The call counter's file, and which process may write it (#151, ``measure.py``).
 
-Only ONE process owns the file. A second gateway (a manual ``serve`` on another port, or one that
-then finds its port taken) would delete it or fill it with its own zeros, and a busy box would look
-quiet. The owner holds a ``flock`` on ``.mcp-calls.lock`` next to the file. That path is the same for
-every process that would write this counter, whatever its ``$HOME``. The lock file is 0600 in a folder
-that only our account can write, so no other account can open or replace it. Anyone else never writes
-or deletes the counter. It tries again every round, so a restarted gateway takes over.
+Only the MANAGED gateway writes it (``serve --write-counter``, set in its systemd unit and off by
+default). Any other ``serve`` has no ``CounterFile`` at all. A second writer would fill the file with
+its own zeros, and a busy box would look quiet.
+
+The ``flock`` on ``.mcp-calls.lock`` next to the file guards against a second process with the
+setting, also one that then finds its port taken: uvicorn runs the start-up before it binds. The
+lock file is 0600 in a folder that only our account can write. **Never delete it:** another process
+could then lock a new file at the same path. So the owner compares the open file with the path
+before each write or delete, and stops for good when they differ.
+
+A process that finds the lock taken never tries again. It would get it when the owner restarts, while
+the owner handles the calls. The managed gateway needs no second try: systemd starts it only after
+the old process has ended, and that released the lock. If it ever does lose, the log says so and the
+count stays unknown until its next restart.
 
 Every call here may hang (a broken disk), so callers use ``bounded`` threads. A stuck thread cannot
 be stopped and may finish after the stop:
@@ -44,26 +52,30 @@ class CounterFile:
         self._closed = False
         self._lock_fd: int | None = None
         self._ready = False
+        self._given_up = False  # another process has the lock, or ours is not the file at the path any more
+
+    @property
+    def locked(self) -> bool:
+        return self._lock_fd is not None and not self._given_up
 
     def take(self) -> bool:
-        """Is the file ours, with nothing left of an older one? Tries when it is not (yet)."""
-        if self._ready:
-            return True
+        """Is the file ours, with nothing left of an older one? Tries again after an error (a missing
+        folder, a failed delete), but never when another process has the lock."""
+        if self._ready or self._given_up:
+            return self._ready
         try:
             if self._path is None:
                 raise OSError(None, "this process has no account name")
             if not self._path.parent.is_dir():  # airuleset makes these folders, never we
                 raise OSError(None, "its folder does not exist")
-            if self._lock_fd is None and not self._lock(str(self._path.with_name(LOCK_NAME))):
-                self._problems.report(
-                    "gateway", "the call counter", "another gateway process writes it; this one still flags calls"
-                )
+            if self._lock_fd is None and not self._lock():
+                self._give_up("another gateway process writes it, so this one never will (it still flags calls)")
                 return False
         except OSError as exc:
             self._cannot_write(exc)
             return False
         with self._guard:
-            self._ready = not self._closed and self._delete()
+            self._ready = not self._closed and self._still_ours() and self._delete()
         return self._ready
 
     def write(self, data: bytes) -> None:
@@ -73,7 +85,7 @@ class CounterFile:
         try:
             atomic_write(str(self._path), data, mode=COUNTER_MODE, replace=self._replace)
         except _Closed:
-            pass  # the stop was faster; atomic_write removed its temp file
+            pass  # stopped, or not ours any more; atomic_write removed its temp file
         except OSError as exc:
             self._cannot_write(exc)
 
@@ -82,18 +94,18 @@ class CounterFile:
         working on it, so the lock is kept until this process ends."""
         self._closed = True
         with self._guard:
-            if self._ready:
+            if self._ready and self._still_ours():
                 self._delete()
             self._ready = False
         if self._lock_fd is not None and not busy:
             os.close(self._lock_fd)
             self._lock_fd = None
 
-    def _lock(self, path: str) -> bool:
+    def _lock(self) -> bool:
         import fcntl  # POSIX only; imported here so Windows can still import this module
 
         flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-        fd = os.open(path, flags, PRIVATE_FILE_MODE)
+        fd = os.open(self._lock_path(), flags, PRIVATE_FILE_MODE)
         try:
             os.fchmod(fd, PRIVATE_FILE_MODE)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -108,9 +120,30 @@ class CounterFile:
 
     def _replace(self, temp: str, target: str) -> None:
         with self._guard:
-            if self._closed:
+            if self._closed or not self._still_ours():
                 raise _Closed
             os.replace(temp, target)
+
+    def _lock_path(self) -> str:
+        return str(self._path.with_name(LOCK_NAME))
+
+    def _still_ours(self) -> bool:
+        """Is the file we locked still the one at the path? If not, another process may own the counter."""
+        if self._given_up:
+            return False
+        ours = os.fstat(self._lock_fd)
+        try:
+            there = os.lstat(self._lock_path())
+        except OSError:
+            there = None
+        if there is not None and (there.st_dev, there.st_ino) == (ours.st_dev, ours.st_ino):
+            return True
+        self._give_up("its lock file was deleted or replaced, so it is not written until the next restart")
+        return False
+
+    def _give_up(self, why: str) -> None:
+        self._given_up, self._ready = True, False
+        self._problems.report("gateway", "the call counter", why, logging.ERROR)
 
     def _delete(self) -> bool:
         try:

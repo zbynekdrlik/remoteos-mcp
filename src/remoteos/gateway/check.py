@@ -145,16 +145,29 @@ def hold_machines(entries: dict[str, MachineEntry], root: Path | None, moment: _
                 problems.report(
                     window.account, f"window {window.box}", "it ends in more than 12 h, so it does not stop the check"
                 )
+        repair_hosts = {name: _ssh_host(entry) for name, entry in entries.items() if entry.repair is not None}
+        hosts = {machine_host(entry.url) for entry in entries.values()} | set(repair_hosts.values())
+        held_hosts = {
+            host: {account: window for account, window in windows.items() if window.until > now}
+            for host, windows in registry.windows_at(hosts, latest).items()
+        }
         held = {}
         for name, entry in sorted(entries.items()):
-            holders = registry.holders(machine_host(entry.url), now, latest)
+            holders = held_hosts.get(machine_host(entry.url))
             if holders:
                 held[name] = [{"box": w.box, "account": account} for account, w in sorted(holders.items())]
                 logger.info("check: %s is skipped, not contacted: %s", name, describe_hold(held[name]))
+        # A repair could log in to a held box when its ssh host is one (its address or its name). An
+        # unknown host may be another name of one (an alias in the ssh config), so while any window is
+        # open only a declared box or the machine's own url host is safe.
+        open_boxes = {window.box for window in registry.windows if now < window.until <= latest}
+        declared = {address for _, _, address in registry.declared} | set(registry.boxes)
         no_repair = frozenset(
             name
-            for name, entry in entries.items()
-            if name not in held and entry.repair is not None and _repair_held(entry, registry, now, latest)
+            for name, host in repair_hosts.items()
+            if host in open_boxes
+            or held_hosts.get(host)
+            or (open_boxes and host not in declared and host != machine_host(entries[name].url))
         )
         return Holds(held, no_repair)
     except Exception as exc:
@@ -163,16 +176,8 @@ def hold_machines(entries: dict[str, MachineEntry], root: Path | None, moment: _
         return Holds()
 
 
-def _repair_held(entry: MachineEntry, registry: MeasureRegistry, now: float, latest: float) -> bool:
-    """Could this repair log in to a held box? Yes when its ssh host is one (its address or its name).
-    An unknown host may be another name of a held box (an alias in the ssh config), so while any window
-    is open only a declared box or the machine's own url host is safe."""
-    host = normalize_address(entry.repair.ssh.rpartition("@")[2])
-    open_boxes = {window.box for window in registry.windows if now < window.until <= latest}
-    if host in open_boxes or registry.holders(host, now, latest):
-        return True
-    known = host in registry.boxes or host == machine_host(entry.url) or registry.is_declared(host)
-    return bool(open_boxes) and not known
+def _ssh_host(entry: MachineEntry) -> str | None:
+    return normalize_address(entry.repair.ssh.rpartition("@")[2])
 
 
 def describe_hold(held: list[dict[str, str]]) -> str:

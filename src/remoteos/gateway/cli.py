@@ -163,8 +163,14 @@ def main(
     default=socket.gethostname,
     help="This host as projects.toml spells it: only a project here has an account in the registry (#151).",
 )
+@click.option(
+    "--write-counter",
+    is_flag=True,
+    envvar="REMOTEOS_GATEWAY_WRITE_COUNTER",
+    help="Write the call counter (#151). Only for the managed gateway: its systemd unit sets this.",
+)
 @click.pass_obj
-def serve(paths: _Paths, host: str, port: int, log_level: str, local_host: str) -> None:
+def serve(paths: _Paths, host: str, port: int, log_level: str, local_host: str, write_counter: bool) -> None:
     """Run the gateway (foreground; the user systemd unit runs this)."""
     check_bind_host(host)
     logging.basicConfig(
@@ -196,7 +202,11 @@ def serve(paths: _Paths, host: str, port: int, log_level: str, local_host: str) 
         log.error("refusing to start: %s", exc)
         raise click.ClickException(f"refusing to start: {exc}") from exc
     measurement = Measurement(
-        config, paths.measure_root, manifest_path=paths.manifest, local_host=local_host
+        config,
+        paths.measure_root,
+        manifest_path=paths.manifest,
+        local_host=local_host,
+        write_counter=write_counter,
     )
     app = create_app(config, AccessLog(paths.access_log), measurement=measurement)
     uvicorn.run(

@@ -29,6 +29,10 @@ StartLimitIntervalSec=0
 Type=simple
 # Binds 100.104.8.125:8796 (dev1's tailscale address) by default. It refuses 0.0.0.0 / ::.
 ExecStart=%h/.local/share/remoteos-gateway/venv/bin/remoteos-gateway serve
+# Only this managed gateway writes the call counter for airuleset's preflight (#151). Without this
+# line there is no counter, and the log says so at the start. A variable and not an option: an older
+# release ignores it, so a rollback still starts. Never set it for a serve started by hand.
+Environment=REMOTEOS_GATEWAY_WRITE_COUNTER=1
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=5
