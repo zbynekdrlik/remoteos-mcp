@@ -257,6 +257,24 @@ def test_a_folder_where_a_file_should_be_is_a_problem_of_that_account_only(measu
     assert "evil" in caplog.text
 
 
+def test_bad_files_leave_no_open_file_behind(measure, problems):
+    """The gateway reads every few seconds for months: one leaked descriptor per read stops it."""
+    _good(measure)
+    evil = measure.account("evil")
+    (evil / "boxes.json").mkdir()
+    (evil / "windows").mkdir()
+    (evil / "windows" / "rig-a.json").mkdir()
+    os.mkfifo(evil / "windows" / "rig-b.json")
+    (evil / "windows" / "rig-c.json").write_text("{")
+    (evil / "windows" / "rig-d.json").symlink_to("/dev/null")
+    before = len(os.listdir("/proc/self/fd"))
+
+    for _ in range(5):
+        read_registry(measure.root, problems)
+
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
 def test_an_unreadable_file_is_a_problem_of_that_file_only(measure, problems, caplog):
     _good(measure)
     measure.window("evil", "rig-a", NOW + 60).chmod(0)
