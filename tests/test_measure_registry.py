@@ -6,7 +6,6 @@ followed or waited for, and each problem is logged once, without a value from th
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import threading
@@ -15,7 +14,13 @@ import pytest
 from measure_harness import DECISION, Clock, MeasureDir
 
 from remoteos.gateway import measure_registry
-from remoteos.gateway.measure_registry import ProblemLog, machine_host, match_boxes, read_registry
+from remoteos.gateway.measure_registry import (
+    MeasureRegistry,
+    ProblemLog,
+    machine_host,
+    match_boxes,
+    read_registry,
+)
 
 BOX_IP = "192.0.2.10"
 NOW = 1_800_000_000.0
@@ -181,28 +186,8 @@ def test_a_bad_window_file_is_ignored_alone_and_logged_once(measure, problems, c
     assert "99999999999" not in caplog.text and DECISION not in caplog.text
 
 
-@pytest.mark.parametrize(
-    "content",
-    [
-        "{",
-        "[]",
-        '{"boxes": []}',
-        '{"boxes": {"rig-x": []}}',
-        '{"boxes": {"rig-x": {"owner": "p"}}}',
-        '{"boxes": {"rig-x": {"addresses": "192.0.2.66"}}}',
-        '{"boxes": {"rig-x": {"addresses": []}}}',
-        '{"boxes": {"rig-x": {"addresses": [192]}}}',
-        '{"boxes": {"rig-x": {"addresses": [""]}}}',
-        '{"boxes": {"rig-x": {"addresses": ["192.0.2.66 "]}}}',
-        '{"boxes": {"rig-x": {"addresses": ["192.0.2.66\\n"]}}}',
-        '{"boxes": {"rig-x": {"addresses": ["\\ud800"]}}}',
-        '{"boxes": {"Rig\\nX": {"addresses": ["192.0.2.66"]}}}',
-        '{"boxes": {"rig-x\\n": {"addresses": ["192.0.2.66"]}}}',
-        json.dumps({"boxes": {"rig-x": {"addresses": [f"192.0.2.{i}" for i in range(200)]}}}),
-        json.dumps({"boxes": {f"rig-{i}": {"addresses": ["192.0.2.66"]} for i in range(600)}}),
-    ],
-)
-def test_a_bad_boxes_file_is_ignored_alone_and_logged_once(measure, problems, caplog, content):
+@pytest.mark.parametrize("content", ["{", "[]", '{"boxes": []}', '{"other": {}}', " " * 2_000_000 + '{"boxes": {}}'])
+def test_a_boxes_file_that_cannot_be_read_is_ignored_alone_and_logged_once(measure, problems, caplog, content):
     _good(measure)
     measure.declare("evil", {}).write_text(content, encoding="utf-8")
 
@@ -213,7 +198,76 @@ def test_a_bad_boxes_file_is_ignored_alone_and_logged_once(measure, problems, ca
     assert _holders(registry) == {"good": "rig-a"}
     [record] = caplog.records
     assert "evil" in record.getMessage() and "boxes.json" in record.getMessage()
-    assert "192.0.2" not in caplog.text  # never an address
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        '"rig-x": []',
+        '"rig-x": {"owner": "p"}',
+        '"rig-x": {"addresses": "192.0.2.66"}',
+        '"rig-x": {"addresses": []}',
+        '"rig-x": {"addresses": [192]}',
+        '"rig-x": {"addresses": ["192.0.2.65", ""]}',
+        '"rig-x": {"addresses": ["192.0.2.66 "]}',
+        '"rig-x": {"addresses": ["192.0.2.66\\n"]}',
+        '"rig-x": {"addresses": ["\\ud800"]}',
+        '"Rig\\nX": {"addresses": ["192.0.2.66"]}',
+        '"rig-x\\n": {"addresses": ["192.0.2.66"]}',
+    ],
+)
+def test_a_bad_box_costs_only_itself_and_is_logged_once(measure, problems, caplog, bad):
+    """A window on a good box of the same file must still be seen."""
+    path = measure.declare("alpha", {})
+    path.write_text('{"boxes": {%s, "rig-a": {"addresses": ["192.0.2.10"]}}}' % bad, encoding="utf-8")
+    measure.window("alpha", "rig-a", NOW + 60)
+
+    for _ in range(3):
+        registry = _read(measure, problems)
+
+    assert registry.boxes == {"rig-a": frozenset({BOX_IP})}
+    assert _holders(registry) == {"alpha": "rig-a"}
+    [record] = caplog.records
+    assert "alpha" in record.getMessage() and "boxes.json" in record.getMessage()
+    assert "192.0.2" not in caplog.text and "\n" not in record.getMessage()
+
+
+def test_files_airuleset_accepts_are_accepted(measure, problems, caplog):
+    """airuleset limits a file to 1 MiB, and neither the boxes nor the addresses of one box."""
+    many = {f"rig-{i}": [f"box-{i}.example"] for i in range(1000)}
+    measure.declare("alpha", {"rig-a": [BOX_IP, *(f"alias-{i}.example" for i in range(500))], **many})
+    measure.window("alpha", "rig-a", NOW + 60, accept="why " * 100_000)
+    for name in many:
+        measure.window("alpha", name, NOW - 60, state="closed")
+
+    registry = _read(measure, problems)
+
+    assert len(registry.boxes) == 1001 and len(registry.boxes["rig-a"]) == 501
+    assert _holders(registry) == {"alpha": "rig-a"}
+    assert caplog.text == ""
+
+
+def test_a_box_past_the_address_limit_costs_only_itself(measure, problems, caplog, monkeypatch):
+    monkeypatch.setattr(measure_registry, "MAX_ADDRESSES", 5)
+    measure.declare("alpha", {"big": [f"192.0.2.{i}" for i in range(6)], "rig-a": [BOX_IP]})
+    measure.declare("beta", {"rig-b": [f"192.0.2.{i}" for i in range(20, 25)]})
+
+    assert set(_read(measure, problems).boxes) == {"rig-a", "rig-b"}
+    [record] = caplog.records
+    assert "alpha" in record.getMessage() and "big" in record.getMessage()
+
+
+def test_the_bytes_read_are_limited_per_account(measure, problems, caplog, monkeypatch):
+    monkeypatch.setattr(measure_registry, "MAX_ACCOUNT_BYTES", 3000)
+    for i in range(5):
+        measure.window("evil", f"rig-{i}", NOW + 60, accept="x" * 1000)
+    _good(measure)
+
+    registry = _read(measure, problems)
+
+    assert [w.box for w in registry.windows if w.account == "evil"] == ["rig-0", "rig-1"]
+    assert _holders(registry) == {"good": "rig-a"}
+    assert "evil" in caplog.text and "rig-2.json" in caplog.text
 
 
 def test_a_fifo_never_blocks(measure, problems, caplog):
@@ -322,22 +376,30 @@ def test_names_that_are_no_account_or_box_are_ignored(measure, problems, caplog)
 def test_a_problem_that_flaps_is_not_logged_again_until_it_was_gone_for_an_hour(caplog):
     clock = Clock()
     log = ProblemLog(logger, monotonic=clock.monotonic)
-    for _ in range(5):
-        log.report("evil", "boxes.json is not valid JSON")
+    for reason in ("not valid JSON", "not a regular file") * 3:  # one key per file, whatever the reason
+        log.report("evil", "boxes.json", reason)
         clock.pass_time(1800)  # there again and again, never gone for an hour
     assert len(caplog.records) == 1
 
     clock.pass_time(3600)
-    log.report("evil", "boxes.json is not valid JSON")
+    log.report("evil", "boxes.json", "not valid JSON")
     assert len(caplog.records) == 2
+
+
+def test_a_note_about_a_box_does_not_hide_a_later_error_about_it(caplog):
+    caplog.set_level("INFO", logger="remoteos")
+    log = ProblemLog(logger)
+    log.report("alpha", "box rig-a", "matches no machine", logging.INFO)
+    log.report("alpha", "box rig-a", "matches several machines", logging.ERROR)
+    assert [r.levelno for r in caplog.records] == [logging.INFO, logging.ERROR]
 
 
 def test_one_account_cannot_flood_the_log_or_hide_another_accounts_problem(caplog):
     log = ProblemLog(logger)
     for i in range(500):
-        log.report("evil", f"windows/rig-{i}.json is not valid JSON")
+        log.report("evil", f"windows/rig-{i}.json", "not valid JSON")
     flooded = len(caplog.records)
-    log.report("other", "boxes.json is not valid JSON")
+    log.report("other", "boxes.json", "not valid JSON")
 
     assert flooded <= measure_registry.MAX_PROBLEMS + 1
     assert len(caplog.records) == flooded + 1
@@ -362,24 +424,38 @@ def test_machine_host_is_normalised_like_a_declared_address(url, host):
     assert machine_host(url) == host
 
 
-def test_many_double_matches_do_not_hide_another_machines_error(problems, caplog):
-    urls = {"win-a": "http://192.0.2.1:8092/mcp", "win-b": "http://192.0.2.2:8092/mcp"}
-    for i in range(100):  # one account renames its alias again and again
-        match_boxes({"rig-a": frozenset({"192.0.2.1"}), f"alias-{i}": frozenset({"192.0.2.1"})}, urls, problems)
-    match_boxes({"rig-b": frozenset({"192.0.2.2"}), "other": frozenset({"192.0.2.2"})}, urls, problems)
+def _registry(**accounts):
+    """``alpha={"rig-a": ["192.0.2.1"]}``: what each account declares."""
+    pairs = [(account, box, address) for account, boxes in accounts.items() for box, found in boxes.items()
+             for address in found]
+    return MeasureRegistry(tuple(pairs))
 
-    assert len(caplog.records) <= measure_registry.MAX_PROBLEMS + 2
-    assert "win-b" in caplog.records[-1].getMessage()
+
+@pytest.mark.parametrize("flood", ["unmatched", "several machines", "several boxes"])
+def test_one_accounts_boxes_never_hide_another_accounts_match_problem(problems, caplog, flood):
+    urls = {"win-a": "http://192.0.2.1:8092/mcp", "win-b": "http://192.0.2.2:8092/mcp",
+            "win-c": "http://192.0.2.3:8092/mcp"}
+    addresses = {"unmatched": ["192.0.2.99"], "several machines": ["192.0.2.1", "192.0.2.3"],
+                 "several boxes": ["192.0.2.1"]}[flood]
+    for i in range(50):
+        evil = {f"junk-{i}-{n}": addresses for n in range(10)}
+        match_boxes(_registry(evil=evil), urls, problems)
+    assert len(caplog.records) <= 2 * (measure_registry.MAX_PROBLEMS + 1)
+    caplog.clear()
+    good = {"lost": ["192.0.2.98"], "two": ["192.0.2.2", "192.0.2.3"], "name-a": ["192.0.2.1"],
+            "name-b": ["192.0.2.1"]}
+    match_boxes(_registry(good=good), urls, problems)
+
+    text = "\n".join(r.getMessage() for r in caplog.records if " good: " in r.getMessage())
+    assert all(f"box {box}" in text for box in good)
 
 
 def test_only_a_one_to_one_match_counts_and_the_rest_is_a_configuration_error(problems, caplog):
-    boxes = {
-        "rig-one": frozenset({"192.0.2.1", "192.0.2.101"}),
-        "rig-none": frozenset({"192.0.2.2"}),
-        "rig-twice": frozenset({"192.0.2.3", "192.0.2.4"}),
-        "alias-a": frozenset({"192.0.2.5"}),
-        "alias-b": frozenset({"192.0.2.5"}),
-    }
+    registry = _registry(
+        alpha={"rig-one": ["192.0.2.1", "192.0.2.101"], "rig-none": ["192.0.2.2"],
+               "rig-twice": ["192.0.2.3", "192.0.2.4"], "alias-a": ["192.0.2.5"]},
+        beta={"alias-b": ["192.0.2.5"]},
+    )
     urls = {
         "win-one": "http://192.0.2.1:8092/mcp",
         "win-three": "http://192.0.2.3:8092/mcp",
@@ -388,11 +464,13 @@ def test_only_a_one_to_one_match_counts_and_the_rest_is_a_configuration_error(pr
         "win-elsewhere": "http://192.0.2.9:8092/mcp",
     }
     for _ in range(3):
-        assert match_boxes(boxes, urls, problems) == {"rig-one": "win-one"}
+        assert match_boxes(registry, urls, problems) == {"rig-one": "win-one"}
 
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-    assert len(errors) == 2
-    assert any("win-five" in e and "alias-a" in e and "alias-b" in e for e in errors)
+    assert len(errors) == 3
+    for account, box in (("alpha", "alias-a"), ("beta", "alias-b")):  # each under its own account
+        [error] = [e for e in errors if f" {account}: box {box}" in e]
+        assert all(name in error for name in ("win-five", "alias-a", "alias-b"))
     assert any("rig-twice" in e and "win-three" in e and "win-four" in e for e in errors)
     [unmatched] = [r.getMessage() for r in caplog.records if r.levelno < logging.ERROR]
     assert "rig-none" in unmatched
