@@ -292,6 +292,61 @@ def test_the_windows_tests_fakes_share_no_variable_with_the_script(name):
     assert "folders" in own and fakes and not fakes & own
 
 
+def _step(start: str, end: str) -> str:
+    text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
+    assert text.count(start) == 1
+    return text.split(start, 1)[1].split(end, 1)[0]
+
+
+def test_the_skill_stops_for_a_stored_password_and_has_one_narrow_exception():
+    step = _step("9. **The admin account's", "Ask for the CURRENT and the NEW password")
+    for word in ("`LogonType`", "1 or 6", "cannot be read", "approves a plan to update that task", "2 and 3",
+                 "still count in step 10", "Any other value is unknown",
+                 "Exception for a task that cannot be opened", "path privately", "its account is unknown",
+                 "stored password there could break", "for that PC and that entry", 'never "check complete"',
+                 "Never for a folder or list that cannot be read", "steps 11 to 14 stay open"):
+        assert word in step, word
+    old = _step("10. **Old accounts.**", "11. **Automatic sign-in**")
+    for word in ("also with an exception", '"not removed, check not complete"', "does not close step 10"):
+        assert word in old, word
+
+
+def test_the_skill_says_what_to_do_after_an_unknown_run_and_failed_tasks():
+    step = _step("6. **Optimization", "**Browser pop-ups.**")
+    for word in ("no run is left", "FIRST snapshot", "original values", "Only then run", "`times`",
+                 "fails again", "cannot be opened", "never restore", "old value was not saved", "Do not raise"):
+        assert word in step, word
+    assert step.index("no run is left") < step.index("FIRST snapshot") < step.index("Only then run")
+
+
+def test_the_skill_and_the_script_agree_about_onedrive_and_outlook():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    checklist = text.split("## Checklist", 1)[1].split("## Steps", 1)[0]
+    assert "OneDrive uninstalled" in checklist and "Outlook" in checklist
+    step = _step("**6c.", "**6d.")
+    for word in ("**OneDrive.**", "UserEmail", "UserCID", "leftover `UserFolder`", "inside OneDrive",
+                 "for all users", "-2147219813", "exit code alone", "tray icon", "mouse",
+                 "`so it was not uninstalled: ask the owner`", "Outlook", "never stopped", "150"):
+        assert word in step, word
+    assert "Outlook" in _step("**6d. Taskbar pins, by hand.**", "7. **Copilot.**")
+    after = _step("13. **After the restart.**", "14. **Background**")
+    assert "OneDrive not back" in after and "Outlook" in after
+    source = (SKILL / "cleanup.ps1").read_text()
+    assert "so it was not uninstalled: ask the owner" in source and "TotalSeconds" in source
+    assert "OneDrive" not in " ".join(REMOVED + KEPT)
+    leftover = _step("**5a. Leftover remote access.**", "6. **Optimization")
+    assert "firewall rules of a program that was removed earlier" in leftover
+
+
+@pytest.mark.parametrize(("rc", "out", "code"), [(0, OK, 0), (1, FAILED, 1), (126, "", 3)])
+def test_the_wrapper_says_how_long_the_call_took(run, rc, out, code):
+    result, _ = run(MACHINE, "keyboard", rc=rc, out=out)
+    assert result.returncode == code
+    assert re.search(r"^info: the call started at \d\d:\d\d:\d\d \(this computer\) and took \d+ s$",
+                     result.stderr, re.M)
+    assert "info: the call" not in run(MACHINE, "wrong")[0].stderr
+
+
 def test_the_skill_proves_which_tasks_use_an_account_before_the_password_form():
     text = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
     step = text.split("9. **The admin account's", 1)[1].split("10. **Old accounts.**", 1)[0]
@@ -335,7 +390,8 @@ Microsoft.Wallet Microsoft.Windows.DevHome Microsoft.WindowsFeedbackHub Microsof
 Microsoft.XboxApp Microsoft.XboxGameOverlay Microsoft.XboxGamingOverlay Microsoft.XboxIdentityProvider
 Microsoft.XboxSpeechToTextOverlay Microsoft.YourPhone Microsoft.ZuneMusic Microsoft.ZuneVideo""".split()
 KEPT = """Microsoft.WindowsCalculator Microsoft.Windows.Photos Microsoft.WindowsStore
-microsoft.windowscommunicationsapps Microsoft.Office.OneNote Microsoft.MicrosoftStickyNotes Microsoft.People""".split()
+microsoft.windowscommunicationsapps Microsoft.Office.OneNote Microsoft.MicrosoftStickyNotes Microsoft.People
+Microsoft.OutlookForWindows""".split()
 
 
 def _list(source: str, name: str) -> list[str]:
@@ -397,7 +453,7 @@ def test_the_taskbar_pins_are_never_changed_and_never_reported_as_ok():
         found = re.search(r"taskbarunpin|InvokeVerb|DoIt\(|LayoutModification|StartLayout", source, re.I)
         assert not found, script.name
     source = (SKILL / "cleanup.ps1").read_text()
-    assert "NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail)" in source
+    assert "NOT VERIFIED taskbar pins (Edge, Microsoft Store, Mail or Outlook)" in source
     step = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("**6c.", 1)[1].split("7. **Copilot.**", 1)[0]
     for word in ("NOT VERIFIED", "right-click", "Unpin from taskbar", "only the taskbar", "Zoom", "every other pin",
                  "owner's OK for that PC", "cannot be undone", "local data", "has no effect", "stay installed"):
