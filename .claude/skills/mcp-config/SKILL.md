@@ -45,12 +45,14 @@ byte-equal. Edit those by hand as before.
 
 A session's 401 / `AUTH_HEADER_REJECTED` has TWO causes since #51. Tell them apart first, on dev1,
 with `remoteos-gateway log --tail 20` (NO `--consumer`: a refused token has no consumer, so its
-line shows consumer `-` and a `--consumer` filter would hide it), and find the machine's line:
+line shows consumer `-` and a `--consumer` filter would hide it), and find the machine's line.
+A status record with `skipped` is OLD (see "Which machines work?" below): its `ok` or `401` is no
+proof of how the machine is now, so go by the log's outcome alone.
 
-- outcome `upstream_denied` (and `machines-status.json` says `401` for that machine): the
+- outcome `upstream_denied` (and `machines-status.json` says `401` for that machine, without `skipped`): the
   MACHINE key is stale → `machine set-key`.
 - outcome `denied_unknown_token` (consumer `-`; `machines-status.json` says the machine is
-  `ok`): the PROJECT token is not registered (revoked, `--prune`d, a restored old config) →
+  `ok`, without `skipped`): the PROJECT token is not registered (revoked, `--prune`d, a restored old config) →
   `remoteos-gateway sync-configs` (it mints and registers a new one; the session then needs one
   restart).
 
@@ -62,7 +64,7 @@ line shows consumer `-` and a `--consumer` filter would hide it), and find the m
 | A brand-new machine | `remoteos-gateway machine set-key <machine> --url http://<box>:8092/mcp` (key on stdin, it is probed), then the line above. |
 | A new project | One `[projects.<name>]` table, then `remoteos-gateway sync-configs`, then `link-mcp.sh <project>` (below). |
 | What would change? | `remoteos-gateway sync-configs --dry-run`: every key and token is masked. |
-| Which machines work? | `~/.local/state/remoteos-gateway/machines-status.json`, written every 10 min by `remoteos-gateway check`. Each change is announced once. |
+| Which machines work? | `~/.local/state/remoteos-gateway/machines-status.json`, written every 10 min by `remoteos-gateway check`. Each change is announced once. A record with `skipped` is OLD: the box is in a measurement window and was not contacted (#151), so its state is from an earlier check. A box that was never checked may have no record at all. `skipped_since` says since when a machine has had no real check. |
 
 Claude Code reads `.mcp.json` only at session start. A session started BEFORE `sync-configs`
 changed its project's config (the first migration, an added or removed machine, a new token)

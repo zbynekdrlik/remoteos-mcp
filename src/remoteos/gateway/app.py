@@ -24,6 +24,9 @@ Upstream unreachable (connect error / timeout / any transport error before heade
 with a JSON-RPC ``-32000`` error naming the machine, so an MCP client stays connected. The one
 exception is a pooled keep-alive connection the machine closed as the request arrived: that
 request is sent once more on a fresh connection first (``Gateway._send_upstream``).
+
+Measurement windows (#151, ``measure.py``) change nothing above: a request that is sent on to a box
+another account holds is only FLAGGED, in the access log and the service log, and counted.
 """
 
 from __future__ import annotations
@@ -36,8 +39,8 @@ import logging
 import signal
 import time
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx2
@@ -50,6 +53,7 @@ from starlette.types import Receive, Scope, Send
 from remoteos import __version__
 from remoteos.gateway.accesslog import AccessLog
 from remoteos.gateway.fleet import FLEET_MCP_PATH, FleetEndpoint
+from remoteos.gateway.measure import Measurement
 from remoteos.gateway.registry import LiveConfig, Registry, is_valid_machine_name
 
 logger = logging.getLogger("remoteos.gateway")
@@ -217,6 +221,8 @@ class _Entry:
     status: int | None = None
     outcome: str = "client_disconnect"  # overwritten by every path that knows better
     recorded: bool = False
+    windows: list[dict[str, str]] = field(default_factory=list)  # the measurement flags (#151)
+    end_call: Callable[[], None] = lambda: None  # the request to the box is over (#151's counter)
 
 
 class _ConnectionTrace:
@@ -262,7 +268,9 @@ class Gateway:
         access_log: AccessLog,
         client: httpx2.AsyncClient,
         retry_client: httpx2.AsyncClient | None = None,
+        measurement: Measurement | None = None,
     ) -> None:
+        self.measurement = measurement
         self.config = config
         self.access_log = access_log
         self.client = client
@@ -312,6 +320,26 @@ class Gateway:
     def finish(self, entry: _Entry, status: int | None, outcome: str) -> None:
         entry.status, entry.outcome = status, outcome
         self._record(entry)
+
+    def contact(self, entry: _Entry, machine: str, url: str, registry: Registry, *, running: bool) -> None:
+        """A request of *entry*'s consumer is about to be sent to *machine*: the ONE place where such a
+        request is counted, and flagged when another account holds the box (#151). It never refuses."""
+        if self.measurement is None:
+            return
+        flags, entry.end_call = self.measurement.contact(entry.consumer, registry, url, running=running)
+        for flag in flags:
+            if flag not in entry.windows:
+                entry.windows.append(flag)
+            logger.warning(
+                "call to a held box: machine=%r consumer=%s rpc=%r tool=%r box=%s account=%s kind=%s",
+                machine,
+                entry.consumer,
+                entry.rpc_method,
+                entry.tool,
+                flag["box"],
+                flag["account"],
+                flag["kind"],
+            )
 
     def record_refusal(self, consumer: str, machine: str, tool: str, status: int, outcome: str) -> None:
         """A fleet tool refused a machine: the same audit line a refused ``/<machine>/mcp`` gets."""
@@ -378,6 +406,8 @@ class Gateway:
             rpc.tool,
             len(body),
         )
+        # Only a POST can be running something; the GET stream is idle (measure.py).
+        self.contact(entry, entry.machine, upstream.url, registry, running=request.method == "POST")
         try:
             upstream_response = await self._send_upstream(build_request, entry)
         except httpx2.RequestError as exc:
@@ -397,6 +427,11 @@ class Gateway:
                 f"Machine '{entry.machine}' is unreachable through the gateway ({type(exc).__name__})",
                 rpc.request_id,
             )
+        except BaseException as exc:  # e.g. cancelled before the headers: the box had the request
+            if not isinstance(exc, asyncio.CancelledError):
+                entry.outcome = "gateway_error"
+            self._record(entry)  # with its flag, and it ends the call in the counter (#151)
+            raise
 
         entry.status = upstream_response.status_code
         return _UpstreamResponse(
@@ -486,6 +521,7 @@ class Gateway:
         if entry.recorded:
             return
         entry.recorded = True
+        entry.end_call()
         duration_ms = round((time.monotonic() - entry.started) * 1000, 1)
         self.access_log.write(
             {
@@ -498,6 +534,7 @@ class Gateway:
                 "status": entry.status,
                 "outcome": entry.outcome,
                 "duration_ms": duration_ms,
+                **({"measure_window": entry.windows} if entry.windows else {}),
             }
         )
         level = logging.INFO if entry.outcome in _QUIET_OUTCOMES else logging.WARNING
@@ -551,17 +588,19 @@ def create_app(
     access_log: AccessLog,
     *,
     upstream_client: httpx2.AsyncClient | None = None,
+    measurement: Measurement | None = None,
 ) -> Starlette:
     """Build the gateway app. Tests inject *upstream_client* (an in-process transport), which
-    then also carries the stale-connection retry."""
+    then also carries the stale-connection retry. Without *measurement* nothing is flagged or counted."""
     if upstream_client is not None:
-        gateway = Gateway(config, access_log, upstream_client)
+        gateway = Gateway(config, access_log, upstream_client, measurement=measurement)
     else:
         gateway = Gateway(
             config,
             access_log,
             _upstream_client(UPSTREAM_LIMITS),
             retry_client=_upstream_client(UPSTREAM_RETRY_LIMITS),
+            measurement=measurement,
         )
 
     fleet = FleetEndpoint(gateway)
@@ -579,8 +618,9 @@ def create_app(
                 logger.warning("SIGHUP reload unavailable (%s) — file-change reload still active", exc)
         logger.info("remoteos-gateway v%s started (SIGHUP reload %s)", __version__, "on" if installed else "off")
         try:
-            async with fleet.lifespan():
-                yield
+            async with measurement.lifespan() if measurement is not None else nullcontext():
+                async with fleet.lifespan():
+                    yield
         finally:
             if installed:
                 loop.remove_signal_handler(sighup)

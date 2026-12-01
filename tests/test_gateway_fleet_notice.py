@@ -20,7 +20,7 @@ def _down(count: int, name_length: int) -> dict[str, dict]:
 
 def test_a_down_fleet_too_long_for_one_message_is_still_one_text_that_says_how_many_more():
     machines = _down(60, 50)
-    notice = fleet_notice.build(machines, "dev1")[fleet_notice.DOWN]
+    notice = fleet_notice.build_kind(fleet_notice.DOWN, {"machines": machines}, "dev1")
     assert len(notice.text) <= CHUNK_LIMIT
     assert notice.text.startswith("MCP brána (dev1): nefunkčné stroje (60)")
     shown = notice.text.count("\n• ")
@@ -31,7 +31,7 @@ def test_a_down_fleet_too_long_for_one_message_is_still_one_text_that_says_how_m
 def test_a_short_down_fleet_lists_every_box_with_state_and_since():
     machines = _down(3, 1)
     machines["linux-b"] = {"state": "401", "since": "2026-11-15T07:30:00.000+00:00", "detail": "HTTP 401"}
-    notice = fleet_notice.build(machines, "dev1")[fleet_notice.DOWN]
+    notice = fleet_notice.build_kind(fleet_notice.DOWN, {"machines": machines}, "dev1")
     assert "… a ďalších" not in notice.text
     assert "• linux-b: odmieta kľúč (401) (od 2026-11-15 07:30) — HTTP 401" in notice.text
     assert fleet_notice.KEY_HINT in notice.text
@@ -40,8 +40,9 @@ def test_a_short_down_fleet_lists_every_box_with_state_and_since():
 
 def test_nothing_open_builds_no_notice_and_no_open_slug():
     machines = {"linux-a": {"state": "ok", "since": "x", "detail": "ok"}}
-    assert fleet_notice.build(machines, "dev1") == {}
-    assert fleet_notice.open_slugs(machines) == set()
+    status = {"machines": machines}
+    assert all(fleet_notice.build_kind(slug, status, "dev1") is None for slug in fleet_notice.KINDS)
+    assert fleet_notice.open_in(status) == set()
 
 
 # -- only a changed BOX SET is news (#109, owner 2026-11-17) ----------------------------------------

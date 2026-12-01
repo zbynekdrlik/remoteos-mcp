@@ -613,7 +613,9 @@ curl -s http://100.104.8.125:8796/healthz      # {"status":"ok","version":"..."}
 ```
 
 To upgrade, re-run the `pip install` line with `--force-reinstall` added. pip does not
-re-fetch a git URL whose version is already installed. Then run
+re-fetch a git URL whose version is already installed. When `deploy/remoteos-gateway.service` changed
+(it did in 0.7.0.dev75, for the [call counter](#measurement-windows-and-the-call-counter-151)), copy it
+and run `systemctl --user daemon-reload`, as above. Then run
 `systemctl --user restart remoteos-gateway` and check that `/healthz` shows the new version.
 
 ### Add a consumer
@@ -666,8 +668,9 @@ logged. A deleted registry denies everything.
 
 - `journalctl --user -u remoteos-gateway` — operational log: decisions, reloads, errors.
 - `~/.local/state/remoteos-gateway/access.jsonl` — one line per request: time, consumer,
-  machine, JSON-RPC method, tool name, status, duration. It never holds a token, a key, or
-  tool arguments. It rotates to `.1` at 20 MiB.
+  machine, JSON-RPC method, tool name, status, duration, and a
+  [measurement flag](#measurement-windows-and-the-call-counter-151) when there is one. It never
+  holds a token, a key, or tool arguments. It rotates to `.1` at 20 MiB.
 
 ### Every project through the gateway (#51)
 
@@ -952,6 +955,109 @@ each one first. A key store without the key reads exactly as before.
 version rejects the registry's `managed_by` field (an unknown key) and refuses to start. Drop
 the field from `~/.config/remoteos-gateway/registry.json` first, and point `--machines` back
 at `~/.claude/mcp-configs/remoteos-mcp.mcp.json` (the old default).
+
+### Measurement windows and the call counter (#151)
+
+The projects on dev1 tell each other when they measure on a box: airuleset's registry,
+`/var/lib/airuleset/measure/<account>/` (airuleset#1419), holds each account's boxes and open
+windows. The gateway reads it and writes one file there. **It only flags. A window never refuses,
+delays or changes a call, and no setting turns that on.**
+
+**The flag.** A request sent to a box that ANOTHER account holds is flagged, on `/<machine>/mcp` and
+through `fleet` alike (a `ListMachines` `/health` read too):
+
+- in the access log: `"measure_window": [{"box": "...", "account": "...", "kind": "..."}]`, only when
+  there is a flag; `remoteos-gateway log` shows it as `window: foreign rig-a (some-account)`;
+- in the service log, when the request is sent: `call to a held box: machine=... kind=...`.
+
+| Kind | Meaning |
+|---|---|
+| `foreign` | the consumer belongs to another account on this host |
+| `unmapped` | the gateway knows no account for the consumer, so it is never treated as the window's owner |
+
+- **Whose call it is** comes from `projects.toml`: the project's `account`, when its `host` is this
+  host (`serve --local-host`, default: the hostname) and `sync-configs` manages its consumer. Nothing
+  else has to be set. A hand-made consumer, or a project on another host, is `unmapped`. An edit is
+  picked up within seconds, and so is a new machine. A broken manifest keeps the last good mapping (none after a start).
+- **Limit:** projects that share an account cannot be told apart. A call from the window's own
+  account is never flagged, even when another project makes it.
+- A window that opens during a call does not flag that call afterwards.
+
+**The counter**, `/var/lib/airuleset/measure/<the gateway's account>/mcp-calls.json` (`0644`):
+
+```json
+{"updated": 1800000000.0, "period_s": 60, "boxes": {"rig-a": 3, "rig-b": 0}}
+```
+
+- The number is how many requests were active at the box in the last `period_s` seconds. Every request
+  sent on counts (`initialize`, `tools/list`, `tools/call`, ...). Refused ones do not. One `fleet` call
+  is the few requests that the box really gets.
+- A POST counts while it runs, however long, and for one period after it ends. The GET stream counts
+  only when it starts: it sits idle.
+- **A missing box or file means unknown, never 0.** A box is listed only when it matches exactly one
+  machine and that machine matches only it. The host in the machine's url must be one of the declared
+  addresses: the text is compared and there is no DNS lookup, so declare the address that the gateway
+  uses. **A url whose host is only the box's name does not match**, unless that name is declared as an
+  address too. A double match is a configuration error in the service log.
+- **Only the managed gateway writes it:** `serve --write-counter` (off by default), which the systemd
+  unit sets with `REMOTEOS_GATEWAY_WRITE_COUNTER=1`. Any other `serve` flags and serves calls, but never
+  locks, writes or deletes the counter. **So an upgrade to 0.7.0.dev75 must also install the new unit**
+  (below). Without it there is no counter, and every box is unknown. The service log says at each start
+  `call counter: on` or `no call counter: this gateway only flags calls`.
+- It is written every 10 s, also when idle. The old file is deleted first, and the first new one comes
+  one period after the gateway got its lock. A clean stop deletes it too. After 30 s without a finished
+  read of the registry it is no longer updated.
+- **Never delete `.mcp-calls.lock`** next to it. It stops a second process with the setting. A process
+  that finds the lock taken never tries again, or it would take over at the owner's restart and write
+  its own zeros. systemd starts the gateway only after the old one has ended, so its first try is
+  enough. When the lock file was deleted or replaced, the gateway logs an error and does not write
+  again until its next restart.
+- **It counts the gateway's requests, not the work on the box.** A tool can go on after its client
+  disconnected or after a gateway restart, and then it is not counted. Not seen either: direct
+  entries, SSH, `remoteos-gateway check` and the other commands.
+
+**`check`** does not contact a box in ANY open window, whoever opened it, its own account included: no
+`initialize`, no `/health`, no repair over SSH. It is a standing job and never part of a measurement.
+(Flags on calls are different: a call from the window's own account is not flagged.)
+
+- The machine keeps its last record, marked `skipped`, so that record is OLD. A machine that was never
+  checked has none. The summary counts them apart: `20 ok, 1 not ok, 2 skipped`.
+- A skip announces nothing: an alert still owed waits, and one already delivered stays open.
+- **After 24 h without a real check** the owner is told once (the `fleet-unchecked` notice, or a plain
+  message), still without contacting the box. `skipped_since` in the status file keeps the start of
+  each skip. Only a real check clears it: not another account's window, and not a gap without a run.
+  A renamed machine starts a new 24 h.
+- One window counts for at most 12 h and 5 minutes before its end (airuleset's own limit is 12 h).
+- A repair is also skipped when its recipe's ssh host is a held box (its address or name). While any
+  window is open, it is also skipped when that host is neither a declared box nor the host in the
+  machine's url, because it may be another name for a held box. The `401` is reported as usual.
+- The windows are read once, before the first contact, for at most 10 s. A window opened after that
+  does not stop the run. If the read fails or takes longer, every box is checked (logged).
+- A box that sleeps after hours may be reported after a long skip if it is off by then, because
+  nobody saw it up that day.
+
+The registry's files are untrusted input. Links are never followed, and limits are per account: 500
+boxes, 500 addresses, 500 windows, 4 MiB read in total, and 1 MiB per file (airuleset's own limit).
+With more than 64 accounts the registry is not used at all (logged; dev1 has 24). So no account can use
+up another's share, all together stay far below the gateway's memory limit, and a call costs the same
+however many boxes are declared. A bad file, or a bad box
+in `boxes.json`, is ignored on its own. airuleset itself ignores the whole `boxes.json` then; here
+the good boxes stay, so a window on one of them is still seen. The gateway logs a problem once, and
+again only after it has been gone for an hour. `check` logs it on every run, because each run is a new
+process. Without a usable registry nothing is flagged, every count is unknown, and `check` checks
+every box. `--measure-root` (env `REMOTEOS_GATEWAY_MEASURE_ROOT`) moves the registry.
+
+**Test it with a made-up box, never in the live registry.** A made-up box with a real machine's address
+would make that machine match two boxes, so both would drop out of the counter. From a checkout on dev1:
+
+```bash
+bash scripts/test-measure-window.sh        # about 80 s; PORT=<free port> when 18796 is in use
+```
+
+It starts a gateway of its own with its own `--measure-root`, files and port, makes one call to a closed
+port on this host (so no other host is contacted), and fails unless the answer is the expected 503 and
+the call was flagged and counted. However it ends (also Ctrl-C, but not a SIGKILL of the script), it
+stops its gateway, waits for it, and deletes only its own folder.
 
 ## Scripts: `remoteos-call` (#70)
 

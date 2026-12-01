@@ -12,6 +12,12 @@ each listing its boxes:
 - ``enroll-pending`` — every registration waiting for ``enroll-accept`` (#101), from
                        ``status["enroll_pending"]`` (``[[id, hostname], ...]``, written by ``check``
                        from the queue), not from a machine record: the box is not in the key store yet
+- ``fleet-unchecked`` — every machine that measurement windows have kept from a real check for 24 hours
+                       (#151, ``unchecked.py``); a machine that was never checked has no record
+
+A machine this run did not check (``skipped`` on its record, #151) is part of a machine kind only when
+its record has the condition AND the fingerprint delivered last names it. So a skip neither drops a
+box from a delivered notice nor announces one: an alert still owed waits for the next real check.
 
 Each kind has a FINGERPRINT of what its text says (down: name + state + org; stale: name + version +
 stable tag; no-admin: names), and its text holds nothing else that changes (no day counts). The
@@ -33,7 +39,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from remoteos.gateway import owner_notice
+from remoteos.gateway import owner_notice, unchecked
 from remoteos.gateway.messages import CHUNK_LIMIT, KEY_HINT, STATE_LABELS
 from remoteos.gateway.no_admin import ADMIN_HINT
 from remoteos.gateway.owner_notice import Notifier, Notify
@@ -44,13 +50,14 @@ DOWN = "fleet-down"
 STALE = "fleet-stale"
 NO_ADMIN = "fleet-no-admin"
 ENROLL = "enroll-pending"
+UNCHECKED = "fleet-unchecked"
 STATUS_KEY = "fleet_notices"
 PENDING_KEY = "enroll_pending"
 ENROLL_HINT = ("Prijať len počítač, ktorý vlastník potvrdil (porovnaj adresu odosielateľa v"
                " remoteos-gateway enroll-list): enroll-accept <id|hostname> --name win-… --org … --projects …"
                " · odmietnuť: enroll-reject <id> / --source <adresa> / --all")
 
-KINDS = (DOWN, STALE, NO_ADMIN, ENROLL)
+KINDS = (DOWN, STALE, NO_ADMIN, ENROLL, UNCHECKED)
 _DETAIL_LIMIT = 80
 ORG_TITLES = {"slovnormal": "Slovnormal", "nlmedia": "nlmedia"}
 _NO_ORG = "bez organizácie"
@@ -71,6 +78,17 @@ def _is_no_admin(record: dict) -> bool:
 
 
 _OPEN: dict[str, Callable[[dict], bool]] = {DOWN: _is_down, STALE: _is_stale, NO_ADMIN: _is_no_admin}
+
+
+def _boxes(slug: str, status: dict) -> dict[str, dict]:
+    """The machine records of kind *slug*; the one rule for what is open, sent and cleared."""
+    delivered = status.get(STATUS_KEY)
+    told = (_box_set(delivered.get(slug)) if isinstance(delivered, dict) else None) or ()
+    return {
+        name: record
+        for name, record in status["machines"].items()
+        if _OPEN[slug](record) and ("skipped" not in record or name in told)
+    }
 
 
 @dataclass(frozen=True)
@@ -192,12 +210,21 @@ def _enroll(pending: list[list[str]], host: str) -> KindNotice | None:
                       fit(title, lines, [ENROLL_HINT]))
 
 
-def build_kind(slug: str, machines: dict[str, dict], host: str,
-               pending: list[list[str]] | None = None) -> KindNotice | None:
-    """The notice of kind *slug* in *machines* (a final status) and *pending* (the enrollment
-    queue); None when nothing is in it."""
+def _unchecked(entries: dict[str, dict], host: str) -> KindNotice | None:
+    if not entries:
+        return None
+    lines = [unchecked.line(name, entry) for name, entry in entries.items()]
+    fingerprint = [[name, entry["since"]] for name, entry in entries.items()]
+    return KindNotice(UNCHECKED, fingerprint, list(entries), fit(unchecked.title(host), lines, [unchecked.HINT]))
+
+
+def build_kind(slug: str, status: dict, host: str) -> KindNotice | None:
+    """The notice of kind *slug* in a final *status*; None when nothing is in it."""
     if slug == ENROLL:
-        return _enroll(pending or [], host)
+        return _enroll(pending_of(status), host)
+    if slug == UNCHECKED:
+        return _unchecked(unchecked.overdue(status), host)
+    machines = _boxes(slug, status)
     if slug == DOWN:
         return _down(machines, host)
     if slug == STALE:
@@ -205,17 +232,12 @@ def build_kind(slug: str, machines: dict[str, dict], host: str,
     return _no_admin(machines, host)
 
 
-def build(machines: dict[str, dict], host: str, pending: list[list[str]] | None = None) -> dict[str, KindNotice]:
-    """The kind notices that are open in *machines* and *pending*, by slug."""
-    made = (build_kind(slug, machines, host, pending) for slug in KINDS)
-    return {notice.slug: notice for notice in made if notice is not None}
-
-
-def open_slugs(machines: dict[str, dict], pending: list[list[str]] | None = None) -> set[str]:
-    """The kind slugs open in *machines*: a kind with at least one box; ``enroll-pending`` when a
-    registration waits."""
-    open_now = {slug for slug, is_open in _OPEN.items() if any(is_open(r) for r in machines.values())}
-    return open_now | ({ENROLL} if pending else set())
+def open_in(status: dict) -> set[str]:
+    """The kind slugs open in a final *status*."""
+    open_now = {slug for slug in _OPEN if _boxes(slug, status)}
+    if pending_of(status):
+        open_now.add(ENROLL)
+    return open_now | ({UNCHECKED} if unchecked.overdue(status) else set())
 
 
 def delivered_before(previous: dict) -> dict[str, list]:
@@ -236,11 +258,16 @@ def _box_set(fingerprint: object) -> frozenset[str] | None:
     return frozenset(names) if len(names) == len(fingerprint) else None
 
 
-def _mark_notified(machines: dict[str, dict], notice: KindNotice) -> None:
+def _mark_notified(status: dict, notice: KindNotice) -> None:
     if notice.slug == ENROLL:  # registrations, not machine records
         return
     for name in notice.names:
-        record = machines[name]
+        if notice.slug == UNCHECKED:
+            status[unchecked.SINCE_KEY][name]["notified"] = True
+            continue
+        record = status["machines"][name]
+        if "skipped" in record:  # not checked in this run: its record stays as it was (#151)
+            continue
         if notice.slug == DOWN:
             record["notified"] = True
         elif notice.slug == STALE:
@@ -255,15 +282,13 @@ def reconcile(status: dict, notifier: Notify | None, host: str) -> bool | None:
     their kind's notice is current. A kind that closed keeps its entry for ``clear_unbooked``.
     Each kind on its own: one that fails is logged and retried, the others still go out.
     Returns None when nothing had to go out, else whether all of it did."""
-    machines = status["machines"]
-    pending = pending_of(status)
     known = status.get(STATUS_KEY) if isinstance(status.get(STATUS_KEY), dict) else {}
-    open_now = open_slugs(machines, pending)
+    open_now = open_in(status)
     current: dict[str, list] = {slug: value for slug, value in known.items() if slug not in open_now}
     sent: bool | None = None
     for slug in KINDS:
         try:
-            notice = build_kind(slug, machines, host, pending)
+            notice = build_kind(slug, status, host)
         except Exception:
             logger.exception("check: the %s notice could not be built — retried next run", slug)
             sent = False
@@ -276,14 +301,14 @@ def reconcile(status: dict, notifier: Notify | None, host: str) -> bool | None:
             if known.get(slug) != notice.fingerprint:
                 logger.info("check: %s: same boxes, detail changed — not re-sent", slug)
             current[slug] = notice.fingerprint
-            _mark_notified(machines, notice)
+            _mark_notified(status, notice)
             continue
         logger.warning("check: %s", notice.text.replace("\n", " "))
         delivered = owner_notice.send(notifier, notice.text, slug)
         sent = delivered if sent is None else (sent and delivered)
         if delivered:
             current[slug] = notice.fingerprint
-            _mark_notified(machines, notice)
+            _mark_notified(status, notice)
         elif slug in known:  # not delivered: the old one is still in U (a later close must clear it)
             current[slug] = known[slug]
     status[STATUS_KEY] = current
@@ -297,7 +322,7 @@ def clear_unbooked(status: dict, notifier: Notify | None) -> None:
     notices = status.get(STATUS_KEY)
     if not isinstance(notices, dict):
         return
-    open_now = open_slugs(status["machines"], pending_of(status))
+    open_now = open_in(status)
     closed = [slug for slug in KINDS if slug in notices and slug not in open_now]
     if not closed:
         return

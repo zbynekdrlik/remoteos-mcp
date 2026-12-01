@@ -25,6 +25,14 @@ while it is not ok it is left out of the owner notice (``asleep`` on its record)
 been ok since local midnight and it is 10:00 or later. ``last_ok`` is kept on every record. One
 also marked ``occasional`` (#130, a notebook off for weeks) is left out whenever it is not ok.
 
+A box in ANY open measurement window (#151, ``measure_registry.py``), also one opened by our own
+account, is not contacted at all: no ``initialize``, no ``/health``, no repair (``hold_machines``).
+``check`` is a standing job and never part of a measurement. Its record stays as it was, with
+``"skipped": [{"box": ..., "account": ...}]``, and a skip causes no alert (an owed one waits, and a
+delivered one stays open). A box with no record yet gets none. After 24 hours without a real check the
+owner is told once (``unchecked.py``). The registry is read once, before the first contact, and the
+wait for it is limited. If it cannot be read, every box is checked (logged).
+
 Each machine's public ``/health`` gives its version and whether it has admin rights: ``drift.py``
 reports a box older than the stable release (#63), ``no_admin.py`` a box without admin (#57).
 
@@ -46,13 +54,21 @@ import os
 import shlex
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from remoteos.gateway import drift as drift_report
-from remoteos.gateway import fileops, fleet_notice, no_admin, owner_notice, sleep_rule
+from remoteos.gateway import fileops, fleet_notice, no_admin, owner_notice, sleep_rule, unchecked
+from remoteos.gateway.bounded import call_within
 from remoteos.gateway.drift import DriftPolicy
 from remoteos.gateway.keystore import edit_keystore, load_keystore
+from remoteos.gateway.measure_registry import (
+    MeasureRegistry,
+    ProblemLog,
+    machine_host,
+    normalize_address,
+    read_registry,
+)
 from remoteos.gateway.messages import KEY_HINT, STATE_LABELS, split_to_fit
 from remoteos.gateway.owner_notice import Notifier, Notify
 from remoteos.gateway.probe import (
@@ -73,6 +89,10 @@ logger = logging.getLogger("remoteos.gateway.check")
 DEFAULT_STATUS_PATH = Path.home() / ".local" / "state" / "remoteos-gateway" / "machines-status.json"
 DEFAULT_NOTIFY_OWNER = "zbynek"
 REPAIR_TIMEOUT_S = 30
+# A window that ends later than this does not stop the check: airuleset opens at most 12 h (plus a few
+# minutes for clocks). It limits ONE window file. Windows can be renewed, which ``unchecked`` watches.
+MAX_WINDOW_S = 12 * 3600 + 5 * 60
+REGISTRY_LIMIT_S = 10.0  # normally a few ms; a file system that hangs must not stop the check
 # The gateway's own record in the in-memory pending map: a key no machine name can be (names are
 # [A-Za-z0-9][A-Za-z0-9._-]*), so a machine named "gateway" never collides with it.
 GATEWAY_KEY = "<gateway>"
@@ -96,6 +116,87 @@ class Observation:
     repaired: bool = False
     version: str | None = None  # from /health, this run; None = no answer
     admin: bool | None = None  # from /health, this run; None = no answer, or an older server
+
+
+# -- measurement windows (#151) ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Holds:
+    """What the open measurement windows keep this run away from."""
+
+    machines: dict[str, list[dict[str, str]]] = field(default_factory=dict)  # name -> [{"box", "account"}, ...]
+    no_repair: frozenset[str] = frozenset()  # checked, but their repair could log in to a held box
+
+
+def hold_machines(entries: dict[str, MachineEntry], root: Path | None, moment: _dt.datetime) -> Holds:
+    """What to leave alone at *moment*: every machine on a box in an open window, whoever opened it.
+    Never raises, and waits at most ``REGISTRY_LIMIT_S``: without a usable registry every machine is
+    checked, as before #151. A window opened after this read does not stop this run."""
+    if root is None:
+        return Holds()
+    try:
+        problems = ProblemLog(logger)
+        registry: MeasureRegistry = call_within(REGISTRY_LIMIT_S, read_registry, root, problems)
+        now = moment.timestamp()
+        latest = now + MAX_WINDOW_S
+        for window in registry.windows:
+            if window.until > latest:
+                problems.report(
+                    window.account, f"window {window.box}", "it ends in more than 12 h, so it does not stop the check"
+                )
+        repair_hosts = {name: _ssh_host(entry) for name, entry in entries.items() if entry.repair is not None}
+        hosts = {machine_host(entry.url) for entry in entries.values()} | set(repair_hosts.values())
+        held_hosts = {
+            host: {account: window for account, window in windows.items() if window.until > now}
+            for host, windows in registry.windows_at(hosts, latest).items()
+        }
+        held = {}
+        for name, entry in sorted(entries.items()):
+            holders = held_hosts.get(machine_host(entry.url))
+            if holders:
+                held[name] = [{"box": w.box, "account": account} for account, w in sorted(holders.items())]
+                logger.info("check: %s is skipped, not contacted: %s", name, describe_hold(held[name]))
+        # A repair could log in to a held box when its ssh host is one (its address or its name). An
+        # unknown host may be another name of one (an alias in the ssh config), so while any window is
+        # open only a declared box or the machine's own url host is safe.
+        open_boxes = {window.box for window in registry.windows if now < window.until <= latest}
+        declared = {address for _, _, address in registry.declared} | set(registry.boxes)
+        no_repair = frozenset(
+            name
+            for name, host in repair_hosts.items()
+            if host in open_boxes
+            or held_hosts.get(host)
+            or (open_boxes and host not in declared and host != machine_host(entries[name].url))
+        )
+        return Holds(held, no_repair)
+    except Exception as exc:
+        what = f"took more than {REGISTRY_LIMIT_S} s" if isinstance(exc, TimeoutError) else "could not be used"
+        logger.error("check: the measurement registry %s (%s): every box is checked", what, type(exc).__name__)
+        return Holds()
+
+
+def _ssh_host(entry: MachineEntry) -> str | None:
+    return normalize_address(entry.repair.ssh.rpartition("@")[2])
+
+
+def describe_hold(held: list[dict[str, str]]) -> str:
+    return "measurement window: " + ", ".join(f"{hold['box']} held by {hold['account']}" for hold in held)
+
+
+def _kept_record(
+    previous: object, held: list[dict[str, str]], stamp: str, seen_at: object, moment: _dt.datetime
+) -> dict | None:
+    """The record of a machine this run did not check: what *previous* says, through the same code
+    that carries it when a box does not answer. None when nothing is known about it yet."""
+    if not isinstance(previous, dict) or not isinstance(previous.get("state"), str):
+        return None
+    record = _advance(previous, Observation(previous["state"], str(previous.get("detail") or "")), stamp)
+    sleep_rule.keep(record, previous, seen_at)
+    drift_report.record_versions(record, previous, None, stamp)
+    drift_report.judge(record, previous, None, None, moment, 0)
+    no_admin.judge(record, previous, None, stamp)
+    return {**record, "skipped": held}
 
 
 # -- probing + repair -------------------------------------------------------------------------
@@ -166,7 +267,12 @@ async def _repair(name: str, entry: MachineEntry, *, keystore_path: Path, ssh_bi
 
 
 async def observe(
-    entries: dict[str, MachineEntry], *, gateway_url: str, keystore_path: Path, ssh_bin: str
+    entries: dict[str, MachineEntry],
+    *,
+    gateway_url: str,
+    keystore_path: Path,
+    ssh_bin: str,
+    no_repair: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, Observation], Observation]:
     results, healths, health = await _probe_all(entries, gateway_url)
     observations = {name: Observation(r.state, r.detail) for name, r in results.items()}
@@ -184,6 +290,10 @@ async def observe(
     # outlast the unit's TimeoutStartSec, and systemd would kill the run before it says anything.
     # Each key-store edit is synchronous under its lock, so concurrent repairs never interleave one.
     repairable = [n for n, r in results.items() if r.state == STATE_UNAUTHORIZED and entries[n].repair is not None]
+    for name in sorted(no_repair.intersection(repairable)):
+        repairable.remove(name)
+        observations[name].detail += "; repair skipped: measurement window"
+        logger.info("check: %s: no repair, its ssh host may be a held box", name)
     for name, observation in zip(repairable, await asyncio.gather(*(guarded(n) for n in repairable))):
         observations[name] = observation
     for name, read in healths.items():
@@ -304,7 +414,7 @@ def open_notices(status: dict) -> set[str]:
     """The owner-notice slugs of every condition still open after this run: the gateway's and one
     per machine condition KIND (an old per-box slug is never open, so ``_settle`` clears it)."""
     open_now = {GATEWAY_NOTICE} if status["gateway"]["state"] != STATE_OK else set()
-    return open_now | fleet_notice.open_slugs(status["machines"], fleet_notice.pending_of(status))
+    return open_now | fleet_notice.open_in(status)
 
 
 def _reopen_gateway(status: dict, previous: dict, notifier: Notify | None) -> None:
@@ -354,6 +464,7 @@ def _reconcile_kinds(status: dict, notifier: Notify | None, host: str) -> bool |
 class CheckReport:
     status: dict
     sent: bool | None  # None = nothing to announce
+    skipped: dict[str, list[dict[str, str]]] = field(default_factory=dict)  # Holds.machines
 
 
 def run_check(
@@ -367,9 +478,11 @@ def run_check(
     now: Callable[[], _dt.datetime] | None = None,
     drift: DriftPolicy | None = None,
     enroll_pending: list[list[str]] | None = None,
+    measure_root: Path | None = None,
 ) -> CheckReport:
     """*enroll_pending*: the registrations waiting for ``enroll-accept`` (#101) as ``[[id, hostname]]``;
-    None = the queue could not be read this run, so the last run's list is kept."""
+    None = the queue could not be read this run, so the last run's list is kept. *measure_root*: the
+    measurement registry whose held boxes are skipped (#151); None = every box is checked."""
     moment = (now or utc_now)()
     stamp = moment.isoformat(timespec="milliseconds")
     previous = load_status(status_path)
@@ -381,7 +494,7 @@ def run_check(
     try:
         return _check_loaded(
             entries, previous, moment, keystore_path, status_path, gateway_url, notifier, ssh_bin, host, drift,
-            enroll_pending,
+            enroll_pending, measure_root,
         )
     except CheckError:
         raise
@@ -404,30 +517,41 @@ def _check_loaded(
     host: str,
     drift: DriftPolicy | None,
     enroll_pending: list[list[str]] | None = None,
+    measure_root: Path | None = None,
 ) -> CheckReport:
     stamp = moment.isoformat(timespec="milliseconds")
+    holds = hold_machines(entries, measure_root, moment)  # before the first contact with any box
     observations, health = asyncio.run(
         observe(
-            entries,
+            {name: entry for name, entry in entries.items() if name not in holds.machines},
             gateway_url=gateway_url,
             keystore_path=keystore_path,
             ssh_bin=ssh_bin or os.environ.get("REMOTEOS_GATEWAY_SSH", "ssh"),
+            no_repair=holds.no_repair,
         )
     )
     old_machines = previous.get("machines") if isinstance(previous.get("machines"), dict) else {}
+    # a failed run rewrote checked_at over older records: it never saw a box ok
+    seen_at = None if isinstance(previous.get("error"), dict) else previous.get("checked_at")
+    checked = {name: _advance(old_machines.get(name), obs, stamp) for name, obs in observations.items()}
+    kept = {
+        name: _kept_record(old_machines.get(name), by, stamp, seen_at, moment) for name, by in holds.machines.items()
+    }
+    records = {**checked, **{name: record for name, record in kept.items() if record is not None}}
     status = {
         "checked_at": stamp,
         "gateway": _advance(previous.get("gateway"), health, stamp),
-        "machines": {name: _advance(old_machines.get(name), obs, stamp) for name, obs in sorted(observations.items())},
+        "machines": dict(sorted(records.items())),
     }
+    skipped_since = unchecked.track(previous, list(holds.machines), moment, stamp)
+    if skipped_since:
+        status[unchecked.SINCE_KEY] = skipped_since
     for name, record in status["machines"].items():  # the company, for the fleet-down grouping (#105)
         if entries[name].org is not None:
             record["org"] = entries[name].org
     # boxes switched off after hours (#118): last_ok on every record, asleep = left out of the notice
-    # a failed run rewrote checked_at over older records: it never saw a box ok
-    seen_at = None if isinstance(previous.get("error"), dict) else previous.get("checked_at")
     modes = {name: entry.sleep for name, entry in entries.items()}  # off / on / occasional (#130)
-    sleep_rule.apply(status["machines"], old_machines, modes, moment, stamp, seen_at)
+    sleep_rule.apply(checked, old_machines, modes, moment, stamp, seen_at)
     waiting = fleet_notice.pending_of(previous) if enroll_pending is None else enroll_pending
     if waiting:
         status[fleet_notice.PENDING_KEY] = waiting
@@ -436,8 +560,8 @@ def _check_loaded(
     per_kind = owner_notice.per_condition(notifier)
     pending = {GATEWAY_KEY: status["gateway"]} if not status["gateway"]["notified"] else {}
     # an excused sleeping box is not announced (it stays notified: false, so it goes out once it is not)
-    pending.update({n: r for n, r in status["machines"].items() if not r["notified"] and r.get("asleep") is not True})
-    for name, record in status["machines"].items():
+    pending.update({n: r for n, r in sorted(checked.items()) if not r["notified"] and r.get("asleep") is not True})
+    for name, record in sorted(checked.items()):
         if record.get("asleep") is True:
             why = "off, switched on only occasionally (occasional)" if record.get("occasional") is True else (
                 "asleep after hours (may_sleep)"
@@ -462,12 +586,13 @@ def _check_loaded(
                 status["recovery_pending"] = True
     versions = {name: observation.version for name, observation in observations.items()}
     drift_sent = drift_report.update(
-        status["machines"], old_machines, versions, drift, stamp, moment, host, notifier, announce=not per_kind
+        checked, old_machines, versions, drift, stamp, moment, host, notifier, announce=not per_kind
     )
     admins = {name: observation.admin for name, observation in observations.items()}
-    admin_sent = no_admin.update(status["machines"], old_machines, admins, stamp, host, notifier, announce=not per_kind)
+    admin_sent = no_admin.update(checked, old_machines, admins, stamp, host, notifier, announce=not per_kind)
+    skips_sent = None if per_kind else unchecked.announce(status, host, notifier)
     kinds_sent = _reconcile_kinds(status, notifier, host) if per_kind else None
-    for extra in (drift_sent, admin_sent, kinds_sent):
+    for extra in (drift_sent, admin_sent, skips_sent, kinds_sent):
         if extra is not None:
             sent = extra if sent is None else (sent and extra)
     try:
@@ -477,7 +602,7 @@ def _check_loaded(
         _report_failure(status_path, previous, reason, stamp, notifier, host)
         raise CheckError(reason) from exc
     _settle(notifier, status)  # after the write: slow clears must never cost the run its status
-    return CheckReport(status=status, sent=sent)
+    return CheckReport(status=status, sent=sent, skipped=holds.machines)
 
 
 class CheckError(Exception):

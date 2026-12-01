@@ -12,7 +12,9 @@ once per project; after that a machine is usable the moment the manifest and key
 to ``Gateway.handle`` in-process with the consumer's own bearer token, exactly as if the consumer
 had called ``/<machine>/mcp``: same allow-list and ``unexpose`` kill switch, same body cap, key
 swap, stale-connection retry and access-log lines. The checks in :meth:`FleetEndpoint._admit` only
-give a clear error (and an audit line) without opening a session; ``handle`` decides again.
+give a clear error (and an audit line) without opening a session; ``handle`` decides again. It also
+flags and counts each request for the measurement gate (#151); only ``ListMachines`` reads each box's
+public ``/health`` itself, so it reports those reads through ``Gateway.contact``.
 
 ``httpx2.ASGITransport`` buffers: the machine's reply is held in memory until the call ends, and
 progress notifications do not reach the consumer. That is the cost of the single path; a tool
@@ -66,6 +68,7 @@ logger = logging.getLogger("remoteos.gateway.fleet")
 FLEET_MCP_PATH = f"/{FLEET_SERVER}/mcp"
 _INTERNAL_BASE = "http://gateway.internal"  # never dialled: the transport is in-process
 _RESERVATION_KEY = "remoteos.fleet.reservation"  # in the ASGI scope of a /fleet/mcp request
+_ENTRY_KEY = "remoteos.fleet.entry"  # likewise: that request's access-log entry
 
 # ListMachines must answer even when half the fleet is down: probes run in parallel, and each is
 # cut off here. A box that answers later reads as unreachable for this one listing.
@@ -206,6 +209,7 @@ class FleetEndpoint:
         status: int | None = None
         reservation = _Reservation()
         scope[_RESERVATION_KEY] = reservation
+        scope[_ENTRY_KEY] = entry
 
         async def tracked_send(message: Message) -> None:
             nonlocal status
@@ -321,13 +325,16 @@ class FleetEndpoint:
             raise failure(refusal[2] if refusal else _failure_text(machine, exc, statuses, cap)) from None
 
     async def _list_machines(self) -> list[dict[str, Any]]:
-        consumer = self._consumer(get_http_request().headers.get("authorization"))
+        request = get_http_request()
+        consumer = self._consumer(request.headers.get("authorization"))
         registry, machines = self.gateway.config.snapshot()
         if consumer is None or consumer not in registry.consumers:
             raise failure("Unauthorized")
         names = sorted(
             name for name in registry.consumers[consumer].machines if name in registry.exposed and name in machines
         )
+        for name in names:  # these probes do not go through Gateway.handle (#151)
+            self.gateway.contact(request.scope[_ENTRY_KEY], name, machines[name].url, registry, running=False)
         async with httpx2.AsyncClient(timeout=_PROBE_TIMEOUT, trust_env=False, follow_redirects=False) as client:
             results = await gather_probes(_bounded_probe(client, machines[name].url) for name in names)
         return [_listing(name, result) for name, result in zip(names, results)]

@@ -1,7 +1,8 @@
 """Gateway access log — one JSON line per request, for audit (``remoteos-gateway log``).
 
 Each line carries: time, consumer, machine, HTTP method, JSON-RPC ``method``,
-``params.name`` for ``tools/call``, status, outcome and duration. It NEVER carries the
+``params.name`` for ``tools/call``, status, outcome and duration, and ``measure_window`` only
+when the call reached a box another account holds (#151, ``measure.py``). It NEVER carries the
 bearer token, the machine key, or any tool argument. The writer rotates the file to
 ``<name>.1`` once it passes ``max_bytes`` so an unattended service cannot fill the disk.
 """

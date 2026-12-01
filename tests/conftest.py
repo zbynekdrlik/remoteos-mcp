@@ -36,8 +36,10 @@ def _isolate_gateway_environment(tmp_path, monkeypatch):
         ("REMOTEOS_GATEWAY_NOTICES_FILE", "owner-notices.json"),
         ("REMOTEOS_GATEWAY_NOTIFY_PROJECT_DIR", "no-project"),
         ("REMOTEOS_GATEWAY_ENROLL_DIR", "enroll"),
+        ("REMOTEOS_GATEWAY_MEASURE_ROOT", "measure"),
     ):
         monkeypatch.setenv(name, str(isolated / file))
+    monkeypatch.delenv("REMOTEOS_GATEWAY_WRITE_COUNTER", raising=False)
     monkeypatch.setenv("REMOTEOS_GATEWAY_SSH", str(isolated / "no-ssh"))
     monkeypatch.setenv("REMOTEOS_GATEWAY_SUDO", str(isolated / "no-sudo"))
 

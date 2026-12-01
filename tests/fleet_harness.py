@@ -43,13 +43,15 @@ def free_port() -> int:
 def hermetic_child_env(home: Path) -> dict[str, str]:
     """The environment of a real server started as a child: no ``REMOTEOS_*`` / ``FASTMCP_*`` from
     the runner, *home* as HOME and XDG_DATA_HOME's parent, FastMCP's PyPI update check and banner
-    off, and this checkout's ``src`` first on PYTHONPATH."""
+    off, and this checkout's ``src`` first on PYTHONPATH. The measurement registry is inside *home*:
+    its default is an absolute path, and a gateway child deletes and writes its counter there (#151)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("REMOTEOS_", "FASTMCP_"))}
     env.update(
         PYTHONUNBUFFERED="1",
         PYTHONPATH=os.pathsep.join(p for p in (SRC_DIR, env.get("PYTHONPATH", "")) if p),
         HOME=str(home),
         XDG_DATA_HOME=str(home / "xdg-data"),
+        REMOTEOS_GATEWAY_MEASURE_ROOT=str(home / "measure"),
         FASTMCP_CHECK_FOR_UPDATES="off",  # no call to pypi.org, no version cache written
         FASTMCP_SHOW_SERVER_BANNER="false",
     )

@@ -33,6 +33,8 @@ from remoteos.gateway.check import (
     DEFAULT_NOTIFY_OWNER,
     DEFAULT_STATUS_PATH,
     CheckError,
+    CheckReport,
+    describe_hold,
     load_status,
     run_check,
 )
@@ -567,10 +569,11 @@ def check_command(
     local_host: str,
     releases_url: str,
     enroll_dir: Path,
-) -> None:
+) -> CheckReport:
     """Probe every machine directly with its stored key + the gateway's /healthz; record the
     states and versions, announce each change ONCE, and report a box older than stable.
-    A 401 is repaired only by an explicit recipe."""
+    A 401 is repaired only by an explicit recipe. A box in an open measurement window, whoever
+    opened it, is not contacted (#151)."""
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     gateway_url = _gateway_url(paths, gateway_url, strict=False)  # the watchdog never stops on the manifest
@@ -583,6 +586,7 @@ def check_command(
             host=local_host,
             drift=DriftPolicy(fetch=lambda: fetch_releases(releases_url), soak_days=soak_days()),
             enroll_pending=_enroll_pending(enroll_dir),
+            measure_root=paths.measure_root,
         )
     except (MachineSourceError, CheckError) as exc:
         raise fail(exc) from exc
@@ -593,11 +597,21 @@ def check_command(
         mark = ""
         if record.get("asleep") is True:
             mark = "  asleep (occasional)" if record.get("occasional") is True else "  asleep (may_sleep)"
+        if name in report.skipped:
+            mark += f"  skipped ({describe_hold(report.skipped[name])})"
         click.echo(f"  {name:24} {record['state']:12} since {record['since']}  {record['detail']}{mark}")
-    bad = [n for n, r in status["machines"].items() if r["state"] != STATE_OK]
-    click.echo(f"{len(status['machines']) - len(bad)} ok, {len(bad)} not ok" + (f": {', '.join(bad)}" if bad else ""))
+    for name in sorted(set(report.skipped) - set(status["machines"])):
+        click.echo(f"  {name:24} never checked  skipped ({describe_hold(report.skipped[name])})")
+    checked = {n: r for n, r in status["machines"].items() if n not in report.skipped}
+    bad = [n for n, r in checked.items() if r["state"] != STATE_OK]
+    skipped = f", {len(report.skipped)} skipped" if report.skipped else ""
+    names = f"; not ok: {', '.join(bad)}" if bad else ""
+    click.echo(f"{len(checked) - len(bad)} ok, {len(bad)} not ok{skipped}{names}")
     sleeping = [n for n, r in status["machines"].items() if r.get("asleep") is True]
     if sleeping:
         click.echo(f"asleep (not in the owner notice): {', '.join(sleeping)}")
+    if report.skipped:
+        click.echo(f"skipped, not contacted (any state shown is from an earlier check): {', '.join(report.skipped)}")
     if report.sent is False:
         click.echo("a notification did NOT go out — it is retried on the next run")
+    return report  # click ignores it; `enroll-finish` / `enroll-accept` read it

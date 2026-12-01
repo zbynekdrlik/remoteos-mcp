@@ -38,6 +38,7 @@ from remoteos.gateway import (  # noqa: F401 (registers machine remove/rename)
 )
 from remoteos.gateway.accesslog import DEFAULT_ACCESS_LOG_PATH, read_access_log
 from remoteos.gateway.manifest import DEFAULT_MANIFEST_PATH
+from remoteos.gateway.measure_registry import DEFAULT_MEASURE_ROOT
 from remoteos.gateway.registry import (
     DEFAULT_MACHINES_PATH,
     DEFAULT_REGISTRY_PATH,
@@ -60,6 +61,7 @@ class _Paths:
     machines: Path
     access_log: Path
     manifest: Path = DEFAULT_MANIFEST_PATH
+    measure_root: Path = DEFAULT_MEASURE_ROOT
 
 
 def check_bind_host(host: str) -> str:
@@ -120,15 +122,26 @@ def check_bind_host(host: str) -> str:
     show_default=True,
     help="Projects manifest (TOML): which project reaches which machines (sync-configs).",
 )
+@click.option(
+    "--measure-root",
+    type=click.Path(readable=False, path_type=Path),  # no check here: a broken registry must never stop a command
+    envvar="REMOTEOS_GATEWAY_MEASURE_ROOT",
+    default=DEFAULT_MEASURE_ROOT,
+    show_default=True,
+    help="airuleset's measurement registry (#151): `serve` flags and counts calls, `check` skips held boxes.",
+)
 @click.version_option(__version__, prog_name="remoteos-gateway")
 @click.pass_context
-def main(ctx: click.Context, registry: Path, machines: Path, access_log: Path, manifest: Path) -> None:
+def main(
+    ctx: click.Context, registry: Path, machines: Path, access_log: Path, manifest: Path, measure_root: Path
+) -> None:
     """remoteos MCP gateway — expose managed machines to remote fleet consumers."""
     ctx.obj = _Paths(
         registry=registry.expanduser(),
         machines=machines.expanduser(),
         access_log=access_log.expanduser(),
         manifest=manifest.expanduser(),
+        measure_root=measure_root.expanduser(),
     )
 
 
@@ -144,8 +157,20 @@ def main(ctx: click.Context, registry: Path, machines: Path, access_log: Path, m
     default="info",
     show_default=True,
 )
+@click.option(
+    "--local-host",
+    envvar="REMOTEOS_GATEWAY_LOCAL_HOST",
+    default=socket.gethostname,
+    help="This host as projects.toml spells it: only a project here has an account in the registry (#151).",
+)
+@click.option(
+    "--write-counter",
+    is_flag=True,
+    envvar="REMOTEOS_GATEWAY_WRITE_COUNTER",
+    help="Write the call counter (#151). Only for the managed gateway: its systemd unit sets this.",
+)
 @click.pass_obj
-def serve(paths: _Paths, host: str, port: int, log_level: str) -> None:
+def serve(paths: _Paths, host: str, port: int, log_level: str, local_host: str, write_counter: bool) -> None:
     """Run the gateway (foreground; the user systemd unit runs this)."""
     check_bind_host(host)
     logging.basicConfig(
@@ -159,6 +184,7 @@ def serve(paths: _Paths, host: str, port: int, log_level: str) -> None:
 
     from remoteos.gateway.accesslog import AccessLog
     from remoteos.gateway.app import create_app
+    from remoteos.gateway.measure import Measurement
     from remoteos.gateway.registry import LiveConfig
 
     log.info(
@@ -175,7 +201,14 @@ def serve(paths: _Paths, host: str, port: int, log_level: str) -> None:
     except (RegistryError, MachineSourceError) as exc:
         log.error("refusing to start: %s", exc)
         raise click.ClickException(f"refusing to start: {exc}") from exc
-    app = create_app(config, AccessLog(paths.access_log))
+    measurement = Measurement(
+        config,
+        paths.measure_root,
+        manifest_path=paths.manifest,
+        local_host=local_host,
+        write_counter=write_counter,
+    )
+    app = create_app(config, AccessLog(paths.access_log), measurement=measurement)
     uvicorn.run(
         app,
         host=host,
@@ -358,7 +391,7 @@ def list_cmd(paths: _Paths) -> None:
 @click.option("--tail", type=click.IntRange(min=1), default=20, show_default=True, help="Last N records.")
 @click.pass_obj
 def log_cmd(paths: _Paths, consumer_name: str | None, tail: int) -> None:
-    """Show the access log (time, consumer, machine, method, tool, status, duration)."""
+    """Show the access log (time, consumer, machine, method, tool, status, duration, measurement flags)."""
     records = read_access_log(paths.access_log, consumer=consumer_name, tail=tail)
     if not records:
         click.echo(f"no matching records in {paths.access_log}")
@@ -371,8 +404,18 @@ def log_cmd(paths: _Paths, consumer_name: str | None, tail: int) -> None:
             f"{_printable(r.get('ts', '?'))}  {_printable(r.get('consumer') or '-')}  "
             f"{_printable(r.get('machine', '?'))}  {_printable(r.get('http_method', '?'))} {rpc}  "
             f"status={_printable(r.get('status'))}  {_printable(r.get('outcome', '?'))}  "
-            f"{_printable(r.get('duration_ms', '?'))}ms"
+            f"{_printable(r.get('duration_ms', '?'))}ms{_window_text(r.get('measure_window'))}"
         )
+
+
+def _window_text(flags: object) -> str:
+    """The measurement flags (#151) of one record. Older records have none; a damaged one shows none."""
+    shown = [
+        f"{flag['kind']} {flag['box']} ({flag['account']})"
+        for flag in (flags if isinstance(flags, list) else [])
+        if isinstance(flag, dict) and all(isinstance(flag.get(key), str) for key in ("kind", "box", "account"))
+    ]
+    return "  window: " + _printable(", ".join(shown)) if shown else ""
 
 
 def _printable(value: object) -> str:
