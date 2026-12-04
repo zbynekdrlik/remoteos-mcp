@@ -263,6 +263,68 @@ def run(stack, tmp_path, caplog, monkeypatch):
         assert secret not in stack.access_log.read_text(encoding="utf-8")
 
 
+@pytest.fixture
+def fleet_run(stack, tmp_path, run, monkeypatch):
+    """``run`` with a fleet-only config (#153): the ``fleet`` entry and no machine entries."""
+    fleet = {
+        "type": "http",
+        "url": f"{stack.gateway_base}/fleet/mcp",
+        "headers": {"Authorization": f"Bearer {stack.token}"},
+    }
+    project = tmp_path / "fleet-only"
+    path = stack.config(project, fleet=fleet)
+    servers = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]
+    for name in (MACHINE, OTHER_MACHINE, "linux-direct"):
+        del servers[name]
+    path.write_text(json.dumps({"mcpServers": servers}, indent=2), encoding="utf-8")
+    monkeypatch.chdir(project)
+    return run
+
+
+def test_fleet_only_shell_keeps_stdout_stderr_and_the_remote_exit_code(fleet_run):
+    ran = fleet_run(MACHINE, "Shell", "echo out-line; echo err-line >&2; exit 3")
+    assert (ran.code, ran.stdout, ran.stderr) == (3, "out-line\n", "err-line\n")
+
+
+def test_fleet_only_put_then_get_round_trips_a_binary_file(fleet_run, tmp_path):
+    payload = secrets.token_bytes(200_000) + b"\x00\r\n\xff" * 64
+    local = tmp_path / "payload.bin"
+    local.write_bytes(payload)
+    remote = tmp_path / "remote side" / "copy.bin"
+
+    put = fleet_run(MACHINE, "put", str(local), str(remote))
+    assert (put.code, put.stderr) == (0, "")
+    back = tmp_path / "back.bin"
+    got = fleet_run(MACHINE, "get", str(remote), str(back))
+    assert (got.code, got.stderr) == (0, "")
+    assert _sha256(back.read_bytes()) == _sha256(payload)
+
+
+def test_fleet_only_a_machine_the_token_may_not_use_is_126_not_allowed(fleet_run):
+    ran = fleet_run(OTHER_MACHINE, "Shell", "echo no")
+    assert ran.code == 126
+    assert "not allowed" in ran.stderr and ran.stdout == ""
+
+
+def test_fleet_only_a_tool_error_of_the_machine_stays_125(fleet_run, tmp_path):
+    ran = fleet_run(MACHINE, "get", str(tmp_path / "missing.bin"), str(tmp_path / "out.bin"))
+    assert ran.code == 125
+    assert not (tmp_path / "out.bin").exists()
+
+
+def test_fleet_only_list_asks_the_gateway_and_shows_only_the_granted_machines(fleet_run):
+    ran = fleet_run("--list")
+    assert (ran.code, ran.stdout) == (0, f"{MACHINE}\n")
+
+
+def test_a_config_with_machine_entries_lists_them_without_asking_the_fleet(run, stack, tmp_path, monkeypatch):
+    project = tmp_path / "mixed"
+    stack.config(project, fleet={"type": "http", "url": "http://127.0.0.1:9/fleet/mcp"})  # dead: never asked
+    monkeypatch.chdir(project)
+    ran = run("--list")
+    assert ran.code == 0 and MACHINE in ran.stdout.split()
+
+
 # -- Shell: stdout, stderr and the exit code ---------------------------------------------------
 
 

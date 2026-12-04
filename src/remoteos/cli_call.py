@@ -11,6 +11,12 @@ else ``--project NAME`` (``~/.claude/mcp-configs/NAME.mcp.json``, what ``remoteo
 sync-configs`` writes), else ``./.mcp.json``. The token is read from that file only. It never
 goes into an argv, an output line or a log record.
 
+A machine with no entry of its own goes through the config's ``fleet`` entry (the gateway's
+``/fleet/mcp``, #153): the same tool, wrapped in the fleet's ``Call``, with the same token and
+allow-list. A project switched to ``fleet_only`` keeps working that way; ``--list`` of a config
+with no machine entries asks the fleet's ``ListMachines``. A fleet reply is at most 20 MB, so a
+``get`` of a file over about 7 MB needs the machine's own entry.
+
 Exit codes:
 
 - ``Shell``: the remote command's exit code (Shell's structured ``exit_code``; from an older
@@ -63,6 +69,7 @@ EXIT_BROKEN_PIPE = 141  # 128 + SIGPIPE, what a shell reports for a writer whose
 # The fleet's MCP names: ``win-…``, ``linux-…``, ``mac-…`` (an http entry with another name, e.g.
 # a project's own n8n server, is not a machine this CLI talks to).
 _FLEET_NAME_RE = re.compile(r"(?:win|linux|mac)-[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+FLEET_SERVER = "fleet"  # the gateway's fleet entry (gateway/registry.FLEET_SERVER)
 _PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # as gateway/manifest.py
 # Every wrapped tool's reply starts with the task id (taskmanager.wrap_sync_tool).
 _TASK_PREFIX_RE = re.compile(r"\A\[task:[^\]\s]+\] ?")
@@ -101,6 +108,7 @@ class Machine:
     name: str
     url: str
     authorization: str | None = field(default=None, repr=False)  # "Bearer <token>": never printed
+    via_fleet: bool = False  # url is the gateway's /fleet/mcp: each tool goes through its Call
 
 
 def config_path(config: Path | None, project: str | None, cwd: Path | None = None) -> Path:
@@ -135,7 +143,19 @@ def fleet_machines(servers: dict) -> list[str]:
     return sorted(name for name, entry in servers.items() if _FLEET_NAME_RE.fullmatch(name) and _usable(entry))
 
 
+def fleet_entry(servers: dict) -> dict | None:
+    """The config's gateway ``fleet`` entry (an http(s) url ending in ``/fleet/mcp``), or None."""
+    entry = servers.get(FLEET_SERVER)
+    if _usable(entry) and entry["url"].rstrip("/").endswith(f"/{FLEET_SERVER}/mcp"):
+        return entry
+    return None
+
+
 def resolve_machine(servers: dict, name: str, path: Path) -> Machine:
+    fleet = fleet_entry(servers)
+    if _FLEET_NAME_RE.fullmatch(name) and name not in servers and fleet is not None:
+        # no entry of its own: the fleet entry; the gateway decides whether this token may use it
+        return Machine(name=name, url=fleet["url"], authorization=authorization_header(fleet), via_fleet=True)
     if not _FLEET_NAME_RE.fullmatch(name) or name not in servers:
         known = ", ".join(fleet_machines(servers)) or "none"
         raise CallFailed(EXIT_NO_CALL, f"unknown machine {name!r} in {path} (known: {known})")
@@ -408,11 +428,48 @@ async def call_tool(machine: Machine, tool: str, arguments: dict, wait_s: float)
     try:
         async with client:
             connected = True
+            if machine.via_fleet:
+                wrapped = {"machine": machine.name, "tool": tool, "arguments": arguments}
+                result = await client.call_tool("Call", wrapped, raise_on_error=False, timeout=wait_s)
+                refused = _fleet_refusal(result, machine)
+                if refused is not None:
+                    raise refused
+                return result
             return await client.call_tool(tool, arguments, raise_on_error=False, timeout=wait_s)
+    except CallFailed:
+        raise
     except Exception as exc:  # no tool result exists
         log.debug("call to %s failed: %s", machine.name, type(exc).__name__)
         answered = _protocol_failure(exc, machine) if connected and http_errors.status is None else None
         raise (answered or _transport_failure(exc, machine, http_errors.status)) from None
+
+
+def _fleet_refusal(result, machine: Machine) -> CallFailed | None:
+    """A fleet ``Call`` error that the gateway raised itself (not allowed, not available,
+    unreachable, unauthorized): no tool ran, so it is 126 like the machine url's 403/404/503.
+    The machine's own tool errors come back as its result and stay 125."""
+    if not getattr(result, "is_error", False):
+        return None
+    text = result_text(result)
+    if text == "Unauthorized" or text.startswith(f"Machine {machine.name!r}"):
+        return CallFailed(EXIT_NO_CALL, f"{machine.name} (through fleet): {text}")
+    return None
+
+
+def fleet_listing(entry: dict, wait_s: float = CONNECT_TIMEOUT_S) -> list[str]:
+    """The machine names the fleet's ``ListMachines`` gives this token."""
+    machine = Machine(name=FLEET_SERVER, url=entry["url"], authorization=authorization_header(entry))
+    result = asyncio.run(_list_through_fleet(machine, wait_s))
+    if result.is_error:
+        raise CallFailed(EXIT_NO_CALL, f"fleet ListMachines: {result_text(result)}")
+    rows = (getattr(result, "structured_content", None) or {}).get("result")
+    if not isinstance(rows, list):
+        raise CallFailed(EXIT_NO_CALL, "fleet ListMachines gave no machine list")
+    return sorted(row["machine"] for row in rows if isinstance(row, dict) and isinstance(row.get("machine"), str))
+
+
+async def _list_through_fleet(machine: Machine, wait_s: float):
+    return await call_tool(machine, "ListMachines", {}, wait_s)
 
 
 def _run(machine: Machine, tool: str, arguments: dict, wait_s: float):
@@ -678,7 +735,13 @@ def main(machine, tool, args, config, project, list_machines, timeout, cwd, json
     try:
         path = config_path(config, project)
         if call is None:
-            for name in fleet_machines(load_servers(path)):
+            servers = load_servers(path)
+            names = fleet_machines(servers)
+            fleet = fleet_entry(servers)
+            if not names and fleet is not None:  # fleet_only: only the gateway knows the machines
+                prepare_process()
+                names = sorted(set(names) | set(fleet_listing(fleet)))
+            for name in names:
                 _echo(name)
             code = 0
         else:

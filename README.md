@@ -1085,7 +1085,10 @@ remoteos-call win-resolume-pp GetSystemInfo --json '{}'      # any tool, its tex
 current directory. The machine entry's `url` and `Authorization` header are read the way the
 gateway reads them (`gateway/registry.py`: any spelling of the header name, an http(s) url with
 a host). Only `win-…`, `linux-…` and `mac-…` entries count as machines. The token is read from
-that file only: it is never in an argv, an output line or a log record. The request goes
+that file only: it is never in an argv, an output line or a log record. A machine with no
+entry of its own goes through the config's `fleet` entry (a `fleet_only` project, #153): the
+same tool through the fleet's `Call`, the same exit codes (a machine the token may not use is
+126); `--list` then asks the gateway. A fleet reply is at most 20 MB. The request goes
 straight to the url: `HTTP(S)_PROXY`, `~/.netrc` and `SSL_CERT_FILE`/`SSL_CERT_DIR` are ignored
 (an https url is verified against the system trust store).
 

@@ -21,6 +21,14 @@ paths:
 - **The config is read with the gateway's helpers** (`gateway/registry.py`: `read_json_file`,
   `authorization_header` (any spelling, the last one wins), `is_http_url` (urlsplit can RAISE)),
   so the CLI and the gateway agree on what a valid entry is.
+- **The `fleet` fallback (#153):** a `win-`/`linux-`/`mac-` name with no entry of its own, in a
+  config holding a `fleet` entry (url ending `/fleet/mcp`), becomes `Machine(via_fleet=True)`:
+  `call_tool` sends the fleet's `Call(machine, tool, arguments)` with the same token. A gateway
+  refusal comes back as a tool error whose text starts `Machine '<name>'` or is `Unauthorized`
+  (`fleet._refusal` / `_session`): `_fleet_refusal` turns it into 126 like a 403/404/503 on the
+  machine url; the machine's own errors stay 125. `--list` asks `ListMachines` only when the config
+  has no machine entries (fleet_only), so a normal config lists offline. A fleet reply is capped
+  at 20 MB (`fleet._ReplyBudget`): a big `get` needs a machine entry.
 - **The task manager prefixes `[task:<id>] ` to the FIRST TEXT block** (`taskmanager.wrap_sync_tool`),
   success and error alike — not always the first block (Snapshot: image first), and a reply
   without text gets a prefix-only text block in front. `result_text` strips it ONCE there and drops
