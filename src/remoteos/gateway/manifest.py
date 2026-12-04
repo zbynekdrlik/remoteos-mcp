@@ -21,6 +21,8 @@
 Adding a machine or a project = one line here + ``remoteos-gateway sync-configs``. ``~`` in
 ``config`` is the home of ``account`` on ``host``. ``mode = "direct"`` writes the machine
 keys themselves, so it is allowed only for the gateway's own account (``sync.py`` checks).
+``fleet_only = true`` (gateway mode only, #153) gives the project the ``fleet`` server alone: no
+per-machine entries, the same allow-list (``machines``).
 A project lists at least one machine; to take a project off, remove its table.
 """
 
@@ -52,7 +54,7 @@ _GATEWAY_URL_RE = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+")
 
 _TOP_KEYS = frozenset({"gateway", "projects"})
 _GATEWAY_KEYS = frozenset({"url"})
-_PROJECT_KEYS = frozenset({"host", "account", "config", "machines", "mode"})
+_PROJECT_KEYS = frozenset({"host", "account", "config", "machines", "mode", "fleet_only"})
 _REQUIRED = ("host", "account", "config", "machines")
 
 
@@ -76,6 +78,7 @@ class Project:
     config: str
     machines: tuple[str, ...]
     mode: str = MODE_GATEWAY
+    fleet_only: bool = False
 
     @property
     def consumer(self) -> str:
@@ -173,7 +176,14 @@ def _parse_project(name: str, raw: object, source: object) -> Project:
     mode = raw.get("mode", MODE_GATEWAY)
     if mode not in (MODE_GATEWAY, MODE_DIRECT):
         raise ManifestError(f"{where} mode must be {MODE_GATEWAY!r} or {MODE_DIRECT!r}, got {mode!r}")
-    project = Project(name=name, host=host, account=account, config=config, machines=tuple(machines), mode=mode)
+    fleet_only = raw.get("fleet_only", False)
+    if not isinstance(fleet_only, bool):
+        raise ManifestError(f"{where} fleet_only must be true or false, got {fleet_only!r}")
+    if fleet_only and mode != MODE_GATEWAY:
+        raise ManifestError(f"{where} fleet_only needs mode = {MODE_GATEWAY!r}: a direct project has no fleet server")
+    project = Project(
+        name=name, host=host, account=account, config=config, machines=tuple(machines), mode=mode, fleet_only=fleet_only
+    )
     try:
         validate_consumer_name(project.consumer)
     except RegistryError as exc:  # say which manifest entry produced the bad name

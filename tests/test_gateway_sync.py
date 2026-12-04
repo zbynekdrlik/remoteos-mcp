@@ -461,6 +461,126 @@ def test_a_manifest_line_plus_sync_reaches_a_session_that_never_restarted(fleet,
     assert fleet.token_of(path, "fleet") == token  # the session's token never changed
 
 
+# -- fleet only (#153) ----------------------------------------------------------------------
+
+
+def test_fleet_only_leaves_only_the_fleet_entry_keeps_the_token_the_allow_list_and_other_entries(fleet):
+    path = fleet.write_config("camera-box", fleet.camera_box_text())
+    fleet.write_manifest({"camera-box": fleet.camera_box_project()})
+    assert fleet.run().exit_code == 0
+    token = fleet.token_of(path, "fleet")
+
+    fleet.write_manifest({"camera-box": {**fleet.camera_box_project(), "fleet_only": True}})
+    result = fleet.run()
+
+    assert result.exit_code == 0, result.output
+    servers = fleet.servers(path)
+    assert servers["fleet"] == _gateway_entry("fleet", token)  # running sessions keep their token
+    assert not {"win-stream-snv", "linux-cam1", "linux-cam2"} & set(servers)
+    assert "  - linux-cam1  (fleet only)" in result.output
+    text = path.read_text(encoding="utf-8")
+    for fragment in fleet.non_fleet_fragments():  # hand-made entries stay byte-equal
+        assert fragment in text
+    consumer = load_registry(fleet.registry).consumers["camera-box@dev1"]
+    assert consumer.machines == list(fleet.camera_box_project()["machines"])
+    _assert_no_secret(result.output, [*fleet.secrets(), token])
+
+    again = fleet.run()
+    assert again.exit_code == 0 and "camera-box: unchanged" in again.output
+
+
+def test_dropping_fleet_only_brings_the_machine_entries_back_with_the_same_token(fleet):
+    path = fleet.write_config("camera-box", '{\n  "mcpServers": {}\n}\n')
+    fleet.write_manifest({"camera-box": {**fleet.camera_box_project(), "fleet_only": True}})
+    assert fleet.run().exit_code == 0
+    assert set(fleet.servers(path)) == {"fleet"}
+    token = fleet.token_of(path, "fleet")
+
+    fleet.write_manifest({"camera-box": fleet.camera_box_project()})
+
+    assert fleet.run().exit_code == 0
+    servers = fleet.servers(path)
+    assert set(servers) == {"fleet", "win-stream-snv", "linux-cam1", "linux-cam2"}
+    assert all(fleet.token_of(path, name) == token for name in servers)
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ({"fleet_only": "yes"}, "fleet_only must be true or false"),
+        ({"fleet_only": 1}, "fleet_only must be true or false"),
+        ({"fleet_only": True, "mode": "direct"}, "fleet_only needs mode = 'gateway'"),
+    ],
+)
+def test_a_bad_fleet_only_refuses_the_whole_run(fleet, extra, message):
+    path = fleet.write_config("camera-box", fleet.camera_box_text())
+    before = path.read_bytes()
+    fleet.write_manifest({"camera-box": {**fleet.camera_box_project(), **extra}})
+
+    result = fleet.run()
+
+    assert result.exit_code != 0
+    assert message in result.output
+    assert path.read_bytes() == before
+
+
+def test_fleet_only_with_a_foreign_fleet_entry_fails_that_project_and_writes_nothing(fleet):
+    foreign = '"fleet" : {"type": "http", "url": "https://other.example.test/mcp"}'
+    path = fleet.write_config("camera-box", '{\n  "mcpServers": {\n    ' + foreign + "\n  }\n}\n")
+    before = path.read_bytes()
+    fleet.write_manifest({"camera-box": {**fleet.camera_box_project(), "fleet_only": True}})
+
+    result = fleet.run()
+
+    assert result.exit_code != 0
+    assert "fleet_only would leave this project no MCP access" in result.output
+    assert path.read_bytes() == before
+
+
+def test_a_fleet_only_session_reaches_exactly_its_granted_machines(fleet, tmp_path):
+    """The proof each switched project needs, on the real stack: through the fleet entry alone,
+    ListMachines shows the granted machine, Call reaches it, and a machine it was not granted is
+    refused "not allowed" without reaching the box."""
+    with (
+        RealMachine(fleet.keys["linux-cam1"]) as granted,
+        RealMachine(fleet.keys["linux-cam2"]) as other,
+    ):
+        write_private_json(
+            fleet.keystore,
+            {
+                "linux-cam1": {"url": granted.url, "key": fleet.keys["linux-cam1"], "org": "nlmedia"},
+                "linux-cam2": {"url": other.url, "key": fleet.keys["linux-cam2"], "org": "nlmedia"},
+            },
+        )
+        path = fleet.write_config("restreamer", '{\n  "mcpServers": {}\n}\n')
+        project = {"host": "dev1", "account": ME, "config": str(path), "machines": ["linux-cam1"], "fleet_only": True}
+        fleet.write_manifest({"restreamer": project})
+        assert fleet.run().exit_code == 0
+        assert set(fleet.servers(path)) == {"fleet"}
+        token = fleet.token_of(path, "fleet")
+        app = create_app(LiveConfig(fleet.registry, fleet.keystore), AccessLog(tmp_path / "access.jsonl"))
+
+        with LoopbackServer(app) as gateway:
+
+            async def go():
+                async with Client(f"{gateway.base_url}/fleet/mcp", auth=BearerAuth(token), mode="legacy") as client:
+                    listed = await client.call_tool("ListMachines")
+                    called = await client.call_tool(
+                        "Call", {"machine": "linux-cam1", "tool": "Echo", "arguments": {"text": "ahoj"}}
+                    )
+                    refused = await client.call_tool_mcp(
+                        "Call", {"machine": "linux-cam2", "tool": "Echo", "arguments": {"text": "x"}}
+                    )
+                    return listed, called, refused
+
+            listed, called, refused = asyncio.run(go())
+
+    assert [m["machine"] for m in listed.structured_content["result"]] == ["linux-cam1"]
+    assert called.content[0].text == "echo: ahoj"
+    assert refused.is_error and "not allowed" in refused.content[0].text
+    assert other.received == []
+
+
 # -- direct projects (remoteos-mcp), other hosts, other accounts --------------------------
 
 

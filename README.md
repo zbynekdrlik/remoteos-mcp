@@ -809,6 +809,12 @@ mcp__fleet__Call  machine="win-new-box"  tool="Shell"  arguments={"command": "ho
 - **The per-machine entries stay.** They have typed tools, so use them when they exist. `fleet` is
   the way to a box that has no server of its own in this session yet.
 - **Direct projects get no `fleet` entry:** remoteos-mcp stays independent of the gateway.
+- **Fleet only (#153).** `fleet_only = true` in a project's table gives it the `fleet` entry
+  alone: `sync-configs` takes out the per-machine entries it wrote (hand-made entries stay) and
+  keeps the token. The allow-list is still the project's `machines`: `ListMachines` shows only
+  those and `Call` refuses any other machine with "not allowed". Gateway mode only. Delete the line
+  and run `sync-configs` to get the entries back. Each session needs a restart to drop its old
+  servers. Projects are switched one at a time, three days apart (airuleset#1423).
 - **Limits.** A `Call` reply is at most 20 MB on the wire, and 32 MB across all calls in flight; over
   that it is an error ("try again" when only the second limit was hit). A text result counts twice
   (`content` + `structuredContent`), so that is about 9 MB of text, or a FileDownload of about

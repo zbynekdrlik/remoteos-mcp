@@ -9,6 +9,9 @@ For each ``[projects.<name>]`` of ``projects.toml``:
   under the SAME server name, so every tool name (``mcp__<machine>__Shell``) stays. One more
   entry, ``fleet`` (``<gateway>/fleet/mcp``, same token), reaches a machine added later without
   a session restart. A ``fleet`` entry with another url is kept, with a warning.
+- **fleet only** (``fleet_only = true``, gateway mode, #153): the ``fleet`` entry alone. The
+  per-machine entries sync wrote go; the allow-list stays the manifest's machines. A foreign
+  ``fleet`` entry then fails the project (it would be left with no MCP access).
 - **direct mode** (remoteos-mcp; only the gateway's own account on its own host): the entries
   carry the key store's url + key, so the project can debug a machine when the gateway is down.
 
@@ -317,12 +320,19 @@ def plan_project(
             for entry in parsed.entries
             if (token := bearer_value(authorization_header(entry.value) or "")) is not None
         )
-        desired = {m: gateway_entry(manifest.machine_url(m), plan.token) for m in project.machines}
+        # fleet_only (#153): the fleet server alone; the allow-list is still ``machines``.
+        machine_entries = () if project.fleet_only else project.machines
+        desired = {m: gateway_entry(manifest.machine_url(m), plan.token) for m in machine_entries}
         # Sync's shape is enough here, unlike owned(): at an old gateway url its token may be long
         # unregistered, and a stuck entry would leave the project without a fleet server for good.
         fleet_url = next((_url(e.value) for e in parsed.entries if e.name == FLEET_SERVER), None)
         if fleet_url is None or (isinstance(fleet_url, str) and fleet_url.endswith(f"/{FLEET_SERVER}/mcp")):
             desired[FLEET_SERVER] = gateway_entry(manifest.machine_url(FLEET_SERVER), plan.token)
+        elif project.fleet_only:
+            raise SyncError(
+                f"'{FLEET_SERVER}' in this config is not sync's, and fleet_only would leave this project no"
+                " MCP access at all — rename that entry, or drop fleet_only"
+            )
         else:
             plan.notes.append(
                 f"  ! '{FLEET_SERVER}' in this config is not sync's — left as it is, so this project gets no"
@@ -350,7 +360,8 @@ def plan_project(
                 was = _url(entry.value)
                 plan.lines.append(f"  ~ {_describe(entry.name, desired[entry.name], plan)}  (was {was})")
         elif owned(entry.name, entry.value):
-            plan.lines.append(f"  - {entry.name}  (left the manifest)")
+            why = "fleet only" if project.fleet_only and entry.name in project.machines else "left the manifest"
+            plan.lines.append(f"  - {entry.name}  ({why})")
         else:
             out.append((entry.name, entry.raw))
             kept.append(entry.name)
