@@ -386,6 +386,11 @@ paths:
   - sync: `fleet` joins `desired` in gateway mode only, so a direct project gets none and `owned()`
     removes it when a project turns direct. An entry named `fleet` stays only with a url not
     ending in `/fleet/mcp`: the shape alone decides, because an old-url entry's token may be dead.
+  - `fleet_only` (#153, `Project.fleet_only`, strict TOML bool, refused with `mode = "direct"`):
+    `plan_project` leaves the machines out of `desired`, so `owned()` removes sync's own entries
+    (`- <m>  (fleet only)`); the allow-list still comes from `machines`. A foreign `fleet` entry
+    is then a `SyncError` for that project (no access at all otherwise), not the usual warning.
+    Rollout: one project at a time, 3 days apart; tell airuleset each project and date.
   - Tests: `RealMachine` + `LoopbackServer` (`fleet_harness.py`) are real FastMCP / uvicorn on
     loopback, in-process so caplog sees them. uvicorn keeps a connection open through
     `force_exit`, so a dying box is simulated by raising after the headers (`die_at_tool_answer`).
