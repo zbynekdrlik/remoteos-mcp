@@ -4,7 +4,7 @@ For each project in ``projects.toml`` the sync ensures a consumer ``<project>@<h
 stable token and an allow-list EXACTLY equal to the manifest, and rewrites ONLY the fleet
 entries of that project's config (same server names, so tool names do not change). Every other
 entry stays byte-equal. Writes are atomic, 0600, after a backup; dev2 / other accounts go
-through ``ssh`` / ``sudo -u`` (faked at the OS boundary here). No key or token may ever be
+through ``ssh`` (faked at the OS boundary here). No key or token may ever be
 printed or logged. Every file lives under ``tmp_path``.
 """
 
@@ -14,6 +14,7 @@ import asyncio
 import json
 import os
 import pwd
+import re
 import stat
 from pathlib import Path
 
@@ -630,7 +631,7 @@ def test_a_direct_project_on_another_host_is_refused_before_anything_is_written(
     assert fleet.registry.read_bytes() == before
 
 
-def test_other_hosts_go_over_ssh_and_other_accounts_over_sudo_with_secrets_only_on_stdin(fleet, monkeypatch):
+def test_every_other_account_goes_over_ssh_on_this_host_too_with_secrets_only_on_stdin(fleet, monkeypatch):
     log = install_fake_remote_tools(fleet.tmp / "bin", monkeypatch)
     presenter = fleet.write_config("presenter", fleet.camera_box_text())
     fohmixer = fleet.write_config("fohmixer", '{\n  "mcpServers": {}\n}\n')
@@ -653,9 +654,10 @@ def test_other_hosts_go_over_ssh_and_other_accounts_over_sudo_with_secrets_only_
     assert any(p.name.startswith(".backup-") for p in presenter.parent.iterdir())
     calls = remote_calls(log)
     ssh = [c["argv"] for c in calls if c["tool"] == "ssh"]
-    sudo = [c["argv"] for c in calls if c["tool"] == "sudo"]
-    assert ssh and all("BatchMode=yes" in argv and "newlevel@dev2" in argv for argv in ssh)
-    assert sudo and all(argv[:3] == ["-n", "-u", "fohmixer"] for argv in sudo)
+    assert ssh and all("BatchMode=yes" in argv for argv in ssh)
+    destinations = {a for argv in ssh for a in argv if re.fullmatch(r"[\w.-]+@[\w.-]+", a)}
+    assert destinations == {"newlevel@dev2", "fohmixer@dev1"}
+    assert [c for c in calls if c["tool"] != "ssh"] == []  # no sudo: the gateway's account has none (#156)
     argv_text = json.dumps(calls)
     _assert_no_secret(argv_text, [*fleet.secrets(), p_token, f_token])  # contents travel on stdin only
     registry = load_registry(fleet.registry)
@@ -663,10 +665,9 @@ def test_other_hosts_go_over_ssh_and_other_accounts_over_sudo_with_secrets_only_
     assert registry.consumers["fohmixer@dev1"].machines == ["linux-cam2"]
 
 
-def test_missing_ssh_or_sudo_access_prints_the_one_time_step_and_the_rest_still_syncs(fleet, monkeypatch):
+def test_missing_ssh_access_prints_the_one_time_step_and_the_rest_still_syncs(fleet, monkeypatch):
     install_fake_remote_tools(fleet.tmp / "bin", monkeypatch)
     monkeypatch.setenv("FAKE_SSH_DENY", "1")
-    monkeypatch.setenv("FAKE_SUDO_DENY", "1")
     camera_box = fleet.write_config("camera-box", fleet.camera_box_text())
     presenter = fleet.write_config("presenter", '{\n  "mcpServers": {}\n}\n')
     fohmixer = fleet.write_config("fohmixer", '{\n  "mcpServers": {}\n}\n')
@@ -682,7 +683,8 @@ def test_missing_ssh_or_sudo_access_prints_the_one_time_step_and_the_rest_still_
 
     assert result.exit_code == 1
     assert "ssh-copy-id newlevel@dev2" in result.output
-    assert "NOPASSWD" in result.output and "fohmixer" in result.output
+    assert "ssh-copy-id fohmixer@dev1" in result.output
+    assert "sudo" not in result.output
     assert fleet.servers(camera_box)["linux-cam1"]["url"] == f"{GATEWAY}/linux-cam1/mcp"  # synced anyway
     consumers = load_registry(fleet.registry).consumers
     assert "presenter@dev2" not in consumers and "fohmixer@dev1" not in consumers  # no token without a config

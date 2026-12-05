@@ -307,8 +307,8 @@ def test_a_failed_scan_is_reported_and_fails_nothing(run, monkeypatch):
     run.manifest(account="another-account")
     real_run = live_sessions.find_sessions
 
-    def denied(target, config):  # the write went through; the scan's sudo is refused
-        monkeypatch.setenv("FAKE_SUDO_DENY", "1")
+    def denied(target, config):  # the write went through; the scan's ssh is refused
+        monkeypatch.setenv("FAKE_SSH_DENY", "1")
         return real_run(target, config)
 
     monkeypatch.setattr(live_sessions, "find_sessions", denied)
@@ -317,10 +317,10 @@ def test_a_failed_scan_is_reported_and_fails_nothing(run, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "cannot list the live sessions of camera-box" in result.output
     assert live_sessions.TITLE not in result.output
-    assert any(call["tool"] == "sudo" for call in remote_calls(log))
+    assert any(call["tool"] == "ssh" for call in remote_calls(log))
 
 
-@pytest.mark.parametrize(("overrides", "tool"), [({"account": "another-account"}, "sudo"), ({"host": "dev2"}, "ssh")])
+@pytest.mark.parametrize(("overrides", "tool"), [({"account": "another-account"}, "ssh"), ({"host": "dev2"}, "ssh")])
 def test_the_other_writers_scan_through_the_same_target_with_no_secret_in_an_argv(run, monkeypatch, overrides, tool):
     log = install_fake_remote_tools(run.tmp / "bin", monkeypatch)
     run.manifest(**overrides)
