@@ -1,12 +1,16 @@
-"""Read and write a project's MCP config where it lives (#51): this account, another account on
-this host (``sudo -n -u``), or another host (``ssh -o BatchMode=yes``).
+"""Read and write a project's MCP config where it lives (#51): this account, or any other
+account, on this host or another one, over ``ssh -o BatchMode=yes <account>@<host>``.
 
-All three run the SAME code, ``fileops.py``: in-process for this account, otherwise its source
+Another account on THIS host goes over ssh too, never ``sudo`` (#156): the gateway runs in its
+own account, which has no sudo, and each target accepts the gateway's key only through a
+forced-command writer (read / write of its declared config).
+
+Both run the SAME code, ``fileops.py``: in-process for this account, otherwise its source
 via ``python3 -c``. The config's content (it holds tokens and keys) travels on stdin/stdout
 only; an argv holds the helper's source, an operation and a path — never a secret.
 
-When ssh or sudo access is missing, ``AccessError`` carries the exact one-time step to grant it.
-``REMOTEOS_GATEWAY_SSH`` / ``REMOTEOS_GATEWAY_SUDO`` name the binaries (the tests use fakes).
+When ssh access is missing, ``AccessError`` carries the exact one-time step to grant it.
+``REMOTEOS_GATEWAY_SSH`` names the binary (the tests use a fake).
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ class TargetError(Exception):
 
 
 class AccessError(TargetError):
-    """ssh / sudo access is missing; the message names the one-time step."""
+    """ssh access is missing; the message names the one-time step."""
 
 
 def current_account() -> str:
@@ -52,20 +56,17 @@ def last_line(data: bytes) -> str:
 
 @dataclass(frozen=True)
 class Target:
-    """Where one project's config lives. ``kind`` is ``local``, ``sudo`` or ``ssh``."""
+    """Where one project's config lives. ``kind`` is ``local`` or ``ssh``."""
 
     kind: str
     host: str
     account: str
     local_host: str
     ssh_bin: str = "ssh"
-    sudo_bin: str = "sudo"
 
     @property
     def label(self) -> str:
-        if self.kind == "ssh":
-            return f"ssh {self.account}@{self.host}"
-        return f"sudo -u {self.account}" if self.kind == "sudo" else "local"
+        return f"ssh {self.account}@{self.host}" if self.kind == "ssh" else "local"
 
     # -- operations ------------------------------------------------------------------------
 
@@ -124,8 +125,6 @@ class Target:
         helper = ["python3", "-c", source or _helper_source(), *op_args]
         if self.kind == "local":
             return helper
-        if self.kind == "sudo":
-            return [self.sudo_bin, "-n", "-u", self.account, "--", *helper]
         # ssh hands the rest of its argv to the remote shell as ONE command line: quote it
         return [self.ssh_bin, *SSH_OPTIONS, f"{self.account}@{self.host}", shlex.join(helper)]
 
@@ -149,14 +148,8 @@ class Target:
         if self.kind == "ssh" and proc.returncode == 255:
             raise AccessError(
                 f"cannot reach {self.account}@{self.host} over ssh ({reason}). One-time step, as {me} on "
-                f"{self.local_host}: `ssh-copy-id {self.account}@{self.host}` (a key login), then re-run sync-configs."
-            )
-        if self.kind == "sudo" and reason.startswith("sudo:"):
-            raise AccessError(
-                f"cannot act as {self.account} with `sudo -n` ({reason}). One-time step on {self.local_host}: "
-                f"`echo '{me} ALL=({self.account}) NOPASSWD: /usr/bin/python3' | sudo tee "
-                f"/etc/sudoers.d/remoteos-gateway-{self.account}` (lets {me} run python3 as {self.account}), "
-                "then re-run sync-configs."
+                f"{self.local_host}: `ssh-copy-id {self.account}@{self.host}` (a key login; or a forced-command "
+                "writer for this key from airuleset), then re-run sync-configs."
             )
         if proc.returncode == 127:
             raise AccessError(f"{self.label}: python3 is not installed for {self.account} on {self.host}")
@@ -169,20 +162,14 @@ def target_for(
     *,
     local_host: str,
     ssh_bin: str | None = None,
-    sudo_bin: str | None = None,
 ) -> Target:
-    """The writer for a config of *account* on *host*, seen from *local_host*."""
-    if host != local_host:
-        kind = "ssh"
-    elif account == current_account():
-        kind = "local"
-    else:
-        kind = "sudo"
+    """The writer for a config of *account* on *host*, seen from *local_host*: in-process for our
+    own account here, ssh for every other account, on this host as on another one (#156)."""
+    kind = "local" if host == local_host and account == current_account() else "ssh"
     return Target(
         kind=kind,
         host=host,
         account=account,
         local_host=local_host,
         ssh_bin=ssh_bin or os.environ.get("REMOTEOS_GATEWAY_SSH", "ssh"),
-        sudo_bin=sudo_bin or os.environ.get("REMOTEOS_GATEWAY_SUDO", "sudo"),
     )

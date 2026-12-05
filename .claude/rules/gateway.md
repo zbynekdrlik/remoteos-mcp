@@ -98,8 +98,8 @@ paths:
 ## Every project through the gateway (#51): key store, manifest, sync-configs, check
 
 - **Modules:** `keystore.py` (machines.json I/O, `set_key`, the import), `manifest.py`
-  (projects.toml), `sync.py` (the generator), `targets.py` (local / `sudo -n -u` /
-  `ssh -o BatchMode=yes`), `fileops.py` (atomic write + backup + lock), `probe.py` (the
+  (projects.toml), `sync.py` (the generator), `targets.py` (local, or
+  `ssh -o BatchMode=yes` for every other account, this host too: never sudo, #156), `fileops.py` (atomic write + backup + lock), `probe.py` (the
   `initialize` probe), `check.py` (the watchdog), `cli_fleet.py` (the commands, registered on
   `cli.main`). The dependency direction is one way: `registry` ← `keystore` ← `sync` /
   `check` ← `cli_fleet` ← `cli`.

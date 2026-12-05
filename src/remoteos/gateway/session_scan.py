@@ -1,7 +1,7 @@
 """List the live Claude sessions that read one MCP config (#66). Runs ON the config's account.
 
 STDLIB ONLY, Python 3.8+, no package imports, like ``fileops.py``: ``targets.py`` runs this
-module's SOURCE with ``python3 -c <source> <config>`` under ``sudo -n -u`` or over ssh. It prints
+module's SOURCE with ``python3 -c <source> <config>`` over ssh. It prints
 ``{"sessions": [{"pid": 123, "tmux": true, "pane": "main:2"}, ...]}``; ``pane`` is
 ``session:window``, or null when unknown (``tmux`` says whether the session runs inside tmux at all).
 
