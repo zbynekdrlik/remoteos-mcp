@@ -112,8 +112,9 @@ link-mcp.sh     # instantly restores the symlink from the master config
 
 Each dev machine has its own `~/.claude/mcp-configs/`. sync-configs reaches them:
 
-- dev2 configs: over `ssh -o BatchMode=yes <account>@dev2`.
-- Another account's configs (e.g. `fohmixer` on dev1): over `sudo -n -u <account>`.
+- Every account other than the gateway's own, on dev1 or dev2 (e.g. `fohmixer@dev1`): over
+  `ssh -o BatchMode=yes <account>@<host>`, never sudo (#156). airuleset installs a
+  forced-command writer for the gateway key on each target.
 
 When that access is missing, sync prints the exact one-time step and syncs the rest.
 The same `link-mcp.sh` setup must exist on every dev machine.
