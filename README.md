@@ -771,11 +771,13 @@ machines = ["win-stream-snv", "linux-cam1", "linux-cam2"]
   the entries already at the key store's urls (`--dry-run` says it would) and removes nothing
   extra; a failed write keeps both the old and the new entries recorded.
 - **Where it writes.**
-  - dev2 configs: over `ssh -o BatchMode=yes <account>@dev2`.
-  - Another account's configs: over `sudo -n -u <account>`.
+  - The gateway's own account: in-process.
+  - Every other account, on this host or another one: over
+    `ssh -o BatchMode=yes <account>@<host>`, never sudo (#156). Each target accepts the
+    gateway's key through a forced-command writer (airuleset) that only reads and writes its
+    declared config. The writer refuses the live-session scan, so that line reports a failure.
   - The file content travels on stdin only. When that access is missing, the command prints
-    the exact one-time step (`ssh-copy-id …`, or the sudoers line) and syncs the other
-    projects.
+    the exact one-time step (`ssh-copy-id …`) and syncs the other projects.
 - **Exposure.** It never re-exposes a machine (`unexpose` stays a kill switch); it warns
   instead. `machine import` and `machine set-key --url` expose only machines NEW to the key
   store, and never one a consumer already allows while it is unexposed (a kill switch engaged
@@ -835,7 +837,7 @@ after all test jobs passed (`scripts/create-release.sh`, a no-op when it exists)
 - `remoteos.release_channel` is the resolver; `check` uses it, the per-box updater (#65) will too.
 
 **Restart list:** after a real `sync-configs`, every project whose config was written is scanned
-where it lives (local, `sudo -n`, ssh) for live Claude sessions: `claude` processes whose cwd's
+where it lives (local or ssh) for live Claude sessions: `claude` processes whose cwd's
 `.mcp.json` resolves to that config, with their tmux pane. ONE text names them with
 "spusti `/exit` a `claude -c`". It is printed and logged ONLY: owner ROZHODNUTÉ 2026-11-17
 (#109) — no notify, no `restart-<project>` U item, and `sync-configs` has no notify options. No

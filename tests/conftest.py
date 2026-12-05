@@ -41,7 +41,6 @@ def _isolate_gateway_environment(tmp_path, monkeypatch):
         monkeypatch.setenv(name, str(isolated / file))
     monkeypatch.delenv("REMOTEOS_GATEWAY_WRITE_COUNTER", raising=False)
     monkeypatch.setenv("REMOTEOS_GATEWAY_SSH", str(isolated / "no-ssh"))
-    monkeypatch.setenv("REMOTEOS_GATEWAY_SUDO", str(isolated / "no-sudo"))
 
 
 @pytest.fixture

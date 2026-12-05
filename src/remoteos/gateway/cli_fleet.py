@@ -361,7 +361,7 @@ def _warn_mixed_projects(paths, changed: list[str]) -> None:
 @click.option(
     "--from-manifest",
     is_flag=True,
-    help="Also read every project config of the manifest where it lives (dev2 over ssh, other accounts via sudo).",
+    help="Also read every project config of the manifest where it lives (other accounts over ssh, this host too).",
 )
 @click.option("--local-host", envvar="REMOTEOS_GATEWAY_LOCAL_HOST", default=socket.gethostname, help=LOCAL_HOST_HELP)
 @click.option("--match", default=DEFAULT_IMPORT_MATCH, show_default=True, help="Only entries whose name fully matches.")

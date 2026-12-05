@@ -98,8 +98,8 @@ paths:
 ## Every project through the gateway (#51): key store, manifest, sync-configs, check
 
 - **Modules:** `keystore.py` (machines.json I/O, `set_key`, the import), `manifest.py`
-  (projects.toml), `sync.py` (the generator), `targets.py` (local / `sudo -n -u` /
-  `ssh -o BatchMode=yes`), `fileops.py` (atomic write + backup + lock), `probe.py` (the
+  (projects.toml), `sync.py` (the generator), `targets.py` (local, or
+  `ssh -o BatchMode=yes` for every other account, this host too: never sudo, #156), `fileops.py` (atomic write + backup + lock), `probe.py` (the
   `initialize` probe), `check.py` (the watchdog), `cli_fleet.py` (the commands, registered on
   `cli.main`). The dependency direction is one way: `registry` ← `keystore` ← `sync` /
   `check` ← `cli_fleet` ← `cli`.
@@ -111,8 +111,8 @@ paths:
   - `--machines` defaults to the key store, so after an upgrade the gateway must not restart
     before `machine import` ran (README migration order).
 - **`fileops.py` is stdlib-only, py3.8+, with no package imports:** `targets.py` runs its
-  SOURCE as `python3 -c` under sudo or over ssh, so the three writers share one tested
-  implementation.
+  SOURCE as `python3 -c` over ssh, so every writer shares one tested implementation. Never
+  edit it casually: the targets' forced-command writers pin its hash (#156).
   - `write` takes the byte count (never a secret) and refuses a stdin that ended early or ran
     long: an ssh that died mid-transfer must not install a truncated config (review round 6).
   - A config inside a git work tree (a `.git` entry upward) is refused at READ and at write:
@@ -419,7 +419,7 @@ paths:
 - **Tests:** `tests/fleet_harness.py`.
   - `FakeFleetMachine` is a REAL `ThreadingHTTPServer` on 127.0.0.1, so CLI commands that run
     their own `asyncio.run` can probe it from any thread.
-  - The fake `ssh` / `sudo` / `airuleset.py` log their argv. Assert that no secret is in those
+  - The fake `ssh` / `airuleset.py` log their argv. Assert that no secret is in those
     argvs: that is the "contents on stdin only" proof.
   - A CLI call from inside a running loop (the live-reload test) goes through
     `asyncio.to_thread`.
