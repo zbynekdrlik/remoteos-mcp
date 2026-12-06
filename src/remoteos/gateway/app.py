@@ -41,6 +41,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -55,6 +56,7 @@ from remoteos.gateway.accesslog import AccessLog
 from remoteos.gateway.fleet import FLEET_MCP_PATH, FleetEndpoint
 from remoteos.gateway.measure import Measurement
 from remoteos.gateway.registry import LiveConfig, Registry, is_valid_machine_name
+from remoteos.gateway.unreachable import cause_of, describe
 
 logger = logging.getLogger("remoteos.gateway")
 
@@ -269,8 +271,11 @@ class Gateway:
         client: httpx2.AsyncClient,
         retry_client: httpx2.AsyncClient | None = None,
         measurement: Measurement | None = None,
+        status_file: Path | None = None,
     ) -> None:
         self.measurement = measurement
+        # check's machines-status.json: only read to say when an unreachable box last answered (#158)
+        self.status_file = status_file
         self.config = config
         self.access_log = access_log
         self.client = client
@@ -412,8 +417,9 @@ class Gateway:
             upstream_response = await self._send_upstream(build_request, entry)
         except httpx2.RequestError as exc:
             logger.warning(
-                "machine %r unreachable (consumer=%s rpc=%r tool=%r): %s: %s",
+                "machine %r unreachable [%s] (consumer=%s rpc=%r tool=%r): %s: %s",
                 entry.machine,
+                cause_of(exc),
                 consumer,
                 rpc.method,
                 rpc.tool,
@@ -422,11 +428,7 @@ class Gateway:
             )
             entry.status, entry.outcome = 503, "upstream_unreachable"
             self._record(entry)
-            return jsonrpc_error(
-                503,
-                f"Machine '{entry.machine}' is unreachable through the gateway ({type(exc).__name__})",
-                rpc.request_id,
-            )
+            return jsonrpc_error(503, describe(entry.machine, upstream.url, exc, self.status_file), rpc.request_id)
         except BaseException as exc:  # e.g. cancelled before the headers: the box had the request
             if not isinstance(exc, asyncio.CancelledError):
                 entry.outcome = "gateway_error"
@@ -589,11 +591,12 @@ def create_app(
     *,
     upstream_client: httpx2.AsyncClient | None = None,
     measurement: Measurement | None = None,
+    status_file: Path | None = None,
 ) -> Starlette:
     """Build the gateway app. Tests inject *upstream_client* (an in-process transport), which
     then also carries the stale-connection retry. Without *measurement* nothing is flagged or counted."""
     if upstream_client is not None:
-        gateway = Gateway(config, access_log, upstream_client, measurement=measurement)
+        gateway = Gateway(config, access_log, upstream_client, measurement=measurement, status_file=status_file)
     else:
         gateway = Gateway(
             config,
@@ -601,6 +604,7 @@ def create_app(
             _upstream_client(UPSTREAM_LIMITS),
             retry_client=_upstream_client(UPSTREAM_RETRY_LIMITS),
             measurement=measurement,
+            status_file=status_file,
         )
 
     fleet = FleetEndpoint(gateway)
