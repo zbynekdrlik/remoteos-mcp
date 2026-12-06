@@ -52,6 +52,10 @@ def _chain(exc: BaseException) -> list[BaseException]:
         seen.add(id(current))
         found.append(current)
         todo.extend(getattr(current, "exceptions", None) or ())
+        # Both links: httpcore's ConnectError holds the socket error only as a __context__ with
+        # __suppress_context__ set (measured 6.12.2026), so skipping either would lose it. An
+        # earlier handled error (the stale-connection retry's first attempt) is a RemoteProtocolError /
+        # ReadError, which never carries a refusal, a resolver error or a no-route errno.
         todo.extend(e for e in (current.__cause__, current.__context__) if e is not None)
     return found
 
@@ -64,9 +68,46 @@ def cause_of(exc: BaseException) -> str:
     codes = {e.errno for e in chain if isinstance(e, OSError) and isinstance(e.errno, int)}
     if any(isinstance(e, ConnectionRefusedError) for e in chain) or errno.ECONNREFUSED in codes:
         return AGENT_DOWN
-    if isinstance(exc, httpx2.ConnectTimeout) or codes & _OFFLINE_ERRNOS:
+    if any(isinstance(e, (httpx2.ConnectTimeout, TimeoutError)) for e in chain) or codes & _OFFLINE_ERRNOS:
         return OFFLINE
     return NO_REPLY
+
+
+class _StatusCache:
+    """``check``'s ``last_ok`` per machine, parsed once per version of the file (#158).
+
+    ``check`` rewrites the file every 10 minutes, so the request path normally costs one ``stat``;
+    the read and parse happen only after a change, and the file's size is capped."""
+
+    def __init__(self) -> None:
+        self._key: tuple[str, int, int] | None = None
+        self._last_ok: dict[str, str] = {}
+
+    def last_ok(self, status_file: Path, machine: str) -> str | None:
+        stat = status_file.stat()
+        key = (str(status_file), stat.st_mtime_ns, stat.st_size)
+        if key != self._key:
+            self._last_ok = _read_last_ok(status_file)
+            self._key = key
+        return self._last_ok.get(machine)
+
+
+def _read_last_ok(status_file: Path) -> dict[str, str]:
+    with status_file.open("rb") as handle:
+        raw = handle.read(_MAX_STATUS_BYTES + 1)
+    if len(raw) > _MAX_STATUS_BYTES:
+        raise ValueError("status file too large")
+    machines = json.loads(raw).get("machines")
+    if not isinstance(machines, dict):
+        return {}
+    return {
+        name: record["last_ok"]
+        for name, record in machines.items()
+        if isinstance(record, dict) and isinstance(record.get("last_ok"), str)
+    }
+
+
+_STATUS = _StatusCache()
 
 
 def last_answered(status_file: Path | None, machine: str) -> str | None:
@@ -76,23 +117,18 @@ def last_answered(status_file: Path | None, machine: str) -> str | None:
     if status_file is None:
         return None
     try:
-        with status_file.open("rb") as handle:
-            raw = handle.read(_MAX_STATUS_BYTES + 1)
-        if len(raw) > _MAX_STATUS_BYTES:
-            raise ValueError("status file too large")
-        record = json.loads(raw).get("machines", {}).get(machine, {})
-        stamp = record.get("last_ok") if isinstance(record, dict) else None
-        if not isinstance(stamp, str):
+        stamp = _STATUS.last_ok(status_file, machine)
+        if stamp is None:
             return None
         when = _dt.datetime.fromisoformat(stamp)
         if when.tzinfo is None:
             return None
+        return when.astimezone().strftime("%Y-%m-%d %H:%M %Z")
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, AttributeError, RecursionError) as exc:
+    except (OSError, ValueError, AttributeError, RecursionError, OverflowError) as exc:
         logger.warning("unreachable: status file %s unusable (%s)", status_file, type(exc).__name__)
         return None
-    return when.astimezone().strftime("%Y-%m-%d %H:%M %Z")
 
 
 def describe(machine: str, url: str, exc: BaseException, status_file: Path | None) -> str:
