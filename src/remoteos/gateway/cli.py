@@ -184,17 +184,19 @@ def serve(paths: _Paths, host: str, port: int, log_level: str, local_host: str, 
 
     from remoteos.gateway.accesslog import AccessLog
     from remoteos.gateway.app import create_app
+    from remoteos.gateway.check import DEFAULT_STATUS_PATH
     from remoteos.gateway.measure import Measurement
     from remoteos.gateway.registry import LiveConfig
 
     log.info(
-        "remoteos-gateway v%s: bind=%s:%d registry=%s machines=%s access_log=%s",
+        "remoteos-gateway v%s: bind=%s:%d registry=%s machines=%s access_log=%s status_file=%s",
         __version__,
         host,
         port,
         paths.registry,
         paths.machines,
         paths.access_log,
+        DEFAULT_STATUS_PATH,
     )
     try:
         config = LiveConfig(paths.registry, paths.machines)
@@ -208,7 +210,7 @@ def serve(paths: _Paths, host: str, port: int, log_level: str, local_host: str, 
         local_host=local_host,
         write_counter=write_counter,
     )
-    app = create_app(config, AccessLog(paths.access_log), measurement=measurement)
+    app = create_app(config, AccessLog(paths.access_log), measurement=measurement, status_file=DEFAULT_STATUS_PATH)
     uvicorn.run(
         app,
         host=host,

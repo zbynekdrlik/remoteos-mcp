@@ -62,6 +62,15 @@ paths:
   `upstream_extensions` gives anything else (the idle GET stream) the old 600 s through the
   request's `timeout` extension, because a vanished box would hold a slot of the fleet's shared
   pool for an hour. A bare `httpx2.Request` otherwise takes the client's timeout.
+- **Why a box is unreachable (#158, `unreachable.py`):** the 503 keeps the old prefix (consumers and
+  airuleset's hooks match it) and adds ONE tag read from the exception CHAIN (httpx2 -> httpcore ->
+  anyio's "All connection attempts failed" -> each attempt's socket error), never from the text:
+  `gaierror` = `[dns]`; ECONNREFUSED = `[agent-down]` (wins over "no route": one refusing address
+  proves a live host); `ConnectTimeout` / EHOSTUNREACH / ENETUNREACH / EHOSTDOWN / ETIMEDOUT =
+  `[offline]`; else `[no-reply]`. A switched-off box behind a site router gives EHOSTUNREACH within
+  ~3 s (measured 6.12.2026). `[offline]` adds `check`'s `last_ok` from `machines-status.json` in
+  local time; an unusable status file only drops that part (logged). airuleset's #1422 gate treats
+  `[offline]` as power, the rest as faults: never rename a tag without telling airuleset.
 - **Decision order:** malformed machine name → 404 (before auth, so the raw value never
   reaches a log), then 401 → 403 → 404 (the design order), then 413 (body over the cap).
   - The 403 comes before the 404 so an authenticated consumer cannot probe which other

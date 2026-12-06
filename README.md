@@ -594,6 +594,16 @@ leaves dev1.
 | 404 | machine not exposed (or unknown path) |
 | 503 + JSON-RPC `-32000` | the machine is down / unreachable, or missing from the master config |
 
+When the machine cannot be reached, the 503 text names why (#158):
+`Machine '<name>' is unreachable through the gateway (<error class>) [<tag>]: <words>`.
+
+| Tag | Meaning |
+|---|---|
+| `[offline]` | the host gives no answer (connect timeout, no route to it): switched off, asleep or off the network. A firewall that drops the port looks the same. Adds `; last answered <time>` when `check` has seen it answer. |
+| `[agent-down]` | the host refuses the connection: it is up, but its MCP agent does not listen |
+| `[dns]` | the machine's host name does not resolve |
+| `[no-reply]` | any other error before the machine answered |
+
 ### Run it
 
 Install into a **dedicated venv** with the pinned `constraints.txt`. Never install into the

@@ -126,12 +126,14 @@ class Harness:
     machines_path: Path
     access_log_path: Path
     upstream_transport: httpx2.AsyncBaseTransport | None = None
+    status_path: Path | None = None  # check's machines-status.json (#158)
 
     def build(self):
         config = LiveConfig(self.registry_path, self.machines_path)
         transport = self.upstream_transport or httpx2.ASGITransport(app=self.machine.app())
         upstream = httpx2.AsyncClient(transport=transport)
-        app = create_app(config, AccessLog(self.access_log_path), upstream_client=upstream)
+        extra = {"status_file": self.status_path} if self.status_path is not None else {}
+        app = create_app(config, AccessLog(self.access_log_path), upstream_client=upstream, **extra)
         return app, upstream
 
     def call(self, method: str, path: str, *, token: str | None = TOKEN, json_body=None, headers=None):
