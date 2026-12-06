@@ -114,7 +114,6 @@ def test_offline_names_when_check_last_saw_the_machine(gw, bratislava):
         "not json",
         json.dumps({"machines": {MACHINE: {"last_ok": 5}}}),
         json.dumps({"machines": {MACHINE: {"last_ok": "2026-12-06T12:48:30"}}}),  # no zone: not trusted
-        json.dumps({"machines": {MACHINE: {"last_ok": "9999-12-31T23:59:00+00:00"}}}),  # overflows local time
         json.dumps({"machines": ["not", "a", "dict"]}),
         json.dumps([1, 2]),
     ],
@@ -188,3 +187,9 @@ def test_the_status_file_is_reread_after_check_rewrites_it(tmp_path, bratislava)
     assert last_answered(status, MACHINE) == "2026-12-06 13:48 CET"
     status.write_text(json.dumps({"machines": {MACHINE: {"last_ok": "2026-12-06T13:58:30.123+00:00"}}}))
     assert last_answered(status, MACHINE) == "2026-12-06 14:58 CET"
+
+
+def test_a_last_ok_that_overflows_local_time_only_drops_the_time(tmp_path, bratislava):
+    status = tmp_path / "machines-status.json"  # UTC+1 pushes it past datetime.max
+    status.write_text(json.dumps({"machines": {MACHINE: {"last_ok": "9999-12-31T23:59:00+00:00"}}}))
+    assert last_answered(status, MACHINE) is None
