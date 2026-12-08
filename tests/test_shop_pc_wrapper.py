@@ -27,6 +27,7 @@ HOST_KEY = "ssh-ed25519 " + base64.b64encode(
     b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))).decode()
 CURRENT = "Old Žltý $(id) `x` \"q\" 1"
 NEW = "New-kôň-2!"
+RUSTDESK = "Rd \\ \"x\" kôň-3"
 
 FAKE_SSH = """#!{python}
 import json, os, sys
@@ -74,7 +75,8 @@ class Box:
                               env={**base, **env}, stdin=subprocess.DEVNULL)
 
     def mode(self, mode: str, *names: str, **env: str) -> subprocess.CompletedProcess:
-        return self.run(mode, IP, ACCOUNT, str(self.key), *names, **{"T_SUCASNE": CURRENT, "T_NOVE": NEW, **env})
+        values = {"T_SUCASNE": CURRENT, "T_NOVE": NEW, "T_RUSTDESK": RUSTDESK}
+        return self.run(mode, IP, ACCOUNT, str(self.key), *names, **{**values, **env})
 
     @property
     def call(self) -> dict | None:
@@ -109,9 +111,48 @@ def test_each_mode_sends_the_script_the_account_the_mode_the_values_and_an_end_l
     result = box.mode(mode, *names)
     assert result.returncode == 0, result.stdout + result.stderr
     script, *rest = box.call["stdin"].split("\n")
-    assert base64.b64decode(script) == (SKILL / "autologon.ps1").read_bytes()
+    assert base64.b64decode(script) == (SKILL / "ssh-lib.ps1").read_bytes() + (SKILL / "autologon.ps1").read_bytes()
     assert rest == [ACCOUNT, mode, current, new, "END", ""]
     assert "STATE something" in result.stdout
+
+
+RUSTDESK_MODES = [("rustdesk-check", (), "-"), ("rustdesk", ("T_RUSTDESK",), _b64(RUSTDESK))]
+
+
+@pytest.mark.parametrize(("mode", "names", "new"), RUSTDESK_MODES)
+def test_the_rustdesk_modes_send_the_rustdesk_script_and_only_its_password(box, mode, names, new):
+    box.answers(f"STATE something\r\nRESULT: OK {mode}\r\n")
+    result = box.mode(mode, *names)
+    assert result.returncode == 0, result.stdout + result.stderr
+    script, *rest = box.call["stdin"].split("\n")
+    assert base64.b64decode(script) == (SKILL / "ssh-lib.ps1").read_bytes() + (SKILL / "rustdesk.ps1").read_bytes()
+    assert rest == [ACCOUNT, mode, "-", new, "END", ""]
+    seen = json.dumps(box.call["argv"]) + json.dumps(box.call["env"]) + result.stdout + result.stderr
+    for secret in (CURRENT, NEW, RUSTDESK):
+        assert secret not in seen and _b64(secret) not in seen and json.dumps(secret)[1:-1] not in seen
+    assert not any(name.startswith("T_") for name in box.call["env"])
+
+
+@pytest.mark.parametrize(("mode", "names"), [
+    ("rustdesk", ("T_NOVE",)),  # a Windows password is never sent as the RustDesk one
+    ("rustdesk", ("T_SUCASNE",)),
+    ("rustdesk", ("-",)),
+    ("rustdesk", ()),
+    ("rustdesk-check", ("T_RUSTDESK",)),
+    ("signin", ("T_RUSTDESK",)),  # nor the RustDesk one as a Windows password
+    ("change", ("T_SUCASNE", "T_RUSTDESK")),
+    ("reset", ("-", "T_RUSTDESK")),
+])
+def test_the_rustdesk_password_and_the_windows_ones_never_mix(box, mode, names):
+    result = box.mode(mode, *names)
+    assert result.returncode == 2 and "nothing was sent" in result.stderr and box.call is None, result.stderr
+
+
+def test_after_unknown_in_a_rustdesk_mode_the_message_asks_for_rustdesk_check(box):
+    box.answers("", rc=255)
+    err = box.mode("rustdesk", "T_RUSTDESK").stderr
+    assert "state UNKNOWN" in err and "rustdesk-check" in err and "not proof" in err and "recorded" in err
+    assert "PasswordLastSet" not in err
 
 
 @pytest.mark.parametrize(("mode", "names"), [(m, n) for m, n, _, _ in MODES])
@@ -438,7 +479,8 @@ def test_the_account_is_always_a_parameter_and_no_file_holds_an_address():
 SKILL_TEXT = (SKILL / "SKILL.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize(("mode", "current"), [(m, c[0]) for m, c, _, _ in MODES if m != "check"])
+@pytest.mark.parametrize(("mode", "current"), [(m, c[0]) for m, c, _, _ in MODES if m != "check"]
+                         + [("rustdesk", "T_RUSTDESK")])
 def test_the_skill_has_one_full_command_per_mode(mode, current):
     lines = [line for line in SKILL_TEXT.splitlines() if line.startswith("python3 ") and f'"$S" {mode} ' in line]
     assert len(lines) == 1, lines

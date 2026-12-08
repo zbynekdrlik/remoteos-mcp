@@ -176,3 +176,21 @@ paths:
     running session is set through the documented `SystemParametersInfo`.
 - **`TASK_LOGON_TYPE` (step 9):** 1 = password, 6 = interactive token or password, 2 = S4U, 3 = interactive token,
   4 = group, 5 = service account, 0 = none. Only 1 and 6 can have a stored password.
+- **RustDesk's password (`rustdesk.ps1`, the owner's exception of 8.12.2026, #141).** RustDesk 1.3.8 reads it only from
+  `--password <value>` (`core_main.rs`): installed, and the process elevated or SYSTEM. The process stores it in its OWN
+  config, then sends it over IPC to the running server, which stores it in the service's config
+  (`ServiceProfiles\LocalService\...\RustDesk.toml`, hbb_common `patch()`). `Done!` = the IPC send worked, not the
+  store: the script polls the config. The stored text is encrypted with a fixed nonce, so an equal text = the same
+  password, and the server skips a write for an equal one (an unchanged config after `Done!` = OK with a NOTE). Over 128
+  characters it stores an EMPTY password, so 127 is the limit. Only a top-level `password` counts: `[socks]` has one too.
+  - It runs only when command lines are not recorded: the policy `ProcessCreationIncludeCmdLine_Enabled` not 1, OR the
+    process-creation audit has no Success (`AuditQuerySystemPolicy`, never `auditpol` text: localized). Sysmon's driver or
+    a running `Sense` refuses on their own. Not readable = not allowed.
+  - The value reaches the exe only through `ShopPcRustDesk.SetPassword` (.NET, never a cmdlet), with Windows argument
+    quoting in C#. Its output is printed with the value replaced by `***`.
+  - The names end in `_RUSTDESK`, so a Windows password (`_SUCASNE` / `_NOVE`) is never sent to RustDesk, and back.
+  - `ssh-lib.ps1` (lock, `Say`, `Stop-*`, `Get-Reason`, `Format-Time`) goes in front of autologon.ps1 and rustdesk.ps1;
+    each sets `$S` (incl. `Compare`, the lock NOTE's advice) and `$LockName`. The Windows tests send lib + script too.
+  - Unproven without a real PC: the real rustdesk.exe answer over ssh, how long the server takes to store, and the real
+    config text. CI uses a compiled stand-in with file version 1.3.8.
+
