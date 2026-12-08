@@ -481,15 +481,24 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    - RustDesk is `%ProgramFiles%\RustDesk\rustdesk.exe`, version 1.3.8, and the `RustDesk` service runs that file.
    - **Command lines are not recorded:** the policy `ProcessCreationIncludeCmdLine_Enabled` (under
      `HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System\Audit`) is not 1, or the audit setting of the
-     process-creation subcategory `{0CCE922B-69AE-11D9-BED3-505054503030}` has no Success (read through Windows'
-     audit API, not `auditpol` text). Either one is enough; if neither can be read, it refuses. It also refuses when
-     the Sysmon driver is installed or the Defender for Endpoint sensor (`Sense`) runs: both record command lines on
-     their own. It never changes any of these settings. If it refuses, change nothing and tell the owner.
+     process-creation subcategory `{0CCE922B-69AE-11D9-BED3-505054503030}` has no Success, neither for the PC nor
+     for the account itself (read through Windows' audit API, not `auditpol` text). Either one is enough; if neither
+     can be read, it refuses. It also refuses when Sysmon is installed or the Defender for Endpoint sensor (`Sense`)
+     runs, or when that cannot be read: both record command lines on their own. A renamed Sysmon is not found. It
+     never changes any of these settings. If it refuses, change nothing and tell the owner.
+   - **RustDesk's own log:** RustDesk 1.3.8 writes its arguments, the password too, to
+     `%APPDATA%\RustDesk\log\password\` of the account before it handles `--password`. So the script starts it with
+     `RUST_LOG=off` and then searches that folder for the value: found = FAILED (the file name only); tell the owner
+     at once, and delete the file only with his OK. Non-empty files there from an earlier run are a `WARNING`: they
+     may hold an older password in plain text. Tell the owner; delete them only with his OK.
    - Then it starts `rustdesk.exe --password` itself (no cmdlet gets the value, so PowerShell's own logging cannot
      record it). Only RustDesk's answer `Done!` counts. RustDesk then stores the password in the service's config
      (`%SystemRoot%\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk.toml`), encrypted.
-     The read back: the service still runs, that config has a permanent password, and whether it changed in this
-     run. No value, length or hash is printed. The same password again ends OK with a `NOTE`.
+     rustdesk.exe also stores the same encrypted text in the account's own RustDesk config first, so the read back
+     is: the service still runs, and the service's config holds exactly that text (another password = FAILED), and
+     whether it changed in this run. No value, length or hash is printed. The same password again ends OK with a
+     `NOTE`. Both configs hold the password encrypted with a key from the PC itself: an administrator of the PC
+     can read it back, as with any RustDesk password.
 
    ```bash
    A=~/devel/airuleset/airuleset.py
@@ -502,8 +511,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    UNKNOWN, only a later `rustdesk-check` that changed it shows that the password changed. Then run `rustdesk` (the
    command is in "The password commands" below). It uses the same exit codes as the account modes (the table
    there), with one difference for 3: wait 2 minutes, then run `rustdesk-check` and compare its `config written`
-   with the recorded one. It also does not show which password is set: if it changed and you are not sure, run
-   `rustdesk` again with the same name (the same password gives a `NOTE`, no harm).
+   with the recorded one. It does not show which password is set: run `rustdesk` again with the same name (the
+   same password gives a `NOTE`).
 9. **The admin account's Windows password is always changed.** A `PasswordLastSet` from the onboarding day does
    NOT prove that it was. First check what depends on it: services and tasks with their own account, IIS pools, COM
    `RunAs`, EFS files, and how the cash register software runs.

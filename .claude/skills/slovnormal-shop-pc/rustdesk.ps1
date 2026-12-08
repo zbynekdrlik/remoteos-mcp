@@ -20,24 +20,43 @@ $Services = 'HKLM:\SYSTEM\CurrentControlSet\Services'
 $Exe = Join-Path $env:ProgramFiles 'RustDesk\rustdesk.exe'
 # The service runs as SYSTEM; RustDesk maps its profile to LocalService (hbb_common config.rs, patch())
 $Config = Join-Path $env:SystemRoot 'ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk.toml'
-$RunLimitMs = 60000
+# rustdesk.exe --password stores the same text in this account's own config first (ipc.rs set_permanent_password),
+# and logs its arguments to its own log folder, named after the first argument (core_main.rs, before --password is
+# handled). So it runs with RUST_LOG=off, and that folder is searched for the value afterwards.
+$Roaming = [Environment]::GetFolderPath('ApplicationData')
+$UserConfig = Join-Path $Roaming 'RustDesk\config\RustDesk.toml'
+$LogDir = Join-Path $Roaming 'RustDesk\log\password'
+# With ssh's 8 s to connect, two compiles and the waits for the output, this stays inside the wrapper's 90 s
+$RunLimitMs = 40000
 $StoreLimitS = 15
 $S = @{ Stage = 'taking the lock'; Mutex = $null; Kind = ''; Account = $null; Mode = ''; Cur = $null; New = $null
         Password = 'not changed by this run'; Before = $null
         Compare = 'compare "config written" with the rustdesk-check recorded before it.' }
 
-function Read-Config {
+function Read-Config([string]$Path) {
     # -> Exists, Value (the stored text of the top-level password, '' = none), Written
-    if (-not [IO.File]::Exists($Config)) { return @{ Exists = $false; Value = ''; Written = $null } }
-    $written = [IO.File]::GetLastWriteTime($Config)
+    if (-not [IO.File]::Exists($Path)) { return @{ Exists = $false; Value = ''; Written = $null } }
+    $written = [IO.File]::GetLastWriteTime($Path)
     $value = ''
-    foreach ($line in [IO.File]::ReadAllLines($Config)) {
+    foreach ($line in [IO.File]::ReadAllLines($Path)) {
         if ($line -match '^\s*\[') { break }  # a table: socks5 has a password of its own
         if ($line -match "^\s*password\s*=\s*(?:'([^']*)'|`"((?:[^`"\\]|\\.)*)`")\s*$") {
             $value = "$($Matches[1])$($Matches[2])"
         }
     }
     return @{ Exists = $true; Value = $value; Written = $written }
+}
+
+function Test-Key([string]$Path) {
+    # Test-Path says $false also when the key cannot be read: that must not count as absent
+    try { Get-Item -LiteralPath $Path | Out-Null; return $true } catch [Management.Automation.ItemNotFoundException] { return $false }
+}
+
+function Get-OldLogs {
+    # -> the names of non-empty files in RustDesk's --password log folder: an earlier run without RUST_LOG=off
+    if (-not [IO.Directory]::Exists($LogDir)) { return , @() }
+    return , @([IO.Directory]::GetFiles($LogDir) | Where-Object { (New-Object IO.FileInfo $_).Length -gt 0 } |
+               ForEach-Object { [IO.Path]::GetFileName($_) })
 }
 
 function Get-Problems {
@@ -79,10 +98,13 @@ function Get-Problems {
     try {
         $flags = [ShopPcAudit]::ProcessCreation()
         if ($flags -lt 0) { throw "error $(-$flags)" }
-        $audit = (($flags -band 1) -ne 0)
+        # A per-user policy can add Success for this account alone (1 = Success included)
+        $user = [ShopPcAudit]::PerUser()
+        if ($user -lt 0) { throw "per-user policy: error $(-$user)" }
+        $audit = (($flags -band 1) -ne 0) -or (($user -band 1) -ne 0)
         $text = 'no Success'
         if ($audit) { $text = 'Success' }
-        Say "STATE audit process creation: $text (flags $flags)"
+        Say "STATE audit process creation: $text (flags $flags, this account's own $user)"
     } catch {
         $audit = $null
         Say "STATE audit process creation: UNKNOWN, could not be read ($(Get-Reason $_))"
@@ -90,16 +112,30 @@ function Get-Problems {
     # Allowed when either is known to be off: a 4688 event needs both
     $off = (($null -ne $policy -and $policy -cne '1') -or ($false -eq $audit))
     if (-not $off) { $problems += 'process creation events may hold command lines (policy and audit not both readable, or both on)' }
-    # Two recorders of command lines that need neither of them
-    if (Test-Path -LiteralPath "$Services\SysmonDrv") {
-        Say 'STATE Sysmon: its driver is installed'
-        $problems += 'Sysmon is installed and records command lines'
-    } else { Say 'STATE Sysmon: no driver' }
-    $sense = Get-Service -Name 'Sense' -ErrorAction SilentlyContinue
-    if ($sense -and "$($sense.Status)" -ne 'Stopped') {
-        Say "STATE Defender for Endpoint sensor: $($sense.Status)"
-        $problems += 'the Defender for Endpoint sensor runs and records command lines'
-    } else { Say 'STATE Defender for Endpoint sensor: not running' }
+    # Two recorders of command lines that need neither of them. A renamed Sysmon is not found.
+    try {
+        $sysmon = @('SysmonDrv', 'Sysmon', 'Sysmon64' | Where-Object { Test-Key "$Services\$_" })
+        if ($sysmon) {
+            Say "STATE Sysmon: installed ($($sysmon -join ', '))"
+            $problems += 'Sysmon is installed and records command lines'
+        } else { Say 'STATE Sysmon: not found' }
+    } catch {
+        Say "STATE Sysmon: UNKNOWN, could not be read ($(Get-Reason $_))"
+        $problems += 'whether Sysmon is installed could not be read'
+    }
+    try {
+        $sense = 'not installed'
+        if (Test-Key "$Services\Sense") { $sense = "$((Get-Service -Name 'Sense').Status)" }
+        Say "STATE Defender for Endpoint sensor: $sense"
+        if (@('not installed', 'Stopped') -notcontains $sense) { $problems += 'the Defender for Endpoint sensor runs and records command lines' }
+    } catch {
+        Say "STATE Defender for Endpoint sensor: UNKNOWN, could not be read ($(Get-Reason $_))"
+        $problems += 'whether the Defender for Endpoint sensor runs could not be read'
+    }
+    $old = Get-OldLogs
+    if ($old.Count) {
+        Say "WARNING: RustDesk's --password log folder has $($old.Count) non-empty file(s) from an earlier run: they may hold a password in plain text. Tell the owner; delete them only with his OK. Names: $($old -join ', ')"
+    }
     return , $problems
 }
 
@@ -116,7 +152,7 @@ function Write-State {
         Say "STATE RustDesk service: UNKNOWN, could not be read ($(Get-Reason $_))"
     }
     try {
-        $now = Read-Config
+        $now = Read-Config $Config
         if (-not $now.Exists) {
             $complete = $false
             Say 'STATE service config: absent'
@@ -163,7 +199,7 @@ try {
         catch { $S.New = $null; Stop-Refused 'the password did not arrive intact' }
         $S.New = $value
         $value = $null
-        # Over 128 characters RustDesk 1.3.8 stores an empty password (encrypt_str_or_original)
+        # Over 128 characters RustDesk 1.3.8 stores an empty one (encrypt_str_or_original); 127 matches the wrapper
         if (-not $S.New -or $S.New.Length -gt 127 -or $S.New -match '[\x00-\x1f\x7f]') { Stop-Refused 'the password is not usable' }
     }
     if ([bool]$S.New -ne ($S.Mode -ceq 'rustdesk')) { Stop-Refused 'the password does not fit the mode' }
@@ -177,14 +213,15 @@ public static class ShopPcAudit {
   [StructLayout(LayoutKind.Sequential)] struct Luid { public uint Low; public int High; }
   [StructLayout(LayoutKind.Sequential)] struct Privilege { public int Count; public Luid Id; public uint Attributes; }
   [DllImport("advapi32.dll", SetLastError=true)] [return: MarshalAs(UnmanagedType.U1)] static extern bool AuditQuerySystemPolicy(Guid[] subs, uint count, out IntPtr info);
+  [DllImport("advapi32.dll", SetLastError=true)] [return: MarshalAs(UnmanagedType.U1)] static extern bool AuditQueryPerUserPolicy(byte[] sid, Guid[] subs, uint count, out IntPtr info);
   [DllImport("advapi32.dll")] static extern void AuditFree(IntPtr p);
+  static readonly Guid ProcessCreationGuid = new Guid("0CCE922B-69AE-11D9-BED3-505054503030");
   [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
   [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool LookupPrivilegeValueW(string sys, string name, out Luid id);
   [DllImport("advapi32.dll", SetLastError=true)] static extern bool AdjustTokenPrivileges(IntPtr token, bool none, ref Privilege state, int size, IntPtr old, IntPtr oldSize);
   [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-  // -> the effective audit flags of "Process Creation" (1 Success, 2 Failure), or -(Windows error)
-  public static long ProcessCreation() {
+  static void EnableSecurityPrivilege() {
     IntPtr token;
     // SeSecurityPrivilege, as auditpol uses it; without it the query may be denied
     if (OpenProcessToken(GetCurrentProcess(), 0x28, out token)) {
@@ -192,10 +229,30 @@ public static class ShopPcAudit {
       if (LookupPrivilegeValueW(null, "SeSecurityPrivilege", out p.Id)) { AdjustTokenPrivileges(token, false, ref p, 0, IntPtr.Zero, IntPtr.Zero); }
       CloseHandle(token);
     }
-    Guid[] subs = { new Guid("0CCE922B-69AE-11D9-BED3-505054503030") };
-    IntPtr info;
-    if (!AuditQuerySystemPolicy(subs, 1, out info)) { return -(long)Marshal.GetLastWin32Error(); }
+  }
+  static long Read(IntPtr info) {
     try { return ((Info)Marshal.PtrToStructure(info, typeof(Info))).Flags; } finally { AuditFree(info); }
+  }
+  // -> the system's audit flags of "Process Creation" (1 Success, 2 Failure), or -(Windows error)
+  public static long ProcessCreation() {
+    EnableSecurityPrivilege();
+    IntPtr info;
+    if (!AuditQuerySystemPolicy(new Guid[] { ProcessCreationGuid }, 1, out info)) { return -(long)Marshal.GetLastWin32Error(); }
+    return Read(info);
+  }
+  // -> this account's own per-user flags (1 Success included), 0 when it has none, or -(Windows error)
+  public static long PerUser() {
+    EnableSecurityPrivilege();
+    System.Security.Principal.SecurityIdentifier sid = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+    byte[] raw = new byte[sid.BinaryLength];
+    sid.GetBinaryForm(raw, 0);
+    IntPtr info;
+    if (!AuditQueryPerUserPolicy(raw, new Guid[] { ProcessCreationGuid }, 1, out info)) {
+      int error = Marshal.GetLastWin32Error();
+      if (error == 2) { return 0; }  // ERROR_FILE_NOT_FOUND: no per-user policy for this account
+      return -(long)error;
+    }
+    return Read(info);
   }
 }
 '@
@@ -221,6 +278,7 @@ public static class ShopPcRustDesk {
   public static string[] SetPassword(string exe, string password, int ms) {
     ProcessStartInfo i = new ProcessStartInfo(exe, "--password " + Quote(password));
     i.UseShellExecute = false; i.CreateNoWindow = true;
+    i.EnvironmentVariables["RUST_LOG"] = "off";  // its log would hold the arguments (flexi_logger reads RUST_LOG)
     i.RedirectStandardInput = true; i.RedirectStandardOutput = true; i.RedirectStandardError = true;
     using (Process p = Process.Start(i)) {
       i.Arguments = "";
@@ -235,12 +293,23 @@ public static class ShopPcRustDesk {
       return new string[] { code, text.Replace(password, "***") };
     }
   }
+  // -> the names of files in dir that hold the password, as it is or as Rust's {:?} writes it
+  public static string[] FindInFiles(string dir, string password) {
+    System.Collections.Generic.List<string> found = new System.Collections.Generic.List<string>();
+    if (!System.IO.Directory.Exists(dir)) { return found.ToArray(); }
+    string debug = password.Replace("\\", "\\\\").Replace("\"", "\\\"");
+    foreach (string f in System.IO.Directory.GetFiles(dir)) {
+      string text = Encoding.UTF8.GetString(System.IO.File.ReadAllBytes(f));
+      if (text.Contains(password) || text.Contains(debug)) { found.Add(System.IO.Path.GetFileName(f)); }
+    }
+    return found.ToArray();
+  }
 }
 '@
     }
 
     $S.Stage = 'reading RustDesk and the command-line check'
-    $S.Before = Read-Config
+    $S.Before = Read-Config $Config
     $problems = Get-Problems
     if ($problems.Count) { Stop-Refused ($problems -join '; ') }
 
@@ -249,19 +318,31 @@ public static class ShopPcRustDesk {
         $S.Password = 'UNKNOWN, rustdesk.exe was started'
         $r = [ShopPcRustDesk]::SetPassword($Exe, $S.New, $RunLimitMs)
         $lines = @("$($r[1])" -split "`r?`n" | Where-Object { $_.Trim() })
-        if ($r[0] -ceq 'timeout') { Stop-Failed "rustdesk.exe did not end within $($RunLimitMs / 1000) s and was stopped" }
         foreach ($line in ($lines | Select-Object -First 10)) { Say "rustdesk.exe: $line" }
+        $S.Stage = 'searching RustDesk log for the password'
+        $leaks = [ShopPcRustDesk]::FindInFiles($LogDir, $S.New)
+        if ($leaks.Count) {
+            Stop-Failed "RustDesk's log holds the password in plain text ($($leaks -join ', ') in its --password log folder). Tell the owner at once; delete the file only with his OK"
+        }
+        if ($r[0] -ceq 'timeout') { Stop-Failed "rustdesk.exe did not end within $($RunLimitMs / 1000) s and was stopped" }
         if (-not $lines -or $lines[-1].Trim() -cne 'Done!') { Stop-Failed "rustdesk.exe did not answer Done! (exit code $($r[0]))" }
         # Done! = the running RustDesk server got it over IPC; it stores it a moment later
         $S.Stage = 'reading the service config back'
         $S.Password = 'UNKNOWN, RustDesk answered Done! but the service config was not read back'
+        # rustdesk.exe stored the same text in this account's config first: the key is the PC's ID and the nonce is
+        # fixed, so the service's text must be equal to it (hbb_common password_security.rs)
+        $mine = (Read-Config $UserConfig).Value
+        if (-not $mine) { Stop-Failed "this account's RustDesk config holds no password after Done!, so there is nothing to compare with" }
         $deadline = [DateTime]::UtcNow.AddSeconds($StoreLimitS)
         do {
-            $after = Read-Config
-            if ($after.Value -and $after.Value -cne $S.Before.Value) { break }
+            $after = Read-Config $Config
+            if ($after.Value -ceq $mine) { break }
             Start-Sleep -Milliseconds 500
         } while ([DateTime]::UtcNow -lt $deadline)
         if (-not $after.Value) { Stop-Failed "the service config holds no permanent password after $StoreLimitS s" }
+        if ($after.Value -cne $mine) {
+            Stop-Failed "after $StoreLimitS s the service config holds another password than the one this run gave RustDesk"
+        }
         if ($after.Value -cne $S.Before.Value) {
             $S.Password = 'set, read back: the service config changed in this run'
         } else {

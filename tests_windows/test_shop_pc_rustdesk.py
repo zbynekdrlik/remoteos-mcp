@@ -42,13 +42,22 @@ public static class FakeRustDesk {
     File.WriteAllText(Environment.GetEnvironmentVariable("FAKE_RD_ARGS"), seen.ToString());
     string mode = Environment.GetEnvironmentVariable("FAKE_RD_MODE");
     string config = Environment.GetEnvironmentVariable("FAKE_RD_CONFIG");
+    string mine = Environment.GetEnvironmentVariable("FAKE_RD_USERCONFIG");
+    if (Environment.GetEnvironmentVariable("RUST_LOG") != "off") {  // RustDesk logs its arguments at debug level
+      string log = Environment.GetEnvironmentVariable("FAKE_RD_LOG");
+      Directory.CreateDirectory(log);
+      string debug = args.Length > 1 ? args[1].Replace("\\", "\\\\").Replace("\"", "\\\"") : "";
+      File.WriteAllText(Path.Combine(log, "rustdesk_rCURRENT.log"),
+        "main start args: [\"--password\", \"" + debug + "\"]\n");
+    }
     if (mode == "sleep") { Thread.Sleep(30000); return 0; }
     if (mode == "refuse") { Console.WriteLine("Installation and administrative privileges required!"); return 0; }
     if (mode == "leak") { Console.WriteLine("bad value " + args[1]); return 0; }
-    if (mode == "store") {
-      File.WriteAllText(config, "enc_id = 'x'\npassword = '00" + Convert.ToBase64String(Encoding.UTF8.GetBytes(args[1]))
-        + "'\nsalt = 'y'\n\n[socks]\npassword = 'other'\n");
-    }
+    // The CLI stores the text in its own config first, then the server in the service's (unless it is equal)
+    string text = "enc_id = 'x'\npassword = '00" + Convert.ToBase64String(Encoding.UTF8.GetBytes(args[1]))
+      + "'\nsalt = 'y'\n\n[socks]\npassword = 'other'\n";
+    if (mode == "store" || mode == "done") { File.WriteAllText(mine, text); }
+    if (mode == "store") { File.WriteAllText(config, text); }
     Console.WriteLine("Done!");
     return 0;
   }
@@ -58,14 +67,15 @@ public static class FakeRustDesk {
 FAKES = """
 Add-Type -TypeDefinition @'
 public static class ShopPcAudit {
-  public static long Flags = 0;
+  public static long Flags = 0, User = 0;
   public static long ProcessCreation() { return Flags; }
+  public static long PerUser() { return User; }
 }
 '@
 $global:RustDeskStatus = 'Running'
-$global:Sense = $null
+$global:SenseStatus = 'Stopped'
 function Get-Service { [CmdletBinding()] param($Name)
-    if ($Name -eq 'Sense') { return $global:Sense }
+    if ($Name -eq 'Sense') { return [pscustomobject]@{ Name = $Name; Status = $global:SenseStatus } }
     [pscustomobject]@{ Name = $Name; Status = $global:RustDeskStatus; StartType = 'Automatic' } }
 """
 
@@ -91,6 +101,9 @@ class Box:
         self.exe = tmp_path / "Program Files" / "RustDesk" / "rustdesk.exe"
         self.config = tmp_path / "RustDesk.toml"
         self.args = tmp_path / "args.txt"
+        self.user_config = tmp_path / "user" / "RustDesk.toml"
+        self.user_config.parent.mkdir()
+        self.log = tmp_path / "log"
         _build_exe(self.exe, "1.3.8.0")
         self.config.write_text(INITIAL)  # what RustDesk writes at its first start, without a permanent password
         script = SCRIPT
@@ -99,6 +112,9 @@ class Box:
             ("$Config = Join-Path $env:SystemRoot 'ServiceProfiles\\LocalService\\AppData\\Roaming\\RustDesk\\config"
              "\\RustDesk.toml'", f"$Config = {q(self.config)}"),
             ("$StoreLimitS = 15", "$StoreLimitS = 2"),
+            ("$UserConfig = Join-Path $Roaming 'RustDesk\\config\\RustDesk.toml'",
+             f"$UserConfig = {q(self.user_config)}"),
+            ("$LogDir = Join-Path $Roaming 'RustDesk\\log\\password'", f"$LogDir = {q(self.log)}"),
         ):
             assert original in script, original
             script = script.replace(original, replaced)
@@ -108,6 +124,8 @@ class Box:
         self.service(f'"{self.exe}" --service')
         monkeypatch.setenv("FAKE_RD_ARGS", str(self.args))
         monkeypatch.setenv("FAKE_RD_CONFIG", str(self.config))
+        monkeypatch.setenv("FAKE_RD_USERCONFIG", str(self.user_config))
+        monkeypatch.setenv("FAKE_RD_LOG", str(self.log))
         monkeypatch.setenv("FAKE_RD_MODE", "store")
         self.monkeypatch = monkeypatch
 
@@ -161,6 +179,25 @@ def test_rustdesk_gets_exactly_one_argument_with_the_password_and_the_config_is_
     assert "set, read back: the service config changed in this run" in out
     assert "STATE permanent password: set (at the start of this run: not set)" in out
     assert "STATE RustDesk service: Running" in out and "rustdesk.exe: Done!" in out
+    assert not box.log.exists() or all(f.stat().st_size == 0 for f in box.log.iterdir())
+
+
+def test_a_password_in_rustdesk_log_fails_and_is_not_printed(box):
+    """The control: without RUST_LOG=off the stand-in logs its arguments, as RustDesk 1.3.8 does."""
+    original = 'i.EnvironmentVariables["RUST_LOG"] = "off";'
+    assert original in box.script
+    code, out = box.run("rustdesk", PASSWORDS[0], script=box.script.replace(original, ""))
+    assert code == 1 and "RustDesk's log holds the password in plain text" in out, out
+    assert "rustdesk_rCURRENT.log" in out and out.rstrip().endswith("RESULT: FAILED")
+
+
+def test_old_non_empty_logs_are_a_warning(box):
+    box.log.mkdir()
+    (box.log / "rustdesk_r2025.log").write_text("something")
+    (box.log / "empty.log").write_text("")
+    code, out = box.run("rustdesk-check")
+    assert code == 0 and "WARNING: RustDesk's --password log folder has 1 non-empty file(s)" in out, out
+    assert "rustdesk_r2025.log" in out and "empty.log" not in out
 
 
 def test_check_reads_only_and_ends_ok_when_rustdesk_may_run(box):
@@ -169,7 +206,8 @@ def test_check_reads_only_and_ends_ok_when_rustdesk_may_run(box):
     assert box.got is None and box.stored() == INITIAL
     assert "STATE rustdesk.exe: version 1.3.8" in out
     assert "STATE policy ProcessCreationIncludeCmdLine_Enabled: not set" in out
-    assert "STATE audit process creation: no Success (flags 0)" in out and "STATE permanent password: not set" in out
+    assert "STATE audit process creation: no Success (flags 0, this account's own 0)" in out
+    assert "STATE permanent password: not set" in out
 
 
 def test_check_fails_without_the_service_config(box):
@@ -187,6 +225,9 @@ def test_check_fails_without_the_service_config(box):
     (1, 3, False),
     (1, -5, False),  # the audit query failed
     (0, -5, True),
+    (1, "0; [ShopPcAudit]::User = 1", False),  # Success for this account alone
+    (1, "0; [ShopPcAudit]::User = -5", False),  # its per-user policy could not be read
+    (0, "1; [ShopPcAudit]::User = 1", True),
 ])
 def test_the_password_is_sent_only_when_command_lines_are_not_recorded(box, policy, flags, allowed):
     if policy is not None:
@@ -200,15 +241,38 @@ def test_the_password_is_sent_only_when_command_lines_are_not_recorded(box, poli
         assert box.got is None and box.stored() == INITIAL
 
 
-def test_sysmon_or_a_running_endpoint_sensor_refuses(box):
-    winreg.CloseKey(winreg.CreateKey(winreg.HKEY_CURRENT_USER, box.services + r"\SysmonDrv"))
+def test_the_policy_that_cannot_be_read_needs_the_audit_off(box):
+    box.policy(0)
+    broken = ("function Get-ItemProperty { param($LiteralPath) if ($LiteralPath -like '*Audit') { throw 'denied' } "
+              "Microsoft.PowerShell.Management\\Get-ItemProperty -LiteralPath $LiteralPath }\n")
+    code, out = box.run("rustdesk", PASSWORDS[3], broken + "[ShopPcAudit]::Flags = 1\n")
+    assert code == 1 and "ProcessCreationIncludeCmdLine_Enabled: UNKNOWN" in out and box.got is None, out
+    code, out = box.run("rustdesk", PASSWORDS[3], broken)
+    assert code == 0 and box.got == ["--password", PASSWORDS[3]], out
+
+
+@pytest.mark.parametrize("name", ["SysmonDrv", "Sysmon", "Sysmon64"])
+def test_sysmon_refuses(box, name):
+    winreg.CloseKey(winreg.CreateKey(winreg.HKEY_CURRENT_USER, box.services + "\\" + name))
     code, out = box.run("rustdesk", PASSWORDS[3])
     assert code == 1 and "Sysmon is installed" in out and box.got is None, out
-    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, box.services + r"\SysmonDrv")
-    code, out = box.run("rustdesk", PASSWORDS[3], "$global:Sense = [pscustomobject]@{ Status = 'Running' }\n")
+
+
+def test_a_running_endpoint_sensor_refuses_and_a_stopped_one_does_not(box):
+    winreg.CloseKey(winreg.CreateKey(winreg.HKEY_CURRENT_USER, box.services + r"\Sense"))
+    code, out = box.run("rustdesk", PASSWORDS[3], "$global:SenseStatus = 'Running'\n")
     assert code == 1 and "Defender for Endpoint sensor runs" in out and box.got is None, out
-    code, out = box.run("rustdesk-check", None, "$global:Sense = [pscustomobject]@{ Status = 'Running' }\n")
+    code, out = box.run("rustdesk-check", None, "$global:SenseStatus = 'Running'\n")
     assert code == 1 and out.rstrip().endswith("RESULT: REFUSED"), out
+    code, out = box.run("rustdesk-check")
+    assert code == 0 and "STATE Defender for Endpoint sensor: Stopped" in out, out
+
+
+def test_a_sensor_that_cannot_be_read_refuses(box):
+    winreg.CloseKey(winreg.CreateKey(winreg.HKEY_CURRENT_USER, box.services + r"\Sense"))
+    broken = "function Get-Service { [CmdletBinding()] param($Name) throw 'denied' }\n"
+    code, out = box.run("rustdesk", PASSWORDS[3], broken)
+    assert code == 1 and "sensor runs could not be read" in out and box.got is None, out
 
 
 def test_the_real_audit_query_answers(box):
@@ -251,11 +315,19 @@ def test_an_answer_other_than_done_fails_and_never_shows_the_password(box, mode,
 
 def test_a_run_that_does_not_end_is_stopped_and_fails(box):
     box.answers("sleep")
-    script = box.script.replace("$RunLimitMs = 60000", "$RunLimitMs = 3000")
+    script = box.script.replace("$RunLimitMs = 40000", "$RunLimitMs = 3000")
     started = time.monotonic()
     code, out = box.run("rustdesk", PASSWORDS[3], script=script)
     assert code == 1 and "did not end within 3 s and was stopped" in out, out
     assert "STATE RustDesk password: UNKNOWN" in out and time.monotonic() - started < 25
+
+
+def test_another_password_left_in_the_service_config_fails(box):
+    """Done! came, but the server did not store it: the old password must not read as this one."""
+    box.config.write_text("enc_id = 'x'\npassword = '00b2xk'\n")
+    box.answers("done")
+    code, out = box.run("rustdesk", PASSWORDS[3])
+    assert code == 1 and "holds another password than the one this run gave RustDesk" in out, out
 
 
 def test_done_without_a_stored_password_fails(box):
@@ -300,7 +372,7 @@ def test_input_that_does_not_fit_changes_nothing(box, lines):
 
 
 def test_a_held_lock_refuses_and_reads_nothing(box):
-    with RustDeskMutex():
+    with RustDeskMutex(owned=True):
         code, out = box.run("rustdesk", PASSWORDS[3])
     assert code == 1 and "another run is active" in out and out.rstrip().endswith("RESULT: REFUSED"), out
     assert box.got is None and "STATE rustdesk.exe" not in out

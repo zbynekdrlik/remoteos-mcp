@@ -181,16 +181,23 @@ paths:
   config, then sends it over IPC to the running server, which stores it in the service's config
   (`ServiceProfiles\LocalService\...\RustDesk.toml`, hbb_common `patch()`). `Done!` = the IPC send worked, not the
   store: the script polls the config. The stored text is encrypted with a fixed nonce, so an equal text = the same
-  password, and the server skips a write for an equal one (an unchanged config after `Done!` = OK with a NOTE). Over 128
+  password, and the server skips a write for an equal one (an unchanged config after `Done!` = OK with a NOTE). The CLI's
+  own config (`%APPDATA%\RustDesk\config`) gets the same text first, so the service's must equal it. Over 128
   characters it stores an EMPTY password, so 127 is the limit. Only a top-level `password` counts: `[socks]` has one too.
   - It runs only when command lines are not recorded: the policy `ProcessCreationIncludeCmdLine_Enabled` not 1, OR the
-    process-creation audit has no Success (`AuditQuerySystemPolicy`, never `auditpol` text: localized). Sysmon's driver or
-    a running `Sense` refuses on their own. Not readable = not allowed.
+    process-creation audit has no Success (`AuditQuerySystemPolicy` + `AuditQueryPerUserPolicy` for the account, error 2 =
+    none; never `auditpol` text: localized). Sysmon (`SysmonDrv`, `Sysmon`, `Sysmon64`) or a running `Sense` refuses on
+    their own. Not readable = not allowed (`Test-Key`: `Test-Path` says false on a denied key).
+  - **RustDesk logs its arguments** (`core_main.rs`: `main start args: {:?}` at info, before `--password` is handled;
+    release builds log to `%APPDATA%\RustDesk\log\<first arg>\` at debug via flexi_logger). So `RUST_LOG=off`, and
+    `FindInFiles` searches that folder for the value as it is and as `{:?}` escapes it. The stand-in exe logs the same
+    way unless `RUST_LOG=off`, and one test removes that line as the control.
   - The value reaches the exe only through `ShopPcRustDesk.SetPassword` (.NET, never a cmdlet), with Windows argument
     quoting in C#. Its output is printed with the value replaced by `***`.
   - The names end in `_RUSTDESK`, so a Windows password (`_SUCASNE` / `_NOVE`) is never sent to RustDesk, and back.
   - `ssh-lib.ps1` (lock, `Say`, `Stop-*`, `Get-Reason`, `Format-Time`) goes in front of autologon.ps1 and rustdesk.ps1;
     each sets `$S` (incl. `Compare`, the lock NOTE's advice) and `$LockName`. The Windows tests send lib + script too.
-  - Unproven without a real PC: the real rustdesk.exe answer over ssh, how long the server takes to store, and the real
+  - Unproven without a real PC: the real rustdesk.exe answer over ssh, that RUST_LOG=off keeps its log empty (the search
+    stays the guard), how long the server takes to store, and the real
     config text. CI uses a compiled stand-in with file version 1.3.8.
 
