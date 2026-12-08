@@ -24,7 +24,7 @@ $Config = Join-Path $env:SystemRoot 'ServiceProfiles\LocalService\AppData\Roamin
 # and logs its arguments to its own log folder, named after the first argument (core_main.rs, before --password is
 # handled). So it runs with RUST_LOG=off, and anything written to that folder during the run fails it. Both paths
 # ($UserConfig, $LogDir) are set after the lock, inside the try: a profile that is not loaded must end as REFUSED.
-# With ssh's 8 s to connect, two compiles, 2 s for the output and 15 s for the store, this stays inside the
+# With ssh's 8 s to connect, two compiles, 4 s for the output and 15 s for the store, this stays inside the
 # wrapper's 90 s
 $RunLimitMs = 30000
 $StoreLimitS = 15
@@ -143,9 +143,12 @@ function Get-Problems {
         Say "STATE Defender for Endpoint sensor: UNKNOWN, could not be read ($(Get-Reason $_))"
         $problems += 'whether the Defender for Endpoint sensor runs could not be read'
     }
+    # They may hold a password in plain text, and RustDesk renames its current log at start (flexi_logger rotation),
+    # which the check after the run could not tell from a new write: so the owner decides before anything runs
     $old = Get-OldLogs
     if ($old.Count) {
-        Say "WARNING: RustDesk's --password log folder has $($old.Count) non-empty file(s) from an earlier run: they may hold a password in plain text. Tell the owner; delete them only with his OK. Names: $($old -join ', ')"
+        Say "STATE RustDesk --password log folder: $($old.Count) non-empty file(s) from an earlier run: $($old -join ', ')"
+        $problems += "RustDesk's --password log folder has non-empty files from an earlier run, which may hold a password in plain text: tell the owner, delete them only with his OK"
     }
     return , $problems
 }
@@ -319,9 +322,9 @@ public static class ShopPcRustDesk {
     if ($problems.Count) { Stop-Refused ($problems -join '; ') }
 
     if ($S.Mode -ceq 'rustdesk') {
+        $sizes = Get-LogSizes
         $S.Stage = 'running rustdesk.exe --password'
         $S.Password = 'UNKNOWN, rustdesk.exe was started'
-        $sizes = Get-LogSizes
         $r = [ShopPcRustDesk]::SetPassword($Exe, $S.New, $RunLimitMs)
         $lines = @("$($r[1])" -split "`r?`n" | Where-Object { $_.Trim() })
         foreach ($line in ($lines | Select-Object -First 10)) { Say "rustdesk.exe: $line" }

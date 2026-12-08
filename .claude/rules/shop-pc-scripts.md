@@ -187,13 +187,15 @@ paths:
   - It runs only when command lines are not recorded: the policy `ProcessCreationIncludeCmdLine_Enabled` not 1, OR the
     process-creation audit has no Success (`AuditQuerySystemPolicy` + `AuditQueryPerUserPolicy` for the account, error 2 =
     none; never `auditpol` text: localized). Sysmon (`SysmonDrv`, `Sysmon`, `Sysmon64`) or a running `Sense` refuses on
-    their own. Not readable = not allowed (`Test-Key`: `Test-Path` says false on a denied key).
+    their own. Not readable = not allowed (`Test-Key`: `Test-Path` may say false on a denied key, not measured).
   - **RustDesk logs its arguments** (`core_main.rs`: `main start args: {:?}` at info, before `--password` is handled;
     release builds log to `%APPDATA%\RustDesk\log\<first arg>\` at debug via flexi_logger). So `RUST_LOG=off`, and
-    any file in that folder that is new and non-empty or changed size during the run fails it. By size, never by
+    any file in that folder that is new and non-empty or changed size during the run fails it. Non-empty old files
+    refuse before anything runs: they may hold a password, and flexi_logger renames the current log at start. By size, never by
     content: `{:?}` writes `\u{..}` for NBSP, soft hyphens and more, so a search for the value can miss it. The
     stand-in exe logs unless `RUST_LOG=off`, and one test removes that line as the control.
-  - A denied registry key: `Test-Path` says false, so every existence check uses `Test-Key` (the audit key too). Tests
+  - A denied registry key: `Test-Path` may say false (not measured), so every existence check uses `Test-Key`, which
+    treats only ItemNotFound as absent (the audit key too). Tests
     deny `QueryValues` on their own HKCU key and put the rule back before the cleanup.
   - The config is read with `FileShare.ReadWrite`: RustDesk may hold it open for writing.
   - A RustDesk UI of the same account can copy the server's config over its own (`Data::SyncConfig` in ipc.rs). Then
@@ -204,7 +206,7 @@ paths:
   - The names end in `_RUSTDESK`, so a Windows password (`_SUCASNE` / `_NOVE`) is never sent to RustDesk, and back.
   - `ssh-lib.ps1` (lock, `Say`, `Stop-*`, `Get-Reason`, `Format-Time`) goes in front of autologon.ps1 and rustdesk.ps1;
     each sets `$S` (incl. `Compare`, the lock NOTE's advice) and `$LockName`. The Windows tests send lib + script too.
-  - Unproven without a real PC: the real rustdesk.exe answer over ssh, that RUST_LOG=off keeps its log empty (the search
+  - Unproven without a real PC: the real rustdesk.exe answer over ssh, that RUST_LOG=off keeps its log empty (the size check
     stays the guard), how long the server takes to store, and the real
     config text. CI uses a compiled stand-in with file version 1.3.8.
 

@@ -220,13 +220,21 @@ def test_a_password_in_rustdesk_log_fails_and_is_not_printed(box):
     assert "rustdesk_rCURRENT.log" in out and out.rstrip().endswith("RESULT: FAILED")
 
 
-def test_old_non_empty_logs_are_a_warning(box):
+@pytest.mark.parametrize("mode", ["rustdesk-check", "rustdesk"])
+def test_old_non_empty_logs_refuse_before_anything_runs(box, mode):
     box.log.mkdir()
     (box.log / "rustdesk_r2025.log").write_text("something")
     (box.log / "empty.log").write_text("")
-    code, out = box.run("rustdesk-check")
-    assert code == 0 and "WARNING: RustDesk's --password log folder has 1 non-empty file(s)" in out, out
-    assert "rustdesk_r2025.log" in out and "empty.log" not in out
+    code, out = box.run(mode, PASSWORDS[3] if mode == "rustdesk" else None)
+    assert code == 1 and out.rstrip().endswith("RESULT: REFUSED") and box.got is None, out
+    assert "1 non-empty file(s) from an earlier run: rustdesk_r2025.log" in out and "empty.log" not in out
+
+
+def test_empty_old_logs_are_fine(box):
+    box.log.mkdir()
+    (box.log / "rustdesk_rCURRENT.log").write_text("")
+    code, out = box.run("rustdesk", PASSWORDS[3])
+    assert code == 0, out
 
 
 def test_check_reads_only_and_ends_ok_when_rustdesk_may_run(box):
@@ -356,7 +364,9 @@ def test_an_answer_other_than_done_fails_and_never_shows_the_password(box, mode,
 
 def test_a_run_that_does_not_end_is_stopped_and_fails(box):
     box.answers("sleep")
-    script = box.script.replace("$RunLimitMs = 40000", "$RunLimitMs = 3000")
+    original = "$RunLimitMs = 30000"
+    assert original in box.script
+    script = box.script.replace(original, "$RunLimitMs = 3000")
     started = time.monotonic()
     code, out = box.run("rustdesk", PASSWORDS[3], script=script)
     assert code == 1 and "did not end within 3 s and was stopped" in out, out
