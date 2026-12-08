@@ -22,12 +22,11 @@ $Exe = Join-Path $env:ProgramFiles 'RustDesk\rustdesk.exe'
 $Config = Join-Path $env:SystemRoot 'ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk.toml'
 # rustdesk.exe --password stores the same text in this account's own config first (ipc.rs set_permanent_password),
 # and logs its arguments to its own log folder, named after the first argument (core_main.rs, before --password is
-# handled). So it runs with RUST_LOG=off, and that folder is searched for the value afterwards.
-$Roaming = [Environment]::GetFolderPath('ApplicationData')
-$UserConfig = Join-Path $Roaming 'RustDesk\config\RustDesk.toml'
-$LogDir = Join-Path $Roaming 'RustDesk\log\password'
-# With ssh's 8 s to connect, two compiles and the waits for the output, this stays inside the wrapper's 90 s
-$RunLimitMs = 40000
+# handled). So it runs with RUST_LOG=off, and anything written to that folder during the run fails it. Both paths
+# ($UserConfig, $LogDir) are set after the lock, inside the try: a profile that is not loaded must end as REFUSED.
+# With ssh's 8 s to connect, two compiles, 2 s for the output and 15 s for the store, this stays inside the
+# wrapper's 90 s
+$RunLimitMs = 30000
 $StoreLimitS = 15
 $S = @{ Stage = 'taking the lock'; Mutex = $null; Kind = ''; Account = $null; Mode = ''; Cur = $null; New = $null
         Password = 'not changed by this run'; Before = $null
@@ -38,7 +37,10 @@ function Read-Config([string]$Path) {
     if (-not [IO.File]::Exists($Path)) { return @{ Exists = $false; Value = ''; Written = $null } }
     $written = [IO.File]::GetLastWriteTime($Path)
     $value = ''
-    foreach ($line in [IO.File]::ReadAllLines($Path)) {
+    # ReadWrite: RustDesk may hold the file open for writing; a plain open would fail with a sharing violation
+    $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { $lines = (New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)).ReadToEnd() -split "`r?`n" } finally { $stream.Dispose() }
+    foreach ($line in $lines) {
         if ($line -match '^\s*\[') { break }  # a table: socks5 has a password of its own
         if ($line -match "^\s*password\s*=\s*(?:'([^']*)'|`"((?:[^`"\\]|\\.)*)`")\s*$") {
             $value = "$($Matches[1])$($Matches[2])"
@@ -50,6 +52,15 @@ function Read-Config([string]$Path) {
 function Test-Key([string]$Path) {
     # Test-Path says $false also when the key cannot be read: that must not count as absent
     try { Get-Item -LiteralPath $Path | Out-Null; return $true } catch [Management.Automation.ItemNotFoundException] { return $false }
+}
+
+function Get-LogSizes {
+    # -> file name -> length in RustDesk's --password log folder
+    $sizes = @{}
+    if ([IO.Directory]::Exists($LogDir)) {
+        foreach ($file in [IO.Directory]::GetFiles($LogDir)) { $sizes[[IO.Path]::GetFileName($file)] = (New-Object IO.FileInfo $file).Length }
+    }
+    return $sizes
 }
 
 function Get-OldLogs {
@@ -85,7 +96,7 @@ function Get-Problems {
     $policy = $null
     try {
         $policy = 'not set'
-        if (Test-Path -LiteralPath $AuditKey) {
+        if (Test-Key $AuditKey) {
             $p = Get-ItemProperty -LiteralPath $AuditKey
             if ($p.PSObject.Properties['ProcessCreationIncludeCmdLine_Enabled']) { $policy = "$($p.ProcessCreationIncludeCmdLine_Enabled)" }
         }
@@ -183,6 +194,11 @@ $code = 1
 try {
 try {
     Enter-Lock
+    $S.Stage = 'finding this account''s profile'
+    $Roaming = [Environment]::GetFolderPath('ApplicationData')
+    if (-not $Roaming) { Stop-Refused 'this account has no loaded profile (ApplicationData)' }
+    $UserConfig = Join-Path $Roaming 'RustDesk\config\RustDesk.toml'
+    $LogDir = Join-Path $Roaming 'RustDesk\log\password'
     $S.Stage = 'reading the input'
     $S.Account = "$([Console]::In.ReadLine())".Trim()
     $S.Mode = "$([Console]::In.ReadLine())".Trim()
@@ -288,21 +304,10 @@ public static class ShopPcRustDesk {
       string code = "timeout";
       if (p.WaitForExit(ms)) { p.WaitForExit(); code = p.ExitCode.ToString(); } else { try { p.Kill(); } catch (Exception) { } }
       string text = "";
-      if (output.Wait(5000)) { text += output.Result; }
-      if (errors.Wait(5000)) { text += errors.Result; }
+      if (output.Wait(2000)) { text += output.Result; }
+      if (errors.Wait(2000)) { text += errors.Result; }
       return new string[] { code, text.Replace(password, "***") };
     }
-  }
-  // -> the names of files in dir that hold the password, as it is or as Rust's {:?} writes it
-  public static string[] FindInFiles(string dir, string password) {
-    System.Collections.Generic.List<string> found = new System.Collections.Generic.List<string>();
-    if (!System.IO.Directory.Exists(dir)) { return found.ToArray(); }
-    string debug = password.Replace("\\", "\\\\").Replace("\"", "\\\"");
-    foreach (string f in System.IO.Directory.GetFiles(dir)) {
-      string text = Encoding.UTF8.GetString(System.IO.File.ReadAllBytes(f));
-      if (text.Contains(password) || text.Contains(debug)) { found.Add(System.IO.Path.GetFileName(f)); }
-    }
-    return found.ToArray();
   }
 }
 '@
@@ -316,13 +321,17 @@ public static class ShopPcRustDesk {
     if ($S.Mode -ceq 'rustdesk') {
         $S.Stage = 'running rustdesk.exe --password'
         $S.Password = 'UNKNOWN, rustdesk.exe was started'
+        $sizes = Get-LogSizes
         $r = [ShopPcRustDesk]::SetPassword($Exe, $S.New, $RunLimitMs)
         $lines = @("$($r[1])" -split "`r?`n" | Where-Object { $_.Trim() })
         foreach ($line in ($lines | Select-Object -First 10)) { Say "rustdesk.exe: $line" }
-        $S.Stage = 'searching RustDesk log for the password'
-        $leaks = [ShopPcRustDesk]::FindInFiles($LogDir, $S.New)
-        if ($leaks.Count) {
-            Stop-Failed "RustDesk's log holds the password in plain text ($($leaks -join ', ') in its --password log folder). Tell the owner at once; delete the file only with his OK"
+        # With RUST_LOG=off nothing may be written there. By size, not by content: Rust's {:?} escapes characters
+        # in ways a search could miss.
+        $S.Stage = 'checking RustDesk''s log'
+        $now = Get-LogSizes
+        $written = @($now.Keys | Where-Object { $now[$_] -gt 0 -and $now[$_] -ne $sizes[$_] } | Sort-Object)
+        if ($written) {
+            Stop-Failed "RustDesk wrote to its --password log folder during this run ($($written -join ', ')): it may hold the password in plain text. Tell the owner at once; delete the file only with his OK"
         }
         if ($r[0] -ceq 'timeout') { Stop-Failed "rustdesk.exe did not end within $($RunLimitMs / 1000) s and was stopped" }
         if (-not $lines -or $lines[-1].Trim() -cne 'Done!') { Stop-Failed "rustdesk.exe did not answer Done! (exit code $($r[0]))" }

@@ -190,8 +190,12 @@ paths:
     their own. Not readable = not allowed (`Test-Key`: `Test-Path` says false on a denied key).
   - **RustDesk logs its arguments** (`core_main.rs`: `main start args: {:?}` at info, before `--password` is handled;
     release builds log to `%APPDATA%\RustDesk\log\<first arg>\` at debug via flexi_logger). So `RUST_LOG=off`, and
-    `FindInFiles` searches that folder for the value as it is and as `{:?}` escapes it. The stand-in exe logs the same
-    way unless `RUST_LOG=off`, and one test removes that line as the control.
+    any file in that folder that is new and non-empty or changed size during the run fails it. By size, never by
+    content: `{:?}` writes `\u{..}` for NBSP, soft hyphens and more, so a search for the value can miss it. The
+    stand-in exe logs unless `RUST_LOG=off`, and one test removes that line as the control.
+  - A denied registry key: `Test-Path` says false, so every existence check uses `Test-Key` (the audit key too). Tests
+    deny `QueryValues` on their own HKCU key and put the rule back before the cleanup.
+  - The config is read with `FileShare.ReadWrite`: RustDesk may hold it open for writing.
   - The value reaches the exe only through `ShopPcRustDesk.SetPassword` (.NET, never a cmdlet), with Windows argument
     quoting in C#. Its output is printed with the value replaced by `***`.
   - The names end in `_RUSTDESK`, so a Windows password (`_SUCASNE` / `_NOVE`) is never sent to RustDesk, and back.

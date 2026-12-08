@@ -14,6 +14,7 @@ import secrets
 import subprocess
 import time
 import winreg
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -81,6 +82,34 @@ function Get-Service { [CmdletBinding()] param($Name)
 
 
 INITIAL = "enc_id = 'x'\nsalt = 'y'\n"
+
+
+DENY = r"""param($Path, [switch]$Undo)
+$ErrorActionPreference = 'Stop'
+$rights = [Security.AccessControl.RegistryRights]'ChangePermissions, ReadPermissions'
+$check = [Microsoft.Win32.RegistryKeyPermissionCheck]::Default
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Path, $check, $rights)
+$acl = $key.GetAccessControl()
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$rule = New-Object Security.AccessControl.RegistryAccessRule($me, 'QueryValues', 'Deny')
+if ($Undo) { [void]$acl.RemoveAccessRule($rule) } else { $acl.AddAccessRule($rule) }
+$key.SetAccessControl($acl)
+$key.Close()
+"""
+
+
+@contextmanager
+def denied(tmp_path: Path, key: str):
+    """The current user may not read *key* (below HKCU), until the block ends."""
+    winreg.CloseKey(winreg.CreateKey(winreg.HKEY_CURRENT_USER, key))
+    script = tmp_path / f"deny-{secrets.token_hex(4)}.ps1"
+    script.write_text(DENY, encoding="utf-8")
+    run = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Path", key]
+    subprocess.run(run, check=True, capture_output=True, timeout=60)
+    try:
+        yield
+    finally:
+        subprocess.run([*run, "-Undo"], check=True, capture_output=True, timeout=60)
 
 
 class RustDeskMutex(MutexHolder):
@@ -187,7 +216,7 @@ def test_a_password_in_rustdesk_log_fails_and_is_not_printed(box):
     original = 'i.EnvironmentVariables["RUST_LOG"] = "off";'
     assert original in box.script
     code, out = box.run("rustdesk", PASSWORDS[0], script=box.script.replace(original, ""))
-    assert code == 1 and "RustDesk's log holds the password in plain text" in out, out
+    assert code == 1 and "RustDesk wrote to its --password log folder during this run" in out, out
     assert "rustdesk_rCURRENT.log" in out and out.rstrip().endswith("RESULT: FAILED")
 
 
@@ -249,6 +278,18 @@ def test_the_policy_that_cannot_be_read_needs_the_audit_off(box):
     assert code == 1 and "ProcessCreationIncludeCmdLine_Enabled: UNKNOWN" in out and box.got is None, out
     code, out = box.run("rustdesk", PASSWORDS[3], broken)
     assert code == 0 and box.got == ["--password", PASSWORDS[3]], out
+
+
+def test_an_audit_policy_key_that_cannot_be_read_needs_the_audit_off(box):
+    with denied(box.tmp, box.audit):
+        code, out = box.run("rustdesk", PASSWORDS[3], "[ShopPcAudit]::Flags = 1\n")
+    assert code == 1 and "ProcessCreationIncludeCmdLine_Enabled: UNKNOWN" in out and box.got is None, out
+
+
+def test_a_sysmon_key_that_cannot_be_read_refuses(box):
+    with denied(box.tmp, box.services + r"\SysmonDrv"):
+        code, out = box.run("rustdesk", PASSWORDS[3])
+    assert code == 1 and "whether Sysmon is installed could not be read" in out and box.got is None, out
 
 
 @pytest.mark.parametrize("name", ["SysmonDrv", "Sysmon", "Sysmon64"])

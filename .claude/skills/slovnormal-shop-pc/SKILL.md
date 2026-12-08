@@ -488,8 +488,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      never changes any of these settings. If it refuses, change nothing and tell the owner.
    - **RustDesk's own log:** RustDesk 1.3.8 writes its arguments, the password too, to
      `%APPDATA%\RustDesk\log\password\` of the account before it handles `--password`. So the script starts it with
-     `RUST_LOG=off` and then searches that folder for the value: found = FAILED (the file name only); tell the owner
-     at once, and delete the file only with his OK. Non-empty files there from an earlier run are a `WARNING`: they
+     `RUST_LOG=off`, and anything written to that folder during the run makes it FAILED (only the file name is
+     printed): it may hold the password. Tell the owner at once, and delete the file only with his OK. Non-empty files there from an earlier run are a `WARNING`: they
      may hold an older password in plain text. Tell the owner; delete them only with his OK.
    - Then it starts `rustdesk.exe --password` itself (no cmdlet gets the value, so PowerShell's own logging cannot
      record it). Only RustDesk's answer `Done!` counts. RustDesk then stores the password in the service's config
