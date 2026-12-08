@@ -176,3 +176,37 @@ paths:
     running session is set through the documented `SystemParametersInfo`.
 - **`TASK_LOGON_TYPE` (step 9):** 1 = password, 6 = interactive token or password, 2 = S4U, 3 = interactive token,
   4 = group, 5 = service account, 0 = none. Only 1 and 6 can have a stored password.
+- **RustDesk's password (`rustdesk.ps1`, the owner's exception of 8.12.2026, #141).** RustDesk 1.3.8 reads it only from
+  `--password <value>` (`core_main.rs`): installed, and the process elevated or SYSTEM. The process stores it in its OWN
+  config, then sends it over IPC to the running server, which stores it in the service's config
+  (`ServiceProfiles\LocalService\...\RustDesk.toml`, hbb_common `patch()`). `Done!` = the IPC send worked, not the
+  store: the script polls the config. The stored text is encrypted with a fixed nonce, so an equal text = the same
+  password, and the server skips a write for an equal one (an unchanged config after `Done!` = OK with a NOTE). The CLI's
+  own config (`%APPDATA%\RustDesk\config`) gets the same text first, so the service's must equal it. Over 128
+  characters it stores an EMPTY password, so 127 is the limit. Only a top-level `password` counts: `[socks]` has one too.
+  - It runs only when command lines are not recorded: the policy `ProcessCreationIncludeCmdLine_Enabled` not 1, OR the
+    process-creation audit has no Success (`AuditQuerySystemPolicy` + `AuditQueryPerUserPolicy` for the account, error 2 =
+    none; never `auditpol` text: localized). Sysmon (`SysmonDrv`, `Sysmon`, `Sysmon64`) or a running `Sense` refuses on
+    their own. Not readable = not allowed (`Test-Key`: `Test-Path` may say false on a denied key, not measured).
+  - **RustDesk logs its arguments** (`core_main.rs`: `main start args: {:?}` at info, before `--password` is handled;
+    release builds log to `%APPDATA%\RustDesk\log\<first arg>\` at debug via flexi_logger). So `RUST_LOG=off`, and
+    any file in that folder that is new and non-empty or changed size during the run fails it. Non-empty old files
+    refuse before anything runs: they may hold a password, and flexi_logger renames the current log at start. By size, never by
+    content: `{:?}` writes `\u{..}` for NBSP, soft hyphens and more, so a search for the value can miss it. The
+    stand-in exe logs unless `RUST_LOG=off`, and one test removes that line as the control.
+  - A denied registry key: `Test-Path` may say false (not measured), so every existence check uses `Test-Key`, which
+    treats only ItemNotFound as absent (the audit key too). Tests
+    deny `QueryValues` on their own HKCU key and put the rule back before the cleanup.
+  - The config is read with `FileShare.ReadWrite`: RustDesk may hold it open for writing.
+  - A RustDesk UI of the same account can copy the server's config over its own (`Data::SyncConfig` in ipc.rs). Then
+    the account's text can be the server's old one: that gives FAILED (the server stores the new one), and a false
+    OK only if the server also dropped the new one after `Done!`. Not measured.
+  - The value reaches the exe only through `ShopPcRustDesk.SetPassword` (.NET, never a cmdlet), with Windows argument
+    quoting in C#. Its output is printed with the value replaced by `***`.
+  - The names end in `_RUSTDESK`, so a Windows password (`_SUCASNE` / `_NOVE`) is never sent to RustDesk, and back.
+  - `ssh-lib.ps1` (lock, `Say`, `Stop-*`, `Get-Reason`, `Format-Time`) goes in front of autologon.ps1 and rustdesk.ps1;
+    each sets `$S` (incl. `Compare`, the lock NOTE's advice) and `$LockName`. The Windows tests send lib + script too.
+  - Unproven without a real PC: the real rustdesk.exe answer over ssh, that RUST_LOG=off keeps its log empty (the size check
+    stays the guard), how long the server takes to store, and the real
+    config text. CI uses a compiled stand-in with file version 1.3.8.
+

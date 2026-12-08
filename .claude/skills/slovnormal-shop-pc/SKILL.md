@@ -37,8 +37,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 - [ ] 6e. The owner's OK for that PC to uninstall OneDrive, then `onedrive`, `RESULT: OK` (or his recorded decision to
   keep it installed, or his recorded exception in step 6e)
 - [ ] 7. Copilot removed
-- [ ] 8. RustDesk 1.3.8 (hash checked) + its own password
+- [ ] 8. RustDesk 1.3.8 (hash checked), service running, ID given to the owner privately
 - [ ] 8a. SSH host key pinned, `check` mode OK
+- [ ] 8b. RustDesk's own password: `rustdesk-check` OK (command lines are not recorded), then `rustdesk`, `RESULT: OK`
 - [ ] 9. Windows password of the admin account changed
 - [ ] 10. Old accounts checked
 - [ ] 11. Password expiry read, automatic sign-in set
@@ -448,13 +449,7 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    Check: the service is Running and Automatic, `rs-ny.rustdesk.com:21116` is reachable, and `--get-id` answers
    (give the ID to the owner privately). Then delete the download folder.
 
-   **Its password: a known limitation, so stop here without an exception.** RustDesk 1.3.8 documents one
-   way to set a permanent password from a script, `rustdesk.exe --password <value>`. While it runs, the password
-   is in that process's command line. Process auditing or security software on the PC can record it. Its
-   source (`core_main.rs`) reads no password from stdin, a file or the environment. The internal named pipe and
-   `--import-config` are undocumented, so do not use them. This step needs the **owner's explicit exception**
-   to the rule "no password in an argument". Without it, the owner sets the password himself in RustDesk
-   (Settings, Security). Each PC gets its own password; it goes through `secret request`, never chat.
+   Its password is set in step 8b, after the host key (8a).
 
    **8a. SSH host key (before any password).** Read the PC's public host key over MCP, the channel that is
    already trusted (never with `ssh-keyscan`: that trusts whoever answers), and keep it in its own file:
@@ -476,6 +471,48 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    sign-in, so do not repeat it needlessly). If it does not, `check` ends with `RESULT: FAILED` and a `WARNING`:
    SSH works, but do not restart the PC before `signin` (or a `-signin` mode) ends with OK. If the host key does not
    match later, stop and find out why: never read it again just to get past the error.
+   **8b. RustDesk's own password (the owner's exception of 8.12.2026).** RustDesk 1.3.8 takes a permanent password
+   from a script only as `rustdesk.exe --password <value>` (its source reads none from stdin, a file or the
+   environment; the internal named pipe and `--import-config` are undocumented, never use them). While it runs, the
+   password is in that process's command line. The owner allows this, and only on a PC that does not record command
+   lines. Each PC gets its own password, made with `secret request` under a name that ends in `_RUSTDESK`, never in
+   chat, a file or a ticket. The value goes only through `secret exec` and ssh's stdin to the pinned host key (8a),
+   never in an argument on dev1. `rustdesk.ps1` runs it on the PC and does these checks first, reading only:
+   - RustDesk is `%ProgramFiles%\RustDesk\rustdesk.exe`, version 1.3.8, and the `RustDesk` service runs that file.
+   - **Command lines are not recorded:** the policy `ProcessCreationIncludeCmdLine_Enabled` (under
+     `HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System\Audit`) is not 1, or the audit setting of the
+     process-creation subcategory `{0CCE922B-69AE-11D9-BED3-505054503030}` has no Success, neither for the PC nor
+     for the account itself (read through Windows' audit API, not `auditpol` text). Either one is enough; if neither
+     can be read, it refuses. It also refuses when Sysmon is installed or the Defender for Endpoint sensor (`Sense`)
+     runs, or when that cannot be read: both record command lines on their own. A renamed Sysmon is not found. It
+     never changes any of these settings. If it refuses, change nothing and tell the owner.
+   - **RustDesk's own log:** RustDesk 1.3.8 writes its arguments, the password too, to
+     `%APPDATA%\RustDesk\log\password\` of the account before it handles `--password`. So the script starts it with
+     `RUST_LOG=off`, and anything written to that folder during the run makes it FAILED (only the file name is
+     printed): it may hold the password. Tell the owner at once, and delete the file only with his OK. Non-empty files there from an earlier run refuse the run (and
+     `rustdesk-check`): they may hold an older password in plain text. Tell the owner; delete them only with his OK.
+   - Then it starts `rustdesk.exe --password` itself (no cmdlet gets the value, so PowerShell's own logging cannot
+     record it). Only RustDesk's answer `Done!` counts. RustDesk then stores the password in the service's config
+     (`%SystemRoot%\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk.toml`), encrypted.
+     rustdesk.exe also stores the same encrypted text in the account's own RustDesk config first, so the read back
+     is: the service still runs, and the service's config holds exactly that text (another password = FAILED), and
+     whether it changed in this run. No value, length or hash is printed. The same password again ends OK with a
+     `NOTE`. Both configs hold the password encrypted with a key from the PC itself: an administrator of the PC
+     can read it back, as with any RustDesk password.
+
+   ```bash
+   A=~/devel/airuleset/airuleset.py
+   S=.claude/skills/slovnormal-shop-pc/set-autologon.sh
+   K=~/.config/remoteos-shop-pc/<shop>.pub
+   $S rustdesk-check <ip> <account> "$K"   # reads only; it must end with RESULT: OK rustdesk-check. Record it.
+   ```
+
+   `rustdesk-check` ends OK only when `rustdesk` would be allowed. Record its `STATE config written` line: after an
+   UNKNOWN, only a later `rustdesk-check` that changed it shows that the password changed. Then run `rustdesk` (the
+   command is in "The password commands" below). It uses the same exit codes as the account modes (the table
+   there), with one difference for 3: wait 2 minutes, then run `rustdesk-check` and compare its `config written`
+   with the recorded one. It does not show which password is set: run `rustdesk` again with the same name (the
+   same password gives a `NOTE`).
 9. **The admin account's Windows password is always changed.** A `PasswordLastSet` from the onboarding day does
    NOT prove that it was. First check what depends on it: services and tasks with their own account, IIS pools, COM
    `RunAs`, EFS files, and how the cash register software runs.
@@ -600,7 +637,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
 ## The password commands, one per mode
 
 One `secret exec` per name, nested. The names are arguments, the values never are. They must end in `_SUCASNE`
-(the current password) and `_NOVE` (the new one); the new password is never taken from a `_SUCASNE` name. Run
+(the current password) and `_NOVE` (the new one); the new password is never taken from a `_SUCASNE` name.
+RustDesk's own password ends in `_RUSTDESK`, so it is never taken for a Windows password, or the other way round. Run
 these from the repo folder, and set all three variables in the same call as the command:
 
 ```bash
@@ -628,6 +666,9 @@ python3 "$A" secret exec <SHOP>_NOVE -- "$S" reset-signin <ip> <account> "$K" - 
 
 # signin: the automatic sign-in only, with the password that is valid NOW (after a change: <SHOP>_NOVE)
 python3 "$A" secret exec <SHOP>_NOVE -- "$S" signin <ip> <account> "$K" <SHOP>_NOVE
+
+# rustdesk: RustDesk's permanent password (step 8b, only after rustdesk-check ended OK)
+python3 "$A" secret exec <SHOP>_RUSTDESK -- "$S" rustdesk <ip> <account> "$K" <SHOP>_RUSTDESK
 ```
 
 | Exit | Last line | What to do |

@@ -2,9 +2,10 @@
 # Not through env: the one on ubuntu-26.04 turns a closed stdout into /dev/null, and a lost result would look fine
 set +xv # an inherited trace (SHELLOPTS) would print the passwords
 set -euo pipefail
-# The password and the automatic sign-in of a shop PC's admin account (autologon.ps1 does the work there).
+# The password and the automatic sign-in of a shop PC's admin account (autologon.ps1 does the work there),
+# and RustDesk's permanent password (rustdesk.ps1). ssh-lib.ps1 goes in front of either script.
 # Run it inside `airuleset.py secret exec`, one exec per name. CURRENT and NEW are NAMES of environment
-# variables, never values, and end in _SUCASNE (current) and _NOVE (new). The values go to the PC on ssh's stdin only, and only to the host whose key
+# variables, never values, and end in _SUCASNE (current) and _NOVE (new), or _RUSTDESK for RustDesk. The values go to the PC on ssh's stdin only, and only to the host whose key
 # is in HOSTKEY: a file with the PC's ssh_host_ed25519_key.pub line, read over MCP.
 #
 #   set-autologon.sh check                IP ACCOUNT HOSTKEY               reads only: the SSH check and the state
@@ -15,12 +16,14 @@ set -euo pipefail
 #   set-autologon.sh change-unlock-signin IP ACCOUNT HOSTKEY CURRENT NEW
 #   set-autologon.sh reset                IP ACCOUNT HOSTKEY - NEW         admin reset without the current password
 #   set-autologon.sh reset-signin         IP ACCOUNT HOSTKEY - NEW
+#   set-autologon.sh rustdesk-check       IP ACCOUNT HOSTKEY               reads only: RustDesk and the command-line check
+#   set-autologon.sh rustdesk             IP ACCOUNT HOSTKEY NEW           RustDesk's permanent password (owner's exception)
 #
 # Every mode but check needs the owner's OK for that PC; unlock, reset and signin each need their own (SKILL.md).
 # Exit: 0 done and read back; 1 the PC reported REFUSED or FAILED (its STATE lines say what is known);
 # 2 refused here, nothing was sent; 3, or anything else: no result from the PC, its state is UNKNOWN.
 LC_ALL=C
-work='' sent=0 planned='' why='the wrapper ended early' ssh_pid=''
+work='' sent=0 planned='' why='the wrapper ended early' ssh_pid='' mode=''
 
 # Every end goes through here. Without a planned code, a local error or a signal ended the script: never
 # with 1 (that is the PC's own answer).
@@ -33,6 +36,13 @@ on_exit() {
     if [[ $sent -eq 0 ]]; then
         echo "REFUSED: $why; nothing was sent" >&2 || true
         exit 2
+    fi
+    if [[ $mode == rustdesk* ]]; then
+        echo "state UNKNOWN: no matching result from the PC ($why). The script may still be running there: wait 2" \
+            "minutes (a margin, not proof), then run rustdesk-check (SKILL.md step 8b). One that says \"another run is" \
+            "active\" does not count. Whether the password changed is known only from its \"config written\" time" \
+            "compared with the rustdesk-check recorded right before this run." >&2 || true
+        exit 3
     fi
     echo "state UNKNOWN: no matching result from the PC ($why). The script may still be running there: wait 2 minutes" \
         "(a margin, not proof), then run check before anything else (SKILL.md), and do not restart the PC. A check" \
@@ -82,9 +92,10 @@ initial_value() {
 mode=${1:-}
 case $mode in
     check) wanted=4 ;;
-    signin) wanted=5 ;;
+    signin | rustdesk) wanted=5 ;;
+    rustdesk-check) wanted=4 ;;
     change | change-signin | change-unlock | change-unlock-signin | reset | reset-signin) wanted=6 ;;
-    *) die "the mode must be check, signin, change[-unlock][-signin] or reset[-signin]" ;;
+    *) die "the mode must be check, signin, change[-unlock][-signin], reset[-signin], rustdesk-check or rustdesk" ;;
 esac
 [[ $# -eq $wanted ]] || die "$mode takes $((wanted - 1)) arguments after the mode's name, see the top of this script"
 ip=$2 account=$3 key_file=$4
@@ -94,7 +105,11 @@ ip=$2 account=$3 key_file=$4
 current=- new=- current_value='' new_value=''
 if [[ $mode == reset* ]]; then
     [[ $5 == - ]] || die "a reset takes - as the current password"
-elif [[ $mode != check ]]; then
+elif [[ $mode == rustdesk ]]; then
+    # Its own ending: a Windows password can never be sent as the RustDesk one
+    initial_value "$5" "the RustDesk password" "RUSTDESK"
+    new_value=$VALUE
+elif [[ $mode != check && $mode != rustdesk-check ]]; then
     initial_value "$5" "the current password" "SUCASNE|NOVE"
     current_value=$VALUE
 fi
@@ -114,8 +129,10 @@ key_line=$(tr -d '\r' < "$key_file")
 host_key=${BASH_REMATCH[1]}
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[[ -r $here/autologon.ps1 ]] || die "autologon.ps1 is missing"
-script=$(base64 -w0 < "$here/autologon.ps1")
+part=autologon.ps1
+if [[ $mode == rustdesk* ]]; then part=rustdesk.ps1; fi
+[[ -r $here/ssh-lib.ps1 && -r $here/$part ]] || die "ssh-lib.ps1 or $part is missing"
+script=$(cat -- "$here/ssh-lib.ps1" "$here/$part" | base64 -w0)
 # The script itself is stdin line 1: as -EncodedCommand it would pass cmd.exe's 8191 characters
 # shellcheck disable=SC2016  # PowerShell's variables
 boot='$l=[Console]::In.ReadLine(); & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l))))'
