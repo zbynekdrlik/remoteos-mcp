@@ -87,7 +87,8 @@ INITIAL = "enc_id = 'x'\nsalt = 'y'\n"
 DENY = r"""param($Path, [switch]$Undo)
 $ErrorActionPreference = 'Stop'
 $rights = [Security.AccessControl.RegistryRights]'ChangePermissions, ReadPermissions'
-$check = [Microsoft.Win32.RegistryKeyPermissionCheck]::Default
+# ReadWriteSubTree: without it .NET's SetAccessControl refuses a key that was not opened as writable
+$check = [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree
 $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Path, $check, $rights)
 $acl = $key.GetAccessControl()
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -105,11 +106,13 @@ def denied(tmp_path: Path, key: str):
     script = tmp_path / f"deny-{secrets.token_hex(4)}.ps1"
     script.write_text(DENY, encoding="utf-8")
     run = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Path", key]
-    subprocess.run(run, check=True, capture_output=True, timeout=60)
+    done = subprocess.run(run, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
     try:
         yield
     finally:
-        subprocess.run([*run, "-Undo"], check=True, capture_output=True, timeout=60)
+        done = subprocess.run([*run, "-Undo"], capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
 
 
 class RustDeskMutex(MutexHolder):
