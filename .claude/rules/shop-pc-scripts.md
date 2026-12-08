@@ -196,6 +196,9 @@ paths:
   - A denied registry key: `Test-Path` says false, so every existence check uses `Test-Key` (the audit key too). Tests
     deny `QueryValues` on their own HKCU key and put the rule back before the cleanup.
   - The config is read with `FileShare.ReadWrite`: RustDesk may hold it open for writing.
+  - A RustDesk UI of the same account can copy the server's config over its own (`Data::SyncConfig` in ipc.rs). Then
+    the account's text can be the server's old one: that gives FAILED (the server stores the new one), and a false
+    OK only if the server also dropped the new one after `Done!`. Not measured.
   - The value reaches the exe only through `ShopPcRustDesk.SetPassword` (.NET, never a cmdlet), with Windows argument
     quoting in C#. Its output is printed with the value replaced by `***`.
   - The names end in `_RUSTDESK`, so a Windows password (`_SUCASNE` / `_NOVE`) is never sent to RustDesk, and back.
