@@ -31,7 +31,8 @@ from shop_pc_harness import (
     write_values,
 )
 
-SCRIPT = (SKILL / "autologon.ps1").read_text(encoding="utf-8")
+# As set-autologon.sh sends it: the shared library, then the script
+SCRIPT = "".join((SKILL / name).read_text(encoding="utf-8") for name in ("ssh-lib.ps1", "autologon.ps1"))
 VALUES = ("AutoAdminLogon", "DefaultUserName", "DefaultDomainName", "DefaultPassword", "AutoLogonCount")
 
 
