@@ -78,6 +78,7 @@ class App:
             #!{sys.executable}
             import os, sys
             if sys.argv[1] == "-c":
+                assert os.fstat(1).st_mode & 0o777 == 0o600, "the key file was open to others"
                 exec(sys.argv[2])
             else:
                 with open({str(self.record)!r}, "w") as f:

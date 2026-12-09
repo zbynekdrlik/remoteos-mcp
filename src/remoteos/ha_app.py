@@ -9,6 +9,8 @@ Standard library only: the updater must be able to log on a box whose packages a
 
 from __future__ import annotations
 
+import signal
+import sys
 from pathlib import Path
 
 # A file in the image, not an environment variable: it also holds for a child with a cleaned environment.
@@ -24,3 +26,9 @@ UPGRADE_REFUSAL = (
 
 def is_home_assistant_app() -> bool:
     return MARKER.exists()
+
+
+def exit_cleanly_on_stop() -> None:
+    """Exit 0 when the Supervisor stops the app. uvicorn shuts down on SIGTERM and then raises it again, so
+    the exit code was 143: the Supervisor shows such an app as failed."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

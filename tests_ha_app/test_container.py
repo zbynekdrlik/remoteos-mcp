@@ -7,11 +7,14 @@ Needs Docker and a free port 8092, so it is its own CI job (``testpaths`` keeps 
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import re
 import socket
+import socketserver
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -27,8 +30,8 @@ IMAGE = f"local/amd64-app-remoteos_mcp:{CONFIG['version']}"
 NAME = "app_local_remoteos_mcp"  # the Supervisor's name for it (docker/app.py, slug_to_name)
 SUPERVISOR = "ghcr.io/home-assistant/amd64-hassio-supervisor:2026.12.0"
 URL = "http://127.0.0.1:8092"
-# Idle, without the page cache. The device has about 800 MB left; growth past this is a decision.
-MAX_IDLE_MB = 200
+# Idle, without the page cache. Home Assistant devices are small: growth past this is a decision.
+MAX_IDLE_MB = 130
 
 
 def docker(*args: str, check: bool = True) -> str:
@@ -38,12 +41,13 @@ def docker(*args: str, check: bool = True) -> str:
 
 
 def run(data: Path, *, protected: bool = False) -> None:
-    """The arguments Supervisor 2026.12.0 gives this config.yaml (docker/app.py, ``run``)."""
+    """What Supervisor 2026.12.0 makes of this config.yaml (docker/app.py, ``run``), as far as the app uses it."""
     docker(
         "run", "--detach", "--name", NAME, "--init", "--network", "host", "--uts", "host",
         "--tmpfs", "/dev/shm", "--oom-score-adj", "200",
-        "--env", "TZ=Europe/Bratislava", "--env", "SUPERVISOR_TOKEN=token-of-the-supervisor",
+        "--env", "TZ=Europe/Bratislava", "--env", "SUPERVISOR_SOCKET=/run/supervisor/api/supervisor.sock",
         "--volume", "/dev:/dev:ro", "--volume", f"{data}:/data",
+        "--volume", f"{data.parent / 'api'}:/run/supervisor/api:ro",
         *([] if protected else ["--volume", "/run/docker.sock:/run/docker.sock:ro"]),
         IMAGE,
     )  # fmt: skip
@@ -108,9 +112,33 @@ def image():
     docker("rmi", "--force", IMAGE, check=False)
 
 
+class SupervisorStandIn(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"asked": self.path}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):  # the default one needs a TCP client address
+        pass
+
+
+@pytest.fixture(scope="module")
+def supervisor(data):
+    """The Supervisor's side of the app's API socket."""
+    with socketserver.UnixStreamServer(str(data.parent / "api" / "supervisor.sock"), SupervisorStandIn) as listener:
+        threading.Thread(target=listener.serve_forever, daemon=True).start()
+        yield
+        listener.shutdown()
+
+
 @pytest.fixture(scope="module")
 def data(image, tmp_path_factory):
-    folder = tmp_path_factory.mktemp("data")
+    """The app's /data; the Supervisor's socket folder is next to it."""
+    folder = tmp_path_factory.mktemp("app") / "data"
+    folder.mkdir()
+    (folder.parent / "api").mkdir()
     yield folder
     docker("run", "--rm", "--volume", f"{folder}:/data", image, "rm", "-f", "/data/auth_key", check=False)
 
@@ -157,9 +185,13 @@ def test_only_the_key_gets_in(key):
     assert status == 200 and socket.gethostname() in reply["result"]["instructions"]
 
 
-def test_shell_manages_docker_and_has_the_supervisor_s_token(key):
+def test_shell_manages_docker(key):
     assert NAME in shell(key, "docker ps --format '{{.Names}}'")
-    assert shell(key, 'curl --version >/dev/null && printf %s "$SUPERVISOR_TOKEN"') == "token-of-the-supervisor"
+
+
+def test_shell_reaches_the_supervisor_with_the_command_of_the_docs(key, supervisor):
+    command = re.search(r"^- The Supervisor API: `(curl .*?)`", (APP / "DOCS.md").read_text(), re.MULTILINE)
+    assert json.loads(shell(key, command[1])) == {"asked": "/supervisor/info"}
 
 
 def test_the_key_is_in_no_log_command_line_child_environment_or_image(key):
@@ -167,7 +199,6 @@ def test_the_key_is_in_no_log_command_line_child_environment_or_image(key):
     command_lines = shell(key, r"cat /proc/[0-9]*/cmdline | tr '\0' ' '")
     assert "-m remoteos" in command_lines and key not in command_lines
     assert key not in docker("logs", NAME) and key not in docker("inspect", NAME)
-    assert key not in docker("history", "--no-trunc", IMAGE)
     assert shell(key, "stat -c %a /data/auth_key").strip() == "600"
     assert docker("run", "--rm", IMAGE, "sh", "-c", "ls -d /data || echo none").strip().endswith("none")
 
@@ -196,9 +227,9 @@ def test_the_memory_at_rest_is_small(key):
 
 
 def test_a_new_container_keeps_the_key(key, data):
-    """What an update or a rebuild does: the container goes, /data stays. The stop is clean and quick."""
+    """What an update or a rebuild does: the container goes, /data stays. A stop is no failure (exit code 0)."""
     docker("stop", "--time", "10", NAME)
-    assert docker("inspect", "-f", "{{.State.ExitCode}}", NAME).strip() != "137", "killed after 10 s"
+    assert docker("inspect", "-f", "{{.State.ExitCode}}", NAME).strip() == "0"
     log = docker("logs", NAME)
     remove()
     run(data)

@@ -77,7 +77,12 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
   needs a musllinux wheel (`--only-binary=:all:`): a new one without it fails the `ha-app` job.
 - The watchdog and the protection mode are settings of the installed app, not of config.yaml: both are set
   by hand once after the install. The role `manager` cannot change the protection mode of any app.
-- `tests_ha_app` runs the real image (Docker, port 8092) and reports the idle memory in the job's summary.
+- uvicorn raises SIGTERM again after its shutdown: exit code 143, which the Supervisor shows as a failed app.
+  `ha_app.exit_cleanly_on_stop` makes it 0, in the app only (systemd takes 143 as a clean stop).
+- The Supervisor API: `$SUPERVISOR_SOCKET` (since Supervisor 2026.11), no token. The token over TCP is
+  deprecated there, and a local app that uses it gets a repair notice on the device.
+- `tests_ha_app` runs the real image (Docker, port 8092) and reports the idle memory in the job's summary:
+  83 MB plus 6 MB in the kernel at 0.7.0.dev82, limit 130 MB.
 
 ## SelfUpgrade (#71): `src/remoteos/selfupgrade.py`
 

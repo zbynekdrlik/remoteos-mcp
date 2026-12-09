@@ -170,6 +170,7 @@ jobs:
       - run: pip install -c constraints.txt pytest pyyaml
       - run: |
           version=$(sed -n 's/^version: "\(.*\)"$/\1/p' homeassistant/remoteos_mcp/config.yaml)
+          : "${version:?no version in config.yaml}"
           tags=$(git ls-remote --tags origin "refs/tags/v$version")
           if [ -z "$tags" ]; then
             echo "v$version was not published: a newer release exists"

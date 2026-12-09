@@ -22,21 +22,26 @@ The app maps no folder of the device and asks for no extra Linux capability: Doc
 
 ## Install
 
-You need a shell on the device that has `/addons` (an SSH app). Use the tag of a release that contains this
-folder (0.7.0.dev82 or newer).
+You need a shell on the device with the local apps folder and Docker: the "Advanced SSH & Web Terminal" app,
+with its own protection mode off. (The official "Terminal & SSH" app has the folder as `/local_apps` and has no
+Docker, so it cannot read the key.) Use a release that contains this folder: 0.7.0.dev82 or newer.
 
-1. Put the folder on the device. The app installs the release its folder comes from:
+1. Put the folder on the device. The app installs the release its folder comes from. Go on only when the last
+   line says `ready`:
 
    ```bash
-   set -o pipefail
-   tag=v0.7.0.dev82
-   new=$(mktemp -d)
-   curl -fsSL "https://github.com/zbynekdrlik/remoteos-mcp/archive/refs/tags/$tag.tar.gz" \
-     | tar -xz -C "$new" --strip-components=1 \
-     && test -f "$new/homeassistant/remoteos_mcp/config.yaml" \
-     && rm -rf /addons/remoteos_mcp \
-     && cp -r "$new/homeassistant/remoteos_mcp" /addons/
-   rm -rf "$new"
+   (
+     set -euo pipefail
+     tag=vX.Y.Z   # the release
+     new=$(mktemp -d)
+     trap 'rm -rf "$new"' EXIT
+     curl -fsSL "https://github.com/zbynekdrlik/remoteos-mcp/archive/refs/tags/$tag.tar.gz" \
+       | tar -xz -C "$new" --strip-components=1
+     test -f "$new/homeassistant/remoteos_mcp/config.yaml"
+     sudo rm -rf /addons/remoteos_mcp
+     sudo cp -r "$new/homeassistant/remoteos_mcp" /addons/
+     echo "ready: $tag"
+   )
    ```
 
 2. Let the Supervisor build it: `ha store reload`, then `ha apps install local_remoteos_mcp`. The build
@@ -83,7 +88,8 @@ nothing here: they refuse and name these steps.
 
 - `docker ps`, `docker logs homeassistant`, `docker exec homeassistant ...`.
 - A file of the device: `docker run --rm -v /mnt/data/supervisor:/d alpine ls /d`.
-- The Supervisor API:
-  `curl -s -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/supervisor/info`.
+- The Supervisor API: `curl -s --unix-socket "$SUPERVISOR_SOCKET" http://supervisor/supervisor/info`. The
+  socket (Supervisor 2026.11 or newer) needs no token. `http://supervisor` with the header
+  `Authorization: Bearer $SUPERVISOR_TOKEN` works too, but the Supervisor reports it as deprecated.
 - A command that stops or updates this app ends its own Shell call. The Supervisor still finishes it.
 - Shell runs in the app's container (Alpine Linux, root). What you install there is gone at the next start.

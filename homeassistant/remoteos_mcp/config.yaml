@@ -25,7 +25,8 @@ host_uts: true
 # The Docker socket, for `docker` in Shell. The Supervisor gives it only with protection mode OFF.
 # Whoever may use this socket is root on the device.
 docker_api: true
-# The Supervisor API (http://supervisor) for Shell: apps, backups, updates, host, network.
+# The Supervisor API for Shell: apps, backups, updates, host, network.
 hassio_api: true
-# `manager` is the role for command-line apps. `admin` would add only the protection mode of apps.
+# `manager` is the role for command-line apps. `admin` would add what nobody needs here, such as changing
+# the protection mode of apps and wiping the data disk.
 hassio_role: manager
