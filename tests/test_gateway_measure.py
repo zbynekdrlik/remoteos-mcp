@@ -1506,12 +1506,14 @@ def test_no_account_of_our_own_writes_no_file(rig, caplog, monkeypatch):
 # -- the fleet server --------------------------------------------------------------------------
 
 
-def test_the_fleet_path_is_flagged_and_counted_once_per_request_the_box_gets(rig, caplog):
+@pytest.mark.parametrize("asked", [MACHINE, "box-hostname"], ids=["name", "alias"])
+def test_the_fleet_path_is_flagged_and_counted_once_per_request_the_box_gets(rig, caplog, asked):
+    """By an alias (#162) exactly as by the name: it hides nothing from the window or the counter."""
     with RealMachine(MACHINE_KEY_VALUE) as box:
         write_private_json(
             rig.keystore,
             {
-                MACHINE: {"url": box.url, "key": MACHINE_KEY_VALUE},
+                MACHINE: {"url": box.url, "key": MACHINE_KEY_VALUE, "aliases": ["box-hostname"]},
                 OTHER_MACHINE: {"url": closed_port_url().replace("127.0.0.1", "localhost"), "key": MACHINE_KEY_VALUE},
             },
         )
@@ -1538,7 +1540,7 @@ def test_the_fleet_path_is_flagged_and_counted_once_per_request_the_box_gets(rig
                 async with Client(f"{server.base_url}/fleet/mcp", auth=auth, mode="legacy") as client:
                     rig.clock.pass_time(PERIOD)
                     result = await client.call_tool(
-                        "Call", {"machine": MACHINE, "tool": "Echo", "arguments": {"text": SECRET_ARGUMENT}}
+                        "Call", {"machine": asked, "tool": "Echo", "arguments": {"text": SECRET_ARGUMENT}}
                     )
                     after_call, before_list = await counts(), len(rig.log())
                     await client.call_tool("ListMachines")
@@ -1560,6 +1562,7 @@ def test_the_fleet_path_is_flagged_and_counted_once_per_request_the_box_gets(rig
     flagged = [record for record in outer if record.get("measure_window")]
     assert [(r["tool"], r["measure_window"]) for r in flagged] == [("ListMachines", [_flag("foreign", "alpha")])]
     assert len(_window_lines(caplog)) == len(to_box) + 1
+    assert {record["machine"] for record in records} == {MACHINE, "fleet"}
     assert SECRET_ARGUMENT not in caplog.text + rig.access_log.read_text()
 
 

@@ -42,6 +42,7 @@ from remoteos.gateway.registry import token_sha256
 _START_TIMEOUT = 60.0
 MACHINE = "linux-cli-test"
 OTHER_MACHINE = "linux-cli-other"  # exposed, but the consumer may not reach it
+ALIAS, OTHER_ALIAS = "cli-hostname", "other-hostname"  # their further names (#162)
 CONSUMER = "cli-test@dev1"
 
 
@@ -166,10 +167,8 @@ def stack(tmp_path_factory) -> Stack:
     machines.write_text(
         json.dumps(
             {
-                "mcpServers": {
-                    name: {"type": "http", "url": server_url, "headers": {"Authorization": f"Bearer {machine_key}"}}
-                    for name in (MACHINE, OTHER_MACHINE)
-                }
+                name: {"url": server_url, "key": machine_key, "aliases": [alias]}
+                for name, alias in ((MACHINE, ALIAS), (OTHER_MACHINE, OTHER_ALIAS))
             }
         ),
         encoding="utf-8",
@@ -304,6 +303,35 @@ def test_fleet_only_a_machine_the_token_may_not_use_is_126_not_allowed(fleet_run
     ran = fleet_run(OTHER_MACHINE, "Shell", "echo no")
     assert ran.code == 126
     assert "not allowed" in ran.stderr and ran.stdout == ""
+
+
+def test_an_alias_works_through_the_fleet_entry_with_the_same_exit_codes(fleet_run, tmp_path):
+    ran = fleet_run(ALIAS, "Shell", "echo by-alias; exit 4")
+    assert (ran.code, ran.stdout, ran.stderr) == (4, "by-alias\n", "")
+    missing = fleet_run(ALIAS, "get", str(tmp_path / "missing.bin"), str(tmp_path / "out.bin"))
+    assert missing.code == 125
+
+
+def test_an_alias_works_next_to_machine_entries_too(run, stack, tmp_path, monkeypatch):
+    project = tmp_path / "mixed-alias"
+    url = f"{stack.gateway_base}/fleet/mcp"
+    stack.config(project, fleet={"type": "http", "url": url, "headers": {"Authorization": f"Bearer {stack.token}"}})
+    monkeypatch.chdir(project)
+    assert run(ALIAS, "Shell", "echo by-alias").stdout == "by-alias\n"
+    n8n = run("n8n-mcp", "Shell", "true")  # an entry of its own that is no machine: never sent to the fleet
+    assert n8n.code == 126 and "unknown machine 'n8n-mcp'" in n8n.stderr
+
+
+def test_an_alias_the_token_may_not_use_reads_like_an_unknown_name(fleet_run):
+    refused, unknown = fleet_run(OTHER_ALIAS, "Shell", "true"), fleet_run("no-such-name", "Shell", "true")
+    assert (refused.code, unknown.code) == (126, 126)
+    assert refused.stderr.replace(OTHER_ALIAS, "X") == unknown.stderr.replace("no-such-name", "X")
+    assert OTHER_MACHINE not in refused.stderr
+
+
+def test_an_alias_without_a_fleet_entry_is_an_unknown_machine(run):
+    ran = run(ALIAS, "Shell", "true")
+    assert ran.code == 126 and f"unknown machine {ALIAS!r}" in ran.stderr
 
 
 def test_fleet_only_a_tool_error_of_the_machine_stays_125(fleet_run, tmp_path):

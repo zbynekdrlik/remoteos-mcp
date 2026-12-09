@@ -38,7 +38,7 @@ import hmac
 import json
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -64,7 +64,7 @@ _SSH_DEST_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9.-]{0,25
 
 _REGISTRY_KEYS = frozenset({"exposed", "consumers"})
 _CONSUMER_KEYS = frozenset({"sha256", "machines", "added", "managed_by"})
-_KEYSTORE_ENTRY_KEYS = frozenset({"url", "key", "repair", "org", "may_sleep", "occasional"})
+_KEYSTORE_ENTRY_KEYS = frozenset({"url", "key", "repair", "org", "may_sleep", "occasional", "aliases"})
 # How a machine may be off (#118, #130): `machine set-sleep NAME <mode>`, `machine list` `sleep <mode>`.
 SLEEP_OFF, SLEEP_ON, SLEEP_OCCASIONAL = "off", "on", "occasional"
 SLEEP_MODES = (SLEEP_OFF, SLEEP_ON, SLEEP_OCCASIONAL)
@@ -419,6 +419,7 @@ class Upstream:
 
     url: str
     authorization: str | None = field(default=None, repr=False)
+    aliases: tuple[str, ...] = ()  # the machine's further names (#162)
 
 
 @dataclass(frozen=True)
@@ -447,6 +448,7 @@ class MachineEntry:
     org: str | None = None  # one of ORGS; None = not set yet (#105)
     may_sleep: bool = False  # switched off after hours (#118): check reports it only if not up today
     occasional: bool = False  # off for any length of time (#130): never in the owner notice; needs may_sleep
+    aliases: tuple[str, ...] = ()  # further names for fleet calls (#162); access always uses the machine's name
 
     @property
     def authorization(self) -> str:
@@ -467,6 +469,8 @@ class MachineEntry:
             data["may_sleep"] = True
         if self.occasional:  # likewise: a key store that never used it is written exactly as before
             data["occasional"] = True
+        if self.aliases:  # likewise
+            data["aliases"] = list(self.aliases)
         if self.repair is not None:
             data["repair"] = self.repair.to_json()
         return data
@@ -519,8 +523,34 @@ def parse_repair(raw: object, name: str) -> RepairRecipe:
     return RepairRecipe(ssh=ssh, key_file=key_file, sudo=sudo)
 
 
+def parse_aliases(raw: object, where: str) -> tuple[str, ...]:
+    """A key-store entry's ``aliases``. The error never repeats a value (a key may be pasted there)."""
+    if not isinstance(raw, list) or not all(isinstance(a, str) and is_valid_machine_name(a) for a in raw):
+        raise MachineSourceError(f"{where} 'aliases' must be a list of valid machine names")
+    return tuple(raw)
+
+
+def alias_owners(entries: Mapping[str, MachineEntry | Upstream]) -> dict[str, str]:
+    """``alias -> machine name`` of every alias in *entries*."""
+    return {alias: name for name, entry in entries.items() for alias in entry.aliases}
+
+
+def check_aliases(entries: Mapping[str, MachineEntry], source: object = "key store") -> None:
+    """Every name means ONE machine (#162): an alias is no machine's name and is listed once. Checked
+    at every load AND before every save, so neither a hand edit nor a command can shadow a machine."""
+    seen: dict[str, str] = {}
+    for name, entry in entries.items():
+        for alias in entry.aliases:
+            if alias in entries:
+                raise MachineSourceError(f"{source}: machine {name!r} has an alias that is machine {alias!r}'s name")
+            if alias in seen:
+                raise MachineSourceError(f"{source}: an alias is listed twice (machines {seen[alias]!r} and {name!r})")
+            seen[alias] = name
+
+
 def parse_keystore(data: object, source: object = "key store") -> dict[str, MachineEntry]:
-    """Strictly validate the key-store shape ``{name: {url, key[, org][, may_sleep[, occasional]][, repair]}}``.
+    """Strictly validate the key-store shape ``{name: {url, key[, org][, may_sleep[, occasional]][, aliases]
+    [, repair]}}``.
 
     Any problem raises ``MachineSourceError`` naming the machine, never the key.
     """
@@ -550,9 +580,11 @@ def parse_keystore(data: object, source: object = "key store") -> dict[str, Mach
             raise MachineSourceError(f"{source}: machine {name!r} 'occasional' must be true or false")
         if occasional and not may_sleep:  # a hand edit: an occasional box is a sleeping box
             raise MachineSourceError(f"{source}: machine {name!r} 'occasional' needs 'may_sleep': true")
+        aliases = parse_aliases(raw.get("aliases", []), f"{source}: machine {name!r}")
         entries[name] = MachineEntry(
-            url=url, key=key, repair=repair, org=org, may_sleep=may_sleep, occasional=occasional
+            url=url, key=key, repair=repair, org=org, may_sleep=may_sleep, occasional=occasional, aliases=aliases
         )
+    check_aliases(entries, source)
     return entries
 
 
@@ -597,7 +629,10 @@ def load_machines(path: Path) -> dict[str, Upstream]:
     if not is_legacy_mcp_config(data):
         entries = parse_keystore(data, f"machine source {path}")
         warn_if_loose_permissions(path, "key store")
-        return {name: Upstream(url=entry.url, authorization=entry.authorization) for name, entry in entries.items()}
+        return {
+            name: Upstream(url=entry.url, authorization=entry.authorization, aliases=entry.aliases)
+            for name, entry in entries.items()
+        }
     servers = data["mcpServers"]
     if not isinstance(servers, dict):
         raise MachineSourceError(f"machine source {path} has no 'mcpServers' object")
@@ -682,6 +717,12 @@ class LiveConfig:
     def snapshot(self) -> tuple[Registry, dict[str, Upstream]]:
         self.reload()
         return self._registry, self._machines
+
+    def canonical_name(self, name: str) -> str:
+        """The machine *name* means: the owner of that alias, else *name* itself (#162). Call it before
+        the access check; it says nothing about access, or about whether the machine exists."""
+        self.reload()
+        return name if name in self._machines else alias_owners(self._machines).get(name, name)
 
     def reload(self, force: bool = False) -> None:
         sig = file_signature(self.registry_path)

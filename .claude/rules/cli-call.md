@@ -21,10 +21,11 @@ paths:
 - **The config is read with the gateway's helpers** (`gateway/registry.py`: `read_json_file`,
   `authorization_header` (any spelling, the last one wins), `is_http_url` (urlsplit can RAISE)),
   so the CLI and the gateway agree on what a valid entry is.
-- **The `fleet` fallback (#153):** a `win-`/`linux-`/`mac-` name with no entry of its own, in a
+- **The `fleet` fallback (#153):** any valid machine name (an alias has no `win-`/`linux-`/`mac-`
+  prefix, #162) with no entry of its own, in a
   config holding a `fleet` entry (url ending `/fleet/mcp`), becomes `Machine(via_fleet=True)`:
   `call_tool` sends the fleet's `Call(machine, tool, arguments)` with the same token. A gateway
-  refusal comes back as a tool error whose text starts `Machine '<name>'` or is `Unauthorized`
+  refusal comes back as a tool error whose text starts `Machine '<the name given>'` or is `Unauthorized`
   (`fleet._refusal` / `_session`): `_fleet_refusal` turns it into 126 like a 403/404/503 on the
   machine url; the machine's own errors stay 125. `--list` asks `ListMachines` only when the config
   has no machine entries (fleet_only), so a normal config lists offline. A fleet reply is capped

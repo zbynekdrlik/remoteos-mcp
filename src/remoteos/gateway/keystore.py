@@ -17,7 +17,8 @@ consumer on its next call, with no consumer-side change. It is edited only throu
 - ``machine set-org``        — the company a machine belongs to (#105): ``nlmedia`` / ``slovnormal``;
 - ``machine set-sleep``      — a box switched off after hours (#118): ``check`` reports it only when
                                it has not been up today by 10:00 (``sleep_rule.py``); ``occasional``
-                               (#130): a box off for any length of time, never in the owner notice.
+                               (#130): a box off for any length of time, never in the owner notice;
+- ``machine add-alias`` / ``remove-alias`` — a further name for fleet calls (#162).
 
 Keys are never logged or printed: output shows ``mask_secret`` (length + a sha256 prefix).
 """
@@ -49,7 +50,9 @@ from remoteos.gateway.registry import (
     SLEEP_ON,
     MachineEntry,
     MachineSourceError,
+    alias_owners,
     authorization_header,
+    check_aliases,
     is_legacy_mcp_config,
     is_valid_machine_name,
     parse_keystore,
@@ -121,7 +124,18 @@ def edit_keystore(path: Path) -> Iterator[dict[str, MachineEntry]]:
         before = _payload(entries)  # a missing store loads as {}: a no-op never creates an EMPTY one
         yield entries
         if _payload(entries) != before:
+            check_aliases(entries, f"nothing changed in {path}")  # the last guard, for every command
             save_keystore(path, entries)
+
+
+def refuse_alias(entries: dict[str, MachineEntry], name: str) -> None:
+    """A machine cannot take a name that is an alias (#162): refused before anything is done."""
+    owner = alias_owners(entries).get(name)
+    if owner is not None:
+        raise KeystoreError(
+            f"{name!r} is an alias of machine {owner!r} — nothing changed; use {owner!r}, or free the name with"
+            f" `remoteos-gateway machine remove-alias {owner} {name}`"
+        )
 
 
 # -- set-key ------------------------------------------------------------------------------
@@ -155,7 +169,9 @@ def set_key(
     validate_key(key)
     if org is not None:
         validate_org(org, what="--org")
-    current = load_keystore(path, missing_ok=True).get(name)
+    known = load_keystore(path, missing_ok=True)
+    refuse_alias(known, name)
+    current = known.get(name)
     if current is None and url is None:
         raise KeystoreError(f"machine {name!r} is not in the key store {path} — add it with --url <its /mcp url>")
     if current is None and org is None:
@@ -176,7 +192,7 @@ def set_key(
         existing = entries.get(name)
         if existing is None:
             entries[name] = MachineEntry(url=target, key=key, org=org)
-        else:  # the repair recipe stays; the org stays unless one was given
+        else:  # the repair recipe and the aliases stay; the org stays unless one was given
             entries[name] = replace(existing, url=target, key=key, org=org or existing.org)
     logger.info("key store: %s %s (probe %s)", name, "added" if current is None else "key set", result.state)
     return SetKeyOutcome(name=name, created=current is None, url=target, probe=result)
@@ -229,6 +245,50 @@ def set_sleep(path: Path, name: str, mode: str) -> bool:
     return True
 
 
+# -- aliases (#162) ---------------------------------------------------------------------------
+
+
+def _edit_aliases(path: Path, name: str, change: Callable[[dict[str, MachineEntry]], tuple[str, ...]]) -> bool:
+    with edit_keystore(path) as entries:
+        refuse_alias(entries, name)
+        if name not in entries:
+            raise KeystoreError(f"not in the key store {path}: {name} — nothing changed")
+        aliases = change(entries)
+        if aliases == entries[name].aliases:
+            return False
+        entries[name] = replace(entries[name], aliases=aliases)
+    logger.info("key store: %s aliases set to %s", name, ", ".join(aliases) or "none")
+    return True
+
+
+def add_alias(path: Path, name: str, alias: str) -> bool:
+    """Give machine *name* the further name *alias*; False when it has it already. Refused: an invalid
+    name, a machine's name, another machine's alias. No access changes: allow-lists hold *name* only."""
+    if not is_valid_machine_name(alias):
+        raise KeystoreError(f"invalid alias {alias!r}: use letters, digits and . _ - (and not 'fleet')")
+
+    def change(entries: dict[str, MachineEntry]) -> tuple[str, ...]:
+        if alias in entries:
+            raise KeystoreError(f"{alias!r} is a machine's name — nothing changed")
+        if alias in entries[name].aliases:
+            return entries[name].aliases
+        refuse_alias(entries, alias)
+        return (*entries[name].aliases, alias)
+
+    return _edit_aliases(path, name, change)
+
+
+def remove_alias(path: Path, name: str, alias: str) -> None:
+    """Take *alias* away from machine *name*; refused when it is not one of its aliases."""
+
+    def change(entries: dict[str, MachineEntry]) -> tuple[str, ...]:
+        if alias not in entries[name].aliases:
+            raise KeystoreError(f"{alias!r} is not an alias of {name!r} — nothing changed")
+        return tuple(a for a in entries[name].aliases if a != alias)
+
+    _edit_aliases(path, name, change)
+
+
 # -- remove / rename (#109) ------------------------------------------------------------------
 
 
@@ -249,8 +309,8 @@ def remove_machines(path: Path, names: Iterable[str]) -> dict[str, MachineEntry]
 
 
 def rename_machine(path: Path, old: str, new: str) -> MachineEntry:
-    """Move *old*'s entry to *new* as it is (url, key, org, repair recipe). *new* must be a valid
-    name that is not in the key store. Returns the moved entry."""
+    """Move *old*'s entry to *new* as it is (url, key, org, repair recipe, aliases). *new* must be
+    a valid name that is not in the key store, not as an alias either. Returns the moved entry."""
     if not is_valid_machine_name(new):
         raise KeystoreError(f"invalid machine name {new!r}: use letters, digits and . _ -")
     with edit_keystore(path) as entries:
@@ -258,6 +318,7 @@ def rename_machine(path: Path, old: str, new: str) -> MachineEntry:
             raise KeystoreError(f"machine {old!r} is not in the key store {path} — nothing changed")
         if new in entries:
             raise KeystoreError(f"machine {new!r} is already in the key store {path} — nothing changed")
+        refuse_alias(entries, new)
         entries[new] = entry = entries.pop(old)
     logger.info("key store: %s renamed to %s (url %s, org %s)", old, new, entry.url, entry.org)
     return entry
@@ -349,6 +410,14 @@ def scan_sources(
                 continue
             scan.copies.setdefault(name, {}).setdefault(KeyCopy(url=url, key=key), []).append(label)
     return scan
+
+
+def skip_aliases(scan: ImportScan, existing: dict[str, MachineEntry]) -> None:
+    """Drop every copy whose name is an alias in the key store (#162), with a note: importing it would
+    add a second machine under that name. Never probed."""
+    for alias, owner in sorted(alias_owners(existing).items()):
+        if scan.copies.pop(alias, None) is not None:
+            scan.notes.append(f"{alias} is an alias of {owner} in the key store — skipped")
 
 
 def resolve_import(
@@ -448,7 +517,7 @@ def apply_import(
                     continue
                 if _pair(before) == (decision.chosen.url, decision.chosen.key):
                     continue
-            if existing is not None:  # its repair recipe and org stay
+            if existing is not None:  # its repair recipe, org and aliases stay
                 entries[decision.name] = replace(existing, url=decision.chosen.url, key=decision.chosen.key)
             else:  # no org yet: sync-configs refuses until `machine set-org` set it (#105)
                 entries[decision.name] = MachineEntry(url=decision.chosen.url, key=decision.chosen.key)

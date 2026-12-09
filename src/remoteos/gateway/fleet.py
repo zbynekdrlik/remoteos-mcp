@@ -12,7 +12,9 @@ once per project; after that a machine is usable the moment the manifest and key
 to ``Gateway.handle`` in-process with the consumer's own bearer token, exactly as if the consumer
 had called ``/<machine>/mcp``: same allow-list and ``unexpose`` kill switch, same body cap, key
 swap, stale-connection retry and access-log lines. The checks in :meth:`FleetEndpoint._admit` only
-give a clear error (and an audit line) without opening a session; ``handle`` decides again. It also
+give a clear error (and an audit line) without opening a session; ``handle`` decides again. An alias
+(#162) becomes the machine's name FIRST (:class:`_Target`): access, log, counter and measurement
+windows never see it, and a text for the caller holds the name the caller gave. ``handle`` also
 flags and counts each request for the measurement gate (#151); only ``ListMachines`` reads each box's
 public ``/health`` itself, so it reports those reads through ``Gateway.contact``.
 
@@ -159,6 +161,14 @@ class _ReplyCap:
         await self.app(scope, receive, capped_send)
 
 
+@dataclass(frozen=True)
+class _Target:
+    """The machine one tool call is about, resolved once (#162)."""
+
+    asked: str  # what the caller gave, a name or an alias: the only name in a refusal's text
+    name: str  # the machine's own name: what access, the log and the session use
+
+
 def _failure_text(machine: str, exc: Exception, statuses: list[int], cap: _ReplyCap) -> str:
     if cap.refused is not None:
         return f"Machine {machine!r}: {cap.refused}"
@@ -230,7 +240,7 @@ class FleetEndpoint:
 
         @server.tool(name="ListMachines", annotations={"readOnlyHint": True})
         async def list_machines() -> list[dict[str, Any]]:
-            """The machines this token may use: name, reachable, os, hostname, version.
+            """The machines this token may use: name, aliases, reachable, os, hostname, version.
 
             A machine that is down is listed with reachable=false; the list never waits for it.
             """
@@ -238,9 +248,9 @@ class FleetEndpoint:
 
         @server.tool(name="MachineTools", annotations={"readOnlyHint": True})
         async def machine_tools(machine: str) -> list[dict[str, Any]]:
-            """The tools of *machine*, each with its description and inputSchema."""
-            authorization = self._admit(machine, "MachineTools")
-            async with self._session(machine, authorization) as client:
+            """The tools of *machine* (its name or an alias), each with its description and inputSchema."""
+            target, authorization = self._admit(machine, "MachineTools")
+            async with self._session(target, authorization) as client:
                 tools = await asyncio.wait_for(client.list_tools(), _TOOLS_TIMEOUT_SECONDS)
             return [
                 {"name": tool.name, "description": tool.description, "inputSchema": tool.input_schema}
@@ -249,10 +259,10 @@ class FleetEndpoint:
 
         @server.tool(name="Call")
         async def call(machine: str, tool: str, arguments: dict[str, Any] | None = None) -> CallToolResult:
-            """Run *tool* on *machine* with *arguments*. The result is the machine's own: text, images
-            and structured content pass through, and a tool's failure stays a tool error."""
-            authorization = self._admit(machine, "Call")
-            async with self._session(machine, authorization) as client:
+            """Run *tool* on *machine* (its name or an alias) with *arguments*. The result is the
+            machine's own: text, images and structured content pass through, and a tool's failure stays a tool error."""
+            target, authorization = self._admit(machine, "Call")
+            async with self._session(target, authorization) as client:
                 # Not client.call_tool_mcp: its SDK path validates the result with a tools/list
                 # AFTER the tool ran, so a box that fails that second step turns a finished call
                 # into an error, and the caller runs it again. The result is the machine's anyway.
@@ -263,32 +273,33 @@ class FleetEndpoint:
 
         return server
 
-    def _refusal(self, consumer: str | None, machine: str) -> tuple[int, str, str] | None:
-        """Why *consumer* may not use *machine* now: (status, outcome, message), or None. In the
+    def _refusal(self, consumer: str | None, target: _Target) -> tuple[int, str, str] | None:
+        """Why *consumer* may not use *target* now: (status, outcome, message), or None. In the
         gateway's order, not allowed before not exposed: a consumer cannot probe what exists."""
         registry, _ = self.gateway.config.snapshot()
         if consumer is None or consumer not in registry.consumers:  # revoked while on its way
             return 401, "denied_unknown_token", "Unauthorized"
-        if not is_valid_machine_name(machine) or machine not in registry.consumers[consumer].machines:
-            return 403, "denied_not_allowed", f"Machine {machine!r} is not allowed for this token"
-        if machine not in registry.exposed:
-            return 404, "denied_unexposed", f"Machine {machine!r} is not available"
+        if not is_valid_machine_name(target.name) or target.name not in registry.consumers[consumer].machines:
+            return 403, "denied_not_allowed", f"Machine {target.asked!r} is not allowed for this token"
+        if target.name not in registry.exposed:
+            return 404, "denied_unexposed", f"Machine {target.asked!r} is not available"
         return None
 
     def _consumer(self, authorization: str | None) -> str | None:
         registry, _ = self.gateway.config.snapshot()
         return self.gateway.identify(authorization, registry)
 
-    def _admit(self, machine: str, tool: str) -> str:
-        """The consumer's ``Authorization`` value, or a tool error."""
+    def _admit(self, machine: str, tool: str) -> tuple[_Target, str]:
+        """The machine that *machine* means and the consumer's ``Authorization`` value, or a tool error."""
+        target = _Target(asked=machine, name=self.gateway.config.canonical_name(machine))
         authorization = get_http_request().headers.get("authorization")
         consumer = self._consumer(authorization)
-        refusal = self._refusal(consumer, machine)
+        refusal = self._refusal(consumer, target)
         if refusal is None and authorization is not None:
-            return authorization
+            return target, authorization
         status, outcome, message = refusal or (401, "denied_unknown_token", "Unauthorized")
         if consumer is not None:
-            self.gateway.record_refusal(consumer, machine, tool, status, outcome)
+            self.gateway.record_refusal(consumer, target.name, tool, status, outcome)
         raise failure(message)
 
     def _http_client(self, cap: _ReplyCap, on_status, **kwargs: Any) -> httpx2.AsyncClient:
@@ -306,11 +317,11 @@ class FleetEndpoint:
         )
 
     @asynccontextmanager
-    async def _session(self, machine: str, authorization: str) -> AsyncIterator[Client]:
+    async def _session(self, target: _Target, authorization: str) -> AsyncIterator[Client]:
         statuses: list[int] = []
         cap = _ReplyCap(self.machine_app, self.budget, get_http_request().scope[_RESERVATION_KEY])
         transport = StreamableHttpTransport(
-            f"{_INTERNAL_BASE}/{machine}/mcp",
+            f"{_INTERNAL_BASE}/{target.name}/mcp",
             headers={"Authorization": authorization},
             httpx_client_factory=functools.partial(self._http_client, cap, statuses.append),
         )
@@ -319,10 +330,10 @@ class FleetEndpoint:
             async with client:
                 yield client
         except Exception as exc:
-            logger.warning("fleet call to machine %r failed: %s", machine, type(exc).__name__)
+            logger.warning("fleet call to machine %r failed: %s", target.name, type(exc).__name__)
             # A 401 from Gateway.handle itself: the consumer lost the machine since _admit.
-            refusal = self._refusal(self._consumer(authorization), machine)
-            raise failure(refusal[2] if refusal else _failure_text(machine, exc, statuses, cap)) from None
+            refusal = self._refusal(self._consumer(authorization), target)
+            raise failure(refusal[2] if refusal else _failure_text(target.asked, exc, statuses, cap)) from None
 
     async def _list_machines(self) -> list[dict[str, Any]]:
         request = get_http_request()
@@ -337,7 +348,7 @@ class FleetEndpoint:
             self.gateway.contact(request.scope[_ENTRY_KEY], name, machines[name].url, registry, running=False)
         async with httpx2.AsyncClient(timeout=_PROBE_TIMEOUT, trust_env=False, follow_redirects=False) as client:
             results = await gather_probes(_bounded_probe(client, machines[name].url) for name in names)
-        return [_listing(name, result) for name, result in zip(names, results)]
+        return [_listing(name, machines[name].aliases, result) for name, result in zip(names, results)]
 
 
 def _outcome(status: int | None) -> str:
@@ -355,11 +366,12 @@ async def _bounded_probe(client: httpx2.AsyncClient, url: str) -> ProbeResult:
         return ProbeResult(STATE_UNREACHABLE, None, "TimeoutError")
 
 
-def _listing(name: str, result: ProbeResult) -> dict[str, Any]:
+def _listing(name: str, aliases: tuple[str, ...], result: ProbeResult) -> dict[str, Any]:
     """One machine for ``ListMachines``. Any HTTP answer means the box is up, even without a
     version: an older server, or a broken /health."""
     return {
         "machine": name,
+        "aliases": list(aliases),
         "reachable": result.status is not None,
         "os": result.os,
         "hostname": result.hostname,

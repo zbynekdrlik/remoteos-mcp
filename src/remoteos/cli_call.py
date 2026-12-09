@@ -13,8 +13,9 @@ goes into an argv, an output line or a log record.
 
 A machine with no entry of its own goes through the config's ``fleet`` entry (the gateway's
 ``/fleet/mcp``, #153): the same tool, wrapped in the fleet's ``Call``, with the same token and
-allow-list. A project switched to ``fleet_only`` keeps working that way; ``--list`` of a config
-with no machine entries asks the fleet's ``ListMachines``. A fleet reply is at most 20 MB, so a
+allow-list. A machine's alias (#162) works that way too: sync-configs writes no entry for it. A project
+switched to ``fleet_only`` keeps working that way; ``--list`` of a config with no machine entries
+asks the fleet's ``ListMachines``. A fleet reply is at most 20 MB, so a
 ``get`` of a file over about 7 MB needs the machine's own entry.
 
 Exit codes:
@@ -55,7 +56,13 @@ from pathlib import Path
 import click
 
 from remoteos import __version__
-from remoteos.gateway.registry import MachineSourceError, authorization_header, is_http_url, read_json_file
+from remoteos.gateway.registry import (
+    MachineSourceError,
+    authorization_header,
+    is_http_url,
+    is_valid_machine_name,
+    read_json_file,
+)
 from remoteos.mcp_sse import allow_large_replies
 from remoteos.taskmanager import declared_runtime
 
@@ -153,8 +160,9 @@ def fleet_entry(servers: dict) -> dict | None:
 
 def resolve_machine(servers: dict, name: str, path: Path) -> Machine:
     fleet = fleet_entry(servers)
-    if _FLEET_NAME_RE.fullmatch(name) and name not in servers and fleet is not None:
-        # no entry of its own: the fleet entry; the gateway decides whether this token may use it
+    if is_valid_machine_name(name) and name not in servers and fleet is not None:
+        # no entry of its own: the fleet entry; the gateway decides whether this token may use it.
+        # Any valid name, not only win-/linux-/mac-: it may be an alias (#162)
         return Machine(name=name, url=fleet["url"], authorization=authorization_header(fleet), via_fleet=True)
     if not _FLEET_NAME_RE.fullmatch(name) or name not in servers:
         known = ", ".join(fleet_machines(servers)) or "none"

@@ -44,6 +44,7 @@ from remoteos.gateway.registry import (
     DEFAULT_REGISTRY_PATH,
     MachineSourceError,
     RegistryError,
+    alias_owners,
     edit_registry,
     load_machines,
     load_registry,
@@ -243,6 +244,23 @@ def _require_known_machine(paths: _Paths, machine: str) -> None:
         )
 
 
+def _say_if_alias(paths: _Paths, name: str, command: str, *, changed: bool) -> None:
+    """``deny`` / ``unexpose`` cut access by the machine's name. Given an alias (#162) they would leave the
+    machine reachable and look done: that is an error, unless a leftover entry of that name was removed.
+    An unreadable machine source never stops them."""
+    try:
+        owner = alias_owners(load_machines(paths.machines)).get(name)
+    except MachineSourceError as exc:
+        click.echo(f"  note: not checked whether {name!r} is an alias ({exc})", err=True)
+        return
+    if owner is None:
+        return
+    text = f"{name!r} is an alias: machine {owner!r} is still reachable — use `remoteos-gateway {command} {owner}`"
+    if not changed:
+        raise click.ClickException(text)
+    click.echo(f"  WARNING: {text}", err=True)
+
+
 @main.group()
 def consumer() -> None:
     """Register / revoke consumers (by token HASH only)."""
@@ -316,6 +334,7 @@ def deny(paths: _Paths, consumer_name: str, machine: str) -> None:
             changed = registry.deny(consumer_name, machine)
     except RegistryError as exc:
         raise click.ClickException(str(exc)) from exc
+    _say_if_alias(paths, machine, f"deny {consumer_name}", changed=changed)
     click.echo(f"{consumer_name!r} -> {machine!r}: " + ("denied." if changed else "was not allowed — nothing changed."))
     click.echo(_RELOAD_NOTE)
 
@@ -345,6 +364,7 @@ def unexpose(paths: _Paths, machine: str) -> None:
             changed = registry.unexpose(machine)
     except RegistryError as exc:
         raise click.ClickException(str(exc)) from exc
+    _say_if_alias(paths, machine, "unexpose", changed=changed)
     click.echo(f"{machine!r}: " + ("no longer exposed." if changed else "was not exposed — nothing changed."))
     click.echo(_RELOAD_NOTE)
 
