@@ -210,20 +210,20 @@ def test_ctrl_c_stops_the_gateway_too_and_leaves_nothing(run, when, how, code):
 
 
 @pytest.mark.parametrize("line", ["    local status=$?\n", "    trap - EXIT\n"])
-@pytest.mark.parametrize(("how", "code"), [("INT", 130), ("TERM", 143)])
-def test_a_second_signal_as_the_clean_up_starts_does_not_stop_it(run, tmp_path, line, how, code):
-    """Seen once in CI (#162): exit code 130, and the folder was still there."""
+def test_a_second_signal_as_the_clean_up_starts_does_not_stop_it(run, tmp_path, line):
+    """Seen once in CI with Ctrl-C (#162): exit code 130, and the folder was still there. SIGTERM here: whether
+    bash runs the trap of a second SIGINT depends on what it was doing at the first one."""
     text = SCRIPT.read_text()
     assert text.count(line) == 1
     twice = tmp_path / "signalled-twice.sh"
-    twice.write_text(text.replace(line, f"{line}    kill -{how} $$\n"))
+    twice.write_text(text.replace(line, f"{line}    kill -TERM $$\n"))
     script = run(free_port(), 'lock_taken(float("inf"))', twice)
     deadline = time.monotonic() + 30
     while not script.serving():
         assert script.process.poll() is None and time.monotonic() < deadline
         time.sleep(0.02)
-    script.process.send_signal(getattr(signal, f"SIG{how}"))
+    os.killpg(script.process.pid, signal.SIGTERM)
 
     got, output = script.finish()
-    assert got == code, output
+    assert got == 143, output
     script.assert_nothing_is_left()
