@@ -37,7 +37,7 @@ cli.main()
 
 
 class Run:
-    def __init__(self, tmp: Path, port: int, patch: str = "") -> None:
+    def __init__(self, tmp: Path, port: int, patch: str = "", script: Path = SCRIPT) -> None:
         self.tmp = tmp
         self.files = tmp / "tmpdir"
         self.files.mkdir()
@@ -50,7 +50,7 @@ class Run:
                "CURL_HOME": str(tmp),  # where curl looks for a .curlrc first
                "http_proxy": "http://127.0.0.1:9", "all_proxy": "http://127.0.0.1:9"}  # must not be used
         self.process = subprocess.Popen(  # its own group: Ctrl-C reaches the script and its children only
-            ["bash", str(SCRIPT)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            ["bash", str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             start_new_session=True,
         )
 
@@ -88,8 +88,8 @@ class Run:
 def run(tmp_path):
     runs: list[Run] = []
 
-    def start(port: int, patch: str = "") -> Run:
-        runs.append(Run(tmp_path, port, patch))
+    def start(port: int, patch: str = "", script: Path = SCRIPT) -> Run:
+        runs.append(Run(tmp_path, port, patch, script))
         return runs[-1]
 
     yield start
@@ -203,6 +203,26 @@ def test_ctrl_c_stops_the_gateway_too_and_leaves_nothing(run, when, how, code):
         assert script.process.poll() is None and time.monotonic() < deadline
         time.sleep(0.02)
     os.killpg(script.process.pid, how)  # what a terminal does: the script and its children
+
+    got, output = script.finish()
+    assert got == code, output
+    script.assert_nothing_is_left()
+
+
+@pytest.mark.parametrize("line", ["    local status=$?\n", "    trap - EXIT\n"])
+@pytest.mark.parametrize(("how", "code"), [("INT", 130), ("TERM", 143)])
+def test_a_second_signal_as_the_clean_up_starts_does_not_stop_it(run, tmp_path, line, how, code):
+    """Seen once in CI (#162): exit code 130, and the folder was still there."""
+    text = SCRIPT.read_text()
+    assert text.count(line) == 1
+    twice = tmp_path / "signalled-twice.sh"
+    twice.write_text(text.replace(line, f"{line}    kill -{how} $$\n"))
+    script = run(free_port(), 'lock_taken(float("inf"))', twice)
+    deadline = time.monotonic() + 30
+    while not script.serving():
+        assert script.process.poll() is None and time.monotonic() < deadline
+        time.sleep(0.02)
+    script.process.send_signal(getattr(signal, f"SIG{how}"))
 
     got, output = script.finish()
     assert got == code, output
