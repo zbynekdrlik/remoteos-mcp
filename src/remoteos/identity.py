@@ -24,6 +24,7 @@ import socket
 import threading
 import time
 
+from remoteos.ha_app import is_home_assistant_app
 from remoteos.platform import is_macos, is_windows
 from remoteos.platform.command import run_child
 
@@ -71,7 +72,9 @@ def _os_name() -> str:
         pretty = platform.freedesktop_os_release().get("PRETTY_NAME", "")
     except (OSError, ValueError):  # no os-release file, or one that is not UTF-8: never stop the server
         pretty = ""
-    return pretty or f"{platform.system()} {platform.release()}"
+    name = pretty or f"{platform.system()} {platform.release()}"
+    # Shell runs in the app's container, not in the device's own system (#162): say both.
+    return f"{name} (app container on a Home Assistant device)" if is_home_assistant_app() else name
 
 
 def machine_identity() -> dict[str, str]:

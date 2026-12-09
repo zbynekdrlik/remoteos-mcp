@@ -156,6 +156,22 @@ reaches sudo's environment only; nothing is exported to curl or the rest of the 
   installer through the agent's own Shell: on Linux that run is inside `remoteos-mcp.service`,
   whose restart would kill it, so it is refused.
 
+### A Home Assistant device (#162)
+
+Home Assistant OS has no systemd service to write and no writable system, so the Linux installer cannot
+run there. `homeassistant/remoteos_mcp` is a local Home Assistant app (add-on) instead: the Supervisor
+builds it on the device, starts it at boot and restarts it through its watchdog.
+
+- **Full control:** it needs protection mode OFF, for Docker. Access to this machine is root on the device.
+- **The version** on the app's page is the remoteos release in the image. `SelfUpgrade` and the daily
+  updater refuse there. To upgrade, replace the folder in `/addons` with the new release's, then
+  `ha store reload` and `ha apps update local_remoteos_mcp`.
+- **The key** is made at the first start, in the app's private data folder, and stays across updates.
+
+Install, rights, the key and the upgrade, step by step: [DOCS.md](homeassistant/remoteos_mcp/DOCS.md).
+`remoteos-gateway check` reports the device like any box that falls behind `stable`: nothing upgrades it
+by itself.
+
 ## Connect from Claude Code
 
 After install, the script prints a command like:

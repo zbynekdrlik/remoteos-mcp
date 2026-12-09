@@ -20,6 +20,10 @@ paths:
   - "tests_windows/test_install_ps1_wheelhouse.py"
   - "tests_windows/test_install_ps1_upgrade_task.py"
   - "tests_windows/test_install_ps1_enroll.py"
+  - "homeassistant/**"
+  - "src/remoteos/ha_app.py"
+  - "tests/test_ha_app.py"
+  - "tests_ha_app/**"
 ---
 
 # One-liner installers (install-linux.sh / install.sh / install.ps1) — gotchas
@@ -51,6 +55,34 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
   `WORK_DIR`; a real `visudo -cf` needs no root), then after the health check `sudo -n cmp`, else
   `admin` = `sudo -n`, else sudo's own prompt when `/dev/tty` opens. **No sudo = a `[!]` warning, the
   install stands:** only a refused line fails the run. `uninstall.sh` likewise.
+
+## The Home Assistant app (#162): `homeassistant/remoteos_mcp`
+
+- A local app, built by the Supervisor from its folder only. The official reference is
+  developers.home-assistant.io/docs/apps/configuration; what the Supervisor really does with a key is in its
+  `supervisor/docker/app.py` (run) and `supervisor/apps/build.py`. No `build.yaml`, no `BUILD_FROM` (gone since 2026.04).
+- **The pin is `version` in config.yaml, and it is always pyproject's version: bump both in the bump
+  commit** (`tests/test_ha_app.py` fails otherwise). The Supervisor passes it as `BUILD_VERSION`, the
+  Dockerfile installs tag `v<version>` with that release's constraints.txt and refuses another version. A
+  release that is not out yet is built in CI through `REMOTEOS_SOURCE` (the commit's archive); the
+  `ha-app-release` job on main builds it again from the real tag, as a device does.
+- **The key:** `/data/auth_key`, handed over as `REMOTEOS_AUTH_KEY` by `exec` in `run.sh`, as on Linux. A bad
+  key file stops the start and is never replaced. `/data` does not exist in the image, so a run without the
+  Supervisor's mount stops too, instead of making a key that the next container does not have.
+- **`MARKER`** (`/etc/remoteos-mcp/home-assistant-app`, `src/remoteos/ha_app.py`) makes SelfUpgrade and the
+  updater refuse and adds "app container on a Home Assistant device" to the OS name. A file, not a variable.
+- The rights in config.yaml are pinned by a test: a new one needs a reason there and in DOCS.md. The Docker
+  socket is mounted read-only; that does not limit it, connecting is enough.
+- Python's alpine image: no s6-overlay, so the Supervisor's default `init: true` stays. Every dependency
+  needs a musllinux wheel (`--only-binary=:all:`): a new one without it fails the `ha-app` job.
+- The watchdog and the protection mode are settings of the installed app, not of config.yaml: both are set
+  by hand once after the install. The role `manager` cannot change the protection mode of any app.
+- uvicorn raises SIGTERM again after its shutdown: exit code 143, which the Supervisor shows as a failed app.
+  `ha_app.exit_cleanly_on_stop` makes it 0, in the app only (systemd takes 143 as a clean stop).
+- The Supervisor API: `$SUPERVISOR_SOCKET` (since Supervisor 2026.11), no token. The token over TCP is
+  deprecated there, and a local app that uses it gets a repair notice on the device.
+- `tests_ha_app` runs the real image (Docker, port 8092) and reports the idle memory in the job's summary:
+  83 MB plus 6 MB in the kernel at 0.7.0.dev82, limit 130 MB.
 
 ## SelfUpgrade (#71): `src/remoteos/selfupgrade.py`
 

@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e '.[dev]'
-      - run: ruff check src/ tests/ tests_windows/
+      - run: ruff check src/ tests/ tests_windows/ tests_ha_app/
 
   test:
     runs-on: ubuntu-latest
@@ -65,7 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck --version
-      - run: shellcheck install-linux.sh install.sh enroll-linux.sh enroll.sh uninstall*.sh scripts/*.sh .claude/skills/*/*.sh
+      - run: shellcheck install-linux.sh install.sh enroll-linux.sh enroll.sh uninstall*.sh scripts/*.sh .claude/skills/*/*.sh homeassistant/*/*.sh
       - name: macOS installer tests under bash 3.2
         run: >-
           docker run --rm -v "$PWD":/w:ro bash:3.2 sh -c '
@@ -91,6 +91,20 @@ jobs:
           python-version: "3.12"
       - run: pip install -c constraints.txt -e .[test]
       - run: pytest tests_windows
+
+  # The Home Assistant app (#162): its image built from this commit and run as the Supervisor runs it.
+  # The Supervisor's own schema checks config.yaml. The idle memory is in the run's summary.
+  ha-app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -c constraints.txt pytest pyyaml
+      - run: pytest -rP tests_ha_app
+        env:
+          REMOTEOS_SOURCE: https://github.com/${{ github.repository }}/archive/${{ github.event.pull_request.head.sha || github.sha }}.tar.gz
 
   version-check:
     if: github.event_name == 'pull_request'
@@ -133,7 +147,7 @@ jobs:
   # stable/canary resolver soaks, its `prerelease` mark is the hold switch. Never on a PR or dev.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint, test, pip-audit, shell, windows-powershell]
+    needs: [lint, test, pip-audit, shell, windows-powershell, ha-app]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -142,3 +156,24 @@ jobs:
       - run: scripts/create-release.sh
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # The app as a device builds it: no source argument, so from the release config.yaml names. Nothing to
+  # build when create-release.sh published none, because a newer release already exists.
+  ha-app-release:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -c constraints.txt pytest pyyaml
+      - run: |
+          version=$(sed -n 's/^version: "\(.*\)"$/\1/p' homeassistant/remoteos_mcp/config.yaml)
+          : "${version:?no version in config.yaml}"
+          tags=$(git ls-remote --tags origin "refs/tags/v$version")
+          if [ -z "$tags" ]; then
+            echo "v$version was not published: a newer release exists"
+            exit 0
+          fi
+          pytest -rP tests_ha_app
