@@ -1,15 +1,19 @@
 """``remoteos-gateway machine remove`` / ``machine rename`` (#109): a box leaves the fleet or changes name.
+``machine add-alias`` / ``remove-alias`` (#162): a box gets a further name; only the key store changes.
 
     remoteos-gateway machine remove mac-propresenter [--dry-run]       # sold
     remoteos-gateway machine rename win-slovnormal-pc1 win-predaj2 [--dry-run]
+    remoteos-gateway machine add-alias linux-old-name new-hostname
+    remoteos-gateway machine remove-alias linux-old-name new-hostname
 
 Everything is validated before the first write (all or nothing up to there). Then, in this order:
 the retired urls go into ``sync-direct.json`` (so the old direct entries stay owned whatever fails
 later), the manifest (TEXT, comments kept, written only when it parses to exactly the expected
 manifest), the key store, the registry, and the normal ``sync-configs``, which drops the old entries.
 ``remove`` refuses when a project would be left with no machines (it names the project; the owner
-removes or edits it first). ``rename`` keeps org, key, repair recipe, exposure and every consumer's
-access, and refuses a NEW name still left in the registry (a leftover would hand the box to it).
+removes or edits it first). ``rename`` keeps org, key, repair recipe, aliases, exposure and every
+consumer's access, and refuses a NEW name that is an alias, or one still left in the registry (a
+leftover would hand the box to it). ``remove`` takes the aliases with the entry.
 
 A step that fails says which steps were done and what finishes the job: before the registry step,
 the SAME command (each step skips what is already done); after it, ``sync-configs``. ``check``
@@ -31,7 +35,7 @@ import click
 
 from remoteos.gateway.cli_fleet import LOCAL_HOST_HELP, RELOAD_NOTE, fail, machine
 from remoteos.gateway.direct_record import load_record, record_path, remember_retired
-from remoteos.gateway.keystore import KeystoreError, load_keystore
+from remoteos.gateway.keystore import KeystoreError, add_alias, load_keystore, refuse_alias, remove_alias
 from remoteos.gateway.keystore import remove_machines as keystore_remove
 from remoteos.gateway.keystore import rename_machine as keystore_rename
 from remoteos.gateway.manifest import MODE_DIRECT, Manifest, ManifestError, load_manifest
@@ -196,6 +200,7 @@ def machine_rename(paths, old: str, new: str, local_host: str, dry_run: bool) ->
     try:
         keystore = load_keystore(paths.machines)
         registry = load_registry(paths.registry)
+        refuse_alias(keystore, new)
         fresh = old in keystore and new not in keystore
         # a rerun after the key store step: only with evidence of the earlier run (OLD still in the
         # registry, or the url the first step recorded) — never a typo for OLD next to an existing NEW
@@ -252,3 +257,36 @@ def _report_rename(old, new, url, projects, touched, exposed, *, dry_run: bool) 
     verb = "would rename" if dry_run else "renamed"
     click.echo(f"{old} -> {new}: {verb} — url {url}; {'exposed' if exposed else 'NOT exposed (kept so)'}")
     click.echo(f"  consumers moved to {new}: {', '.join(touched) or 'none'}; projects: {', '.join(projects) or 'none'}")
+
+
+# -- aliases (#162) ---------------------------------------------------------------------------------
+
+
+@machine.command("add-alias")
+@click.argument("name")
+@click.argument("alias")
+@click.pass_obj
+def machine_add_alias(paths, name: str, alias: str) -> None:
+    """Give machine NAME the further name ALIAS: both work in the fleet server's calls. It gives nobody
+    access: projects.toml, allow-lists, `expose` and the log keep using NAME."""
+    try:
+        changed = add_alias(paths.machines, name, alias)
+    except (MachineSourceError, OSError) as exc:
+        raise fail(exc) from exc
+    click.echo(f"{name}: alias {alias} added" if changed else f"{name}: already has the alias {alias}")
+    if changed:
+        click.echo(RELOAD_NOTE)
+
+
+@machine.command("remove-alias")
+@click.argument("name")
+@click.argument("alias")
+@click.pass_obj
+def machine_remove_alias(paths, name: str, alias: str) -> None:
+    """Take the further name ALIAS away from machine NAME."""
+    try:
+        remove_alias(paths.machines, name, alias)
+    except (MachineSourceError, OSError) as exc:
+        raise fail(exc) from exc
+    click.echo(f"{name}: alias {alias} removed")
+    click.echo(RELOAD_NOTE)

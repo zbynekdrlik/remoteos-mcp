@@ -5,11 +5,13 @@
     remoteos-gateway machine set-org slovnormal win-office-server win-stock-pc   # the company (#105)
     remoteos-gateway machine set-sleep win-shop2-pokladna on     # off after hours: alert only if not up by 10:00 (#118)
     remoteos-gateway machine set-sleep mac-david-nb occasional   # off for days: never in the owner notice (#130)
-    remoteos-gateway machine list                                # keys masked, org + sleep per machine
+    remoteos-gateway machine list                                # keys masked, org + sleep + aliases per machine
     remoteos-gateway machine import [--from <file.mcp.json> ... | --from-manifest] [--dry-run]
     remoteos-gateway machine repair-recipe linux-cam2 --ssh root@cam2.lan [--sudo]
     remoteos-gateway machine remove mac-propresenter [--dry-run]  # sold (cli_machine_edit, #109)
     remoteos-gateway machine rename win-old win-new [--dry-run]
+    remoteos-gateway machine add-alias linux-old-name new-hostname    # a further name for fleet calls (#162)
+    remoteos-gateway machine remove-alias linux-old-name new-hostname
     remoteos-gateway sync-configs [--dry-run]                    # every project's config, from projects.toml
     remoteos-gateway check                                       # the drift watchdog (timer, every 10 min)
 
@@ -53,6 +55,7 @@ from remoteos.gateway.keystore import (
     set_key,
     set_org,
     set_sleep,
+    skip_aliases,
 )
 from remoteos.gateway.manifest import DEFAULT_GATEWAY_URL, ManifestError, load_manifest
 from remoteos.gateway.owner_notice import (
@@ -248,7 +251,7 @@ def machine_set_key(paths, name: str, url: str | None, org: str | None, force: b
 @_status_file_option
 @click.pass_obj
 def machine_list(paths, status_file: Path) -> None:
-    """Show the key store: url, the key MASKED, the repair recipe, the version `check` last saw."""
+    """Show the key store: url, the key MASKED, the repair recipe, the version `check` last saw, the aliases."""
     try:
         entries = load_keystore(paths.machines, missing_ok=True)
     except MachineSourceError as exc:
@@ -264,7 +267,7 @@ def machine_list(paths, status_file: Path) -> None:
         org = entry.org or "MISSING"
         click.echo(
             f"  {name}  org {org}  sleep {entry.sleep}  {entry.url}  key {mask_secret(entry.key)}  version {shown}"
-            f"  repair: {repair}"
+            f"  repair: {repair}" + (f"  aliases: {', '.join(entry.aliases)}" if entry.aliases else "")
         )
     if not entries:
         click.echo("  (empty — build it with `remoteos-gateway machine import`)")
@@ -426,6 +429,7 @@ def _import_and_report(
         existing = load_keystore(paths.machines, missing_ok=True)
     except MachineSourceError as exc:
         raise fail(exc) from exc
+    skip_aliases(scan, existing)
     decisions = resolve_import(scan, existing, accept_url_change=accept_url_change)
     click.echo(f"read {len(texts)} config(s); {len(decisions)} machine(s) found")
     for note in scan.notes:
@@ -446,7 +450,11 @@ def _import_and_report(
         _expose_new(paths, new_machines, dry_run=True)
         click.echo("dry run — nothing written")
         return
-    for name in apply_import(paths.machines, decisions, snapshot=existing):
+    try:
+        left_alone = apply_import(paths.machines, decisions, snapshot=existing)
+    except MachineSourceError as exc:  # e.g. a machine's name became an alias while the import probed
+        raise fail(exc) from exc
+    for name in left_alone:
         click.echo(f"  {name}: its key-store entry changed while the import probed — left as it is now")
     click.echo(f"key store {paths.machines} up to date ({len(decisions)} machine(s) considered)")
     _expose_new(paths, new_machines)

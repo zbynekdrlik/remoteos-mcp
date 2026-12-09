@@ -704,13 +704,14 @@ owner reconnected it. Now:
 | Add a machine to a project | Add it to the project's `machines` in `projects.toml`, then `remoteos-gateway sync-configs`. Running sessions reach it at once through the `fleet` server; its typed `mcp__<machine>__*` tools arrive with the next restart. |
 | Add a NEW machine | `remoteos-gateway machine set-key <machine> --url http://<box>:8092/mcp --org <nlmedia\|slovnormal>` (key on stdin), then the step above. |
 | Remove a machine (sold, gone) | `remoteos-gateway machine remove <machine> [<machine> ...] [--dry-run]`: out of `projects.toml` (comments kept), the key store, the registry (unexposed, out of every allow-list), then the normal `sync-configs`, which drops its entries from every config, the direct one included. All or nothing; it refuses when a project would be left with no machines (it names the project: remove or edit that project first). The next `check` forgets it (status file and `fleet-down`). |
-| Rename a machine | `remoteos-gateway machine rename <old> <new> [--dry-run]`: the key-store entry moves as it is (url, key, org, repair recipe), the manifest gets the new name in place, exposure and every consumer's access carry over (a kill-switched box stays unexposed), then `sync-configs` (the old entry goes, the new one comes). A NEW name still left in the registry (exposed or allowed after a hand removal) is refused. If either command stops half way it prints the steps done; rerun the same command to finish. |
+| Rename a machine | `remoteos-gateway machine rename <old> <new> [--dry-run]`: the key-store entry moves as it is (url, key, org, repair recipe, aliases), the manifest gets the new name in place, exposure and every consumer's access carry over (a kill-switched box stays unexposed), then `sync-configs` (the old entry goes, the new one comes). A NEW name still left in the registry (exposed or allowed after a hand removal), or one that is an alias, is refused. If either command stops half way it prints the steps done; rerun the same command to finish. |
+| Give a machine a further name | `remoteos-gateway machine add-alias <machine> <alias>`; `machine remove-alias <machine> <alias>` takes it away. See "Further names" below. |
 | Set a machine's company | `remoteos-gateway machine set-org <nlmedia\|slovnormal> <machine> [<machine> ...]` (all or nothing; keys are never shown). |
 | A box switched off after hours (a pokladna) | `remoteos-gateway machine set-sleep <machine> on` (`off` undoes it). `check` then reports it only when it has not come up today, see "Boxes that sleep after hours" below. |
 | A box switched on only now and then (a notebook) | `remoteos-gateway machine set-sleep <machine> occasional` (`on` / `off` change it back). `check` then never puts it in the owner notice while it is off (unreachable), however long (a `401` or `error` is still reported, it means the box is on and broken); its real state stays in `check`'s output and the `fleet` server. |
 | Add a project | One `[projects.<name>]` table in `projects.toml`, then `remoteos-gateway sync-configs`. |
 | See what would change | `remoteos-gateway sync-configs --dry-run` (every key and token masked). |
-| See the machines | `remoteos-gateway machine list` (keys masked, org and `sleep on/off/occasional` per machine, counts per org) and `~/.local/state/remoteos-gateway/machines-status.json`. |
+| See the machines | `remoteos-gateway machine list` (keys masked, org and `sleep on/off/occasional` per machine, aliases, counts per org) and `~/.local/state/remoteos-gateway/machines-status.json`. |
 
 **One company per project (#105).** Every machine belongs to one company: `org` in the key store,
 `nlmedia` or `slovnormal`; `machine list` shows which box is which.
@@ -804,7 +805,7 @@ added later works in a session that is already running:
 
 | Tool | What it does |
 |---|---|
-| `ListMachines()` | The machines this token may use, with `reachable`, `os`, `hostname`, `version`. A box that is down is listed as unreachable within a few seconds: the probes run in parallel and each has a bound. |
+| `ListMachines()` | The machines this token may use, with `aliases`, `reachable`, `os`, `hostname`, `version`. A box that is down is listed as unreachable within a few seconds: the probes run in parallel and each has a bound. |
 | `MachineTools(machine)` | That machine's tools with their schemas. |
 | `Call(machine, tool, arguments)` | One tool call. Images and multi-content results pass through, and a tool's failure stays a tool error. |
 
@@ -816,6 +817,15 @@ mcp__fleet__Call  machine="win-new-box"  tool="Shell"  arguments={"command": "ho
   same allow-list, same `unexpose` kill switch, same access log. A machine outside the allow-list
   is refused and is absent from `ListMachines`. An audit line shows the machine and tool, never
   the arguments.
+- **Further names (#162).** A machine keeps its one name and can have aliases, for example its
+  hostname. `MachineTools` and `Call` take either. The gateway turns an alias into the machine's name
+  before the access check, so the allow-list, the kill switch, the access log, the call counter and
+  the measurement windows see only that name. An alias gives nobody access: without access to the
+  machine it is refused like a name that does not exist. `projects.toml`, `allow`, `expose`, the
+  server names in the configs and `/<machine>/mcp` take the machine's name only. One name means one
+  machine: `add-alias` refuses a machine's name and another machine's alias, and `set-key`, `rename`
+  and `enroll` refuse a name that is an alias (`machine import` skips it). Removing a machine removes
+  its aliases.
 - **Live.** A line in `projects.toml` + `sync-configs`, a `machine set-key`, an `unexpose`: each
   takes effect on the next call of a running session.
 - **The per-machine entries stay.** They have typed tools, so use them when they exist. `fleet` is
@@ -969,6 +979,11 @@ gateway FIRST, then `machine set-sleep <machine> occasional`. An older gateway r
 key the same way. Rolling back below 0.7.0.dev66 needs `machine set-sleep <machine> on` (or `off`) for
 each one first. A key store without the key reads exactly as before.
 
+**Adding aliases (0.7.0.dev81, #162):** the same order: upgrade the venv and restart the gateway
+FIRST, then `machine add-alias <machine> <alias>`. An older gateway refuses the `aliases` key the same
+way. Rolling back below 0.7.0.dev81 needs `machine remove-alias` for each one first. A key store
+without aliases reads and is written exactly as before.
+
 **Rolling back** to a gateway older than 0.7.0.dev33 after `sync-configs` has run: the old
 version rejects the registry's `managed_by` field (an unknown key) and refuses to start. Drop
 the field from `~/.config/remoteos-gateway/registry.json` first, and point `--machines` back
@@ -1100,7 +1115,8 @@ a host). Only `win-…`, `linux-…` and `mac-…` entries count as machines. Th
 that file only: it is never in an argv, an output line or a log record. A machine with no
 entry of its own goes through the config's `fleet` entry (a `fleet_only` project, #153): the
 same tool through the fleet's `Call`, the same exit codes (a machine the token may not use is
-126); `--list` then asks the gateway. A fleet reply is at most 20 MB. The request goes
+126); `--list` then asks the gateway. A machine's alias (#162) always goes that way, so it needs a
+config with a `fleet` entry; `--list` shows machine names, not aliases. A fleet reply is at most 20 MB. The request goes
 straight to the url: `HTTP(S)_PROXY`, `~/.netrc` and `SSL_CERT_FILE`/`SSL_CERT_DIR` are ignored
 (an https url is verified against the system trust store).
 

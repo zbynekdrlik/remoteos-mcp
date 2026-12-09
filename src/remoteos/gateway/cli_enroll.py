@@ -40,7 +40,7 @@ from remoteos.gateway.enroll import (
     wait_for_registration,
 )
 from remoteos.gateway.enroll_queue import DEFAULT_ENROLL_DIR
-from remoteos.gateway.keystore import load_keystore, mask_secret, set_key
+from remoteos.gateway.keystore import load_keystore, mask_secret, refuse_alias, set_key
 from remoteos.gateway.manifest import ManifestError, add_machine, load_manifest
 from remoteos.gateway.probe import STATE_OK, new_client, probe_one, probe_version
 from remoteos.gateway.registry import (
@@ -74,6 +74,7 @@ def _check_request(paths, name: str, org: str, projects: list[str], replace: boo
             validate_http_url(url, what="--url")
         manifest = load_manifest(paths.manifest)
         known = load_keystore(paths.machines, missing_ok=True)
+        refuse_alias(known, name)
     except (ManifestError, MachineSourceError) as exc:
         raise click.ClickException(str(exc)) from exc
     missing = [project for project in projects if project not in manifest.projects]

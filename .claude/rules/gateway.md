@@ -404,6 +404,21 @@ paths:
     loopback, in-process so caplog sees them. uvicorn keeps a connection open through
     `force_exit`, so a dying box is simulated by raising after the headers (`die_at_tool_answer`).
     Match `"content"`: `"result"` is in the initialize reply too, and the box would die there.
+- **Aliases (#162, owner 2026-12-09: no rename):** `MachineEntry.aliases`, key-store field `aliases`
+  (left out when empty), copied into `Upstream.aliases`.
+  - `fleet._admit` resolves the name ONCE into `_Target(asked, name)` (`LiveConfig.canonical_name`, a
+    machine's own name first). `name` goes to the access check, `record_refusal` and the session, so
+    `Gateway.handle` (log, counter, windows) never sees an alias. A refusal's text holds `asked` only: the
+    canonical name would tell a token which machine the alias means, and `remoteos-call` matches
+    `Machine '<asked>'`.
+  - Allow-lists, `exposed`, the manifest and `/<machine>/mcp` know names only. Never put an alias there:
+    access would then depend on which name was used.
+  - One name = one machine: `registry.check_aliases` runs in `parse_keystore` AND in `edit_keystore`
+    before every save (the race guard). `keystore.refuse_alias` is the early check of set-key, rename
+    (a dry run too) and enroll, before a probe or a write. A new command that adds a machine name calls it.
+  - `import` skips an alias with a note instead of failing: a stale config may hold an old name for good.
+  - Deploy order like `org`: install -> restart the gateway -> `add-alias`.
+  - Tests: `test_gateway_aliases.py`; by alias also in `test_gateway_measure.py` and `test_cli_call.py`.
 - **Dry run = one choke point:** `sync._Saver(dry_run=True).commit()` never writes. Registry
   edits of a dry run (narrowing, withdrawing, `--prune`) happen in memory only. Never add a
   second save path around it.

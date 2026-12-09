@@ -132,6 +132,7 @@ def test_list_machines_reports_os_version_and_reachability(stack):
     assert asyncio.run(go()) == {
         BOX: {
             "machine": BOX,
+            "aliases": [],
             "reachable": True,
             "os": "Linux test",
             "hostname": "fakebox",
