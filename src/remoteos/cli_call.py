@@ -13,7 +13,7 @@ goes into an argv, an output line or a log record.
 
 A machine with no entry of its own goes through the config's ``fleet`` entry (the gateway's
 ``/fleet/mcp``, #153): the same tool, wrapped in the fleet's ``Call``, with the same token and
-allow-list. A machine's alias (#162) works only that way: no config entry has it. A project
+allow-list. A machine's alias (#162) works that way too: sync-configs writes no entry for it. A project
 switched to ``fleet_only`` keeps working that way; ``--list`` of a config with no machine entries
 asks the fleet's ``ListMachines``. A fleet reply is at most 20 MB, so a
 ``get`` of a file over about 7 MB needs the machine's own entry.

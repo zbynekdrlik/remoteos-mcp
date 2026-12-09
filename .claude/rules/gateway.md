@@ -416,6 +416,8 @@ paths:
   - One name = one machine: `registry.check_aliases` runs in `parse_keystore` AND in `edit_keystore`
     before every save (the race guard). `keystore.refuse_alias` is the early check of set-key, rename
     (a dry run too) and enroll, before a probe or a write. A new command that adds a machine name calls it.
+  - `deny` / `unexpose` given an alias exit 1 and name the machine (`cli._say_if_alias`): "nothing changed",
+    exit 0, would read as a cut access. They still work with an unreadable key store.
   - `import` skips an alias with a note instead of failing: a stale config may hold an old name for good.
   - Deploy order like `org`: install -> restart the gateway -> `add-alias`.
   - Tests: `test_gateway_aliases.py`; by alias also in `test_gateway_measure.py` and `test_cli_call.py`.

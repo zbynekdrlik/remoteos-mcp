@@ -21,6 +21,7 @@ from test_gateway_sync import ME
 from test_gateway_sync import Fleet as SyncFleet
 
 from remoteos.gateway import cli as gateway_cli
+from remoteos.gateway.fleet import FleetEndpoint
 from remoteos.gateway.keystore import KeystoreError, add_alias, load_keystore, remove_alias, set_key
 from remoteos.gateway.registry import (
     LiveConfig,
@@ -165,6 +166,31 @@ def test_an_alias_is_no_name_for_an_allow_list_or_the_exposure(fleet):
     add_alias(fleet.keystore, CAM1, "cam-hostname")
     assert "not in the machine source" in refused(fleet, "allow", "david3@subdev", "cam-hostname")
     assert "not in the machine source" in refused(fleet, "expose", "cam-hostname")
+
+
+def test_deny_and_unexpose_by_alias_fail_and_name_the_machine(fleet):
+    """They would leave the machine reachable while exit 0 says that it is cut off."""
+    add_alias(fleet.keystore, "win-stream-snv", "stream-hostname")
+    for command in (("deny", "david3@subdev"), ("unexpose",)):
+        output = refused(fleet, *command, "stream-hostname")
+        assert "still reachable" in output and f"`remoteos-gateway {' '.join(command)} win-stream-snv`" in output
+
+
+def test_deny_and_unexpose_still_remove_a_leftover_of_that_name_and_need_no_key_store(fleet):
+    add_alias(fleet.keystore, CAM1, "old-name")
+    with edit_registry(fleet.registry) as registry:
+        registry.exposed.append("old-name")
+        registry.consumers["david3@subdev"].machines.append("old-name")
+    for command in (("deny", "david3@subdev"), ("unexpose",)):
+        result = cli(fleet, *command, "old-name")
+        assert result.exit_code == 0 and "still reachable" in result.output
+    assert "old-name" not in fleet.registry.read_text(encoding="utf-8")
+
+    fleet.keystore.write_text("{broken", encoding="utf-8")
+    assert cli(fleet, "deny", "david3@subdev", "win-stream-snv").exit_code == 0
+    assert cli(fleet, "unexpose", "win-stream-snv").exit_code == 0
+    registry = load_registry(fleet.registry)
+    assert "win-stream-snv" not in registry.exposed + registry.consumers["david3@subdev"].machines
 
 
 # -- every other command keeps the aliases, and none takes an alias as a machine's name --------------
@@ -364,6 +390,21 @@ def test_the_kill_switch_and_a_lost_permission_stop_the_alias_too(stack):
     assert denied.content[0].text == "Machine 'box-hostname' is not allowed for this token"
     assert len(stack.machine.received) == 1
     assert load_registry(stack.registry).consumers[CONSUMER].machines == []
+
+
+def test_access_lost_after_the_admission_is_refused_by_the_name_the_caller_gave(stack, monkeypatch):
+    admit = FleetEndpoint._admit
+
+    def admit_then_deny(self, machine, tool):
+        admitted = admit(self, machine, tool)
+        with edit_registry(stack.registry) as registry:
+            registry.deny(CONSUMER, BOX)
+        return admitted
+
+    monkeypatch.setattr(FleetEndpoint, "_admit", admit_then_deny)
+    (reply,) = ask(stack, echo("box-hostname"))
+    assert reply.is_error and reply.content[0].text == "Machine 'box-hostname' is not allowed for this token"
+    assert stack.machine.received == []
 
 
 def test_an_alias_added_moved_and_removed_is_live_in_a_running_session(stack):

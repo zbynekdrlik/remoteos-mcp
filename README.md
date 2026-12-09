@@ -824,7 +824,8 @@ mcp__fleet__Call  machine="win-new-box"  tool="Shell"  arguments={"command": "ho
   machine it is refused like a name that does not exist. `projects.toml`, `allow`, `expose`, the
   server names in the configs and `/<machine>/mcp` take the machine's name only. One name means one
   machine: `add-alias` refuses a machine's name and another machine's alias, and `set-key`, `rename`
-  and `enroll` refuse a name that is an alias (`machine import` skips it). Removing a machine removes
+  and `enroll` refuse a name that is an alias (`machine import` skips it). `deny` and `unexpose` with
+  an alias fail and name the machine, because it would stay reachable. Removing a machine removes
   its aliases.
 - **Live.** A line in `projects.toml` + `sync-configs`, a `machine set-key`, an `unexpose`: each
   takes effect on the next call of a running session.
@@ -1115,8 +1116,8 @@ a host). Only `win-…`, `linux-…` and `mac-…` entries count as machines. Th
 that file only: it is never in an argv, an output line or a log record. A machine with no
 entry of its own goes through the config's `fleet` entry (a `fleet_only` project, #153): the
 same tool through the fleet's `Call`, the same exit codes (a machine the token may not use is
-126); `--list` then asks the gateway. A machine's alias (#162) always goes that way, so it needs a
-config with a `fleet` entry; `--list` shows machine names, not aliases. A fleet reply is at most 20 MB. The request goes
+126); `--list` then asks the gateway. A machine's alias (#162) goes that way too, so it needs a
+config with a `fleet` entry (an entry of the config with the same name comes first); `--list` shows machine names, not aliases. A fleet reply is at most 20 MB. The request goes
 straight to the url: `HTTP(S)_PROXY`, `~/.netrc` and `SSL_CERT_FILE`/`SSL_CERT_DIR` are ignored
 (an https url is verified against the system trust store).
 
