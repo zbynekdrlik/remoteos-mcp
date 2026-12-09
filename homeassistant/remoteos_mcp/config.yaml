@@ -1,0 +1,31 @@
+# The Home Assistant app (add-on) that runs the remoteos server on the device (#162).
+# Keys: https://developers.home-assistant.io/docs/apps/configuration
+name: remoteos-mcp
+# The remoteos release this app installs (tag v<version>): the Supervisor hands it to the Dockerfile as
+# BUILD_VERSION. Always the version in pyproject.toml (tests/test_ha_app.py), so every release holds its
+# own app.
+version: "0.7.0.dev82"
+slug: remoteos_mcp
+description: Full remote control of this device over MCP (shell, files, Docker, Supervisor)
+url: https://github.com/zbynekdrlik/remoteos-mcp
+arch:
+  - amd64
+
+# Before Home Assistant itself, so a device whose Home Assistant does not start can still be reached.
+startup: services
+boot: auto
+# The Supervisor restarts the app when this fails, once "Watchdog" is on for the app (DOCS.md).
+watchdog: "http://[HOST]:[PORT:8092]/health"
+
+# --- What the app may do. Each line is needed; together they mean full control of the device. ---
+# The server listens on the device's own address, port 8092, and its network tools see the LAN.
+host_network: true
+# The device's hostname instead of the container's, in /health and for the MCP client.
+host_uts: true
+# The Docker socket, for `docker` in Shell. The Supervisor gives it only with protection mode OFF.
+# Whoever may use this socket is root on the device.
+docker_api: true
+# The Supervisor API (http://supervisor) for Shell: apps, backups, updates, host, network.
+hassio_api: true
+# `manager` is the role for command-line apps. `admin` would add only the protection mode of apps.
+hassio_role: manager

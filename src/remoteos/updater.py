@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from remoteos import __version__, release_channel
+from remoteos import __version__, ha_app, release_channel
 from remoteos.platform import is_macos, is_windows
 from remoteos.release_channel import Channels, Release, ReleaseFetchError, choose, version_key
 
@@ -128,6 +128,9 @@ def run(
     cgroup_file: str = CGROUP_FILE,
 ) -> int:
     """One scheduled run; the process's exit code."""
+    if ha_app.is_home_assistant_app():
+        log.error("updater: %s", ha_app.UPGRADE_REFUSAL)
+        return 1
     if inside_server_service(cgroup_file):
         log.error("updater: this run is inside remoteos-mcp.service, its upgrade would stop it — nothing done")
         return 1

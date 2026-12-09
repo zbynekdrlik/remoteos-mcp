@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from remoteos import ha_app
 from remoteos.errors import failure
 from remoteos.platform import is_macos, is_windows
 from remoteos.platform.command import run_child
@@ -128,7 +129,10 @@ def windows_plan(ref: str, home: str) -> UpgradePlan:
 
 
 def upgrade_plan(ref: str = "") -> UpgradePlan:
-    """The plan for this machine, for a checked ``ref``."""
+    """The plan for this machine, for a checked ``ref``. The Home Assistant app has none: it refuses."""
+    if ha_app.is_home_assistant_app():
+        log.warning("SelfUpgrade: refused, this is the Home Assistant app")
+        raise failure(ha_app.UPGRADE_REFUSAL)
     ref = check_ref(ref)
     home, stamp = str(Path.home()), time.strftime("%Y%m%dT%H%M%S")
     if is_windows():
