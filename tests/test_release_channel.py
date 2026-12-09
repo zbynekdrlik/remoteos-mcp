@@ -270,7 +270,9 @@ def test_the_release_job_runs_only_on_a_push_to_main_after_every_test_job():
     release = jobs["release"]
     assert release["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     # version-check runs on pull requests only: on a push it would be skipped and block the job
-    assert set(release["needs"]) == set(jobs) - {"release", "version-check"}
+    # ha-app-release builds the published release (#162): it can only run after this job
+    assert jobs["ha-app-release"]["needs"] == "release"
+    assert set(release["needs"]) == set(jobs) - {"release", "version-check", "ha-app-release"}
     assert release["permissions"] == {"contents": "write"}
     assert "continue-on-error" not in release
     assert not any("continue-on-error" in step for step in release["steps"])
