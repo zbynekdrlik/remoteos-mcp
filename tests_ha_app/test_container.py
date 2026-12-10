@@ -200,7 +200,8 @@ def test_the_key_is_in_no_log_command_line_child_environment_or_image(key):
     assert "-m remoteos" in command_lines and key not in command_lines
     assert key not in docker("logs", NAME) and key not in docker("inspect", NAME)
     assert shell(key, "stat -c %a /data/auth_key").strip() == "600"
-    assert docker("run", "--rm", IMAGE, "sh", "-c", "ls -d /data || echo none").strip().endswith("none")
+    # no stderr in the probe: docker() merges it into stdout in no fixed order (main run 48505275373)
+    assert docker("run", "--rm", IMAGE, "sh", "-c", "test -e /data && echo present || echo none").strip() == "none"
 
 
 def test_self_upgrade_and_the_updater_refuse_and_change_nothing(key):
