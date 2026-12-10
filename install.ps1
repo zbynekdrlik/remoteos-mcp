@@ -44,6 +44,20 @@ function Get-RemoteOSAccountName([string]$User) {
     return (Get-RemoteOSAccount $User).Translate([System.Security.Principal.NTAccount]).Value
 }
 
+function Get-RemoteOSProfilePath([string]$User,
+        [string]$ProfileListRoot = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList') {
+    # The account's profile folder from its SID (#167), never C:\Users\<name>: a folder may be named
+    # otherwise (a renamed account, a .DOMAIN or .000 suffix). No account, no entry or no folder = $null,
+    # never another account's profile. The registry provider expands a REG_EXPAND_SZ on read; a REG_SZ
+    # holding %VAR% is expanded here.
+    try { $sid = (Get-RemoteOSAccount $User).Value } catch { return $null }
+    $entry = Get-ItemProperty -LiteralPath (Join-Path $ProfileListRoot $sid) -Name ProfileImagePath -ErrorAction SilentlyContinue
+    if (-not $entry -or -not $entry.ProfileImagePath) { return $null }
+    $path = [Environment]::ExpandEnvironmentVariables([string]$entry.ProfileImagePath)
+    if (-not (Test-Path -LiteralPath $path -PathType Container)) { return $null }
+    return $path
+}
+
 function Test-RemoteOSKey([string]$Key) {
     # 1-128 ASCII letters/digits; \z, not $: $ also matches before a trailing newline
     return [bool]($Key -and $Key.Length -le 128 -and $Key -cmatch '^[A-Za-z0-9]+\z')
@@ -1110,8 +1124,19 @@ try {
 } catch {}
 if (-not $desktopUser) { $desktopUser = $env:USERNAME }
 
-$desktopProfile = "C:\Users\$desktopUser"
-if (-not (Test-Path $desktopProfile)) { $desktopProfile = $env:USERPROFILE }
+# The desktop user's profile (#167): this run's own for the running user, else from the account's SID.
+# Never guessed from the name, never the running admin's: the task runs as the desktop user.
+if ($env:USERNAME -ieq $desktopUser) {
+    $desktopProfile = $env:USERPROFILE
+} else {
+    $desktopProfile = Get-RemoteOSProfilePath $desktopUser
+}
+if (-not $desktopProfile) {
+    Write-Host "  [X] No profile folder found for the desktop user ${desktopUser}: the account does not resolve to a SID" -ForegroundColor Red
+    Write-Host "      on this box, or ProfileList has no existing folder for its SID -- nothing was changed on this box" -ForegroundColor Red
+    Write-Host "      Sign in once as $desktopUser, or run the installer as $desktopUser with administrator rights." -ForegroundColor Yellow
+    Exit-RemoteOSInstaller -Code 1 -Pause $pauseOnExit
+}
 $ConfigDir = "$desktopProfile\.remoteos-mcp"
 
 Write-Host "  Target user: $desktopUser ($desktopProfile)" -ForegroundColor Gray
@@ -1191,7 +1216,7 @@ if (-not $python) {
             if (-not $python) {
                 $tryPaths = @(
                     "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
-                    "C:\Users\$desktopUser\AppData\Local\Programs\Python\Python312\python.exe",
+                    "$desktopProfile\AppData\Local\Programs\Python\Python312\python.exe",
                     "C:\Python312\python.exe"
                 )
                 foreach ($p in $tryPaths) {

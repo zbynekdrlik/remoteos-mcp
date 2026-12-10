@@ -17,6 +17,20 @@ function Get-RemoteOSAccountName([string]$User) {
     return (Get-RemoteOSAccount $User).Translate([System.Security.Principal.NTAccount]).Value
 }
 
+function Get-RemoteOSProfilePath([string]$User,
+        [string]$ProfileListRoot = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList') {
+    # The account's profile folder from its SID (#167), never C:\Users\<name>: a folder may be named
+    # otherwise (a renamed account, a .DOMAIN or .000 suffix). No account, no entry or no folder = $null,
+    # never another account's profile. The registry provider expands a REG_EXPAND_SZ on read; a REG_SZ
+    # holding %VAR% is expanded here.
+    try { $sid = (Get-RemoteOSAccount $User).Value } catch { return $null }
+    $entry = Get-ItemProperty -LiteralPath (Join-Path $ProfileListRoot $sid) -Name ProfileImagePath -ErrorAction SilentlyContinue
+    if (-not $entry -or -not $entry.ProfileImagePath) { return $null }
+    $path = [Environment]::ExpandEnvironmentVariables([string]$entry.ProfileImagePath)
+    if (-not (Test-Path -LiteralPath $path -PathType Container)) { return $null }
+    return $path
+}
+
 function Test-RemoteOSKey([string]$Key) {
     # 1-128 ASCII letters/digits; \z, not $: $ also matches before a trailing newline
     return [bool]($Key -and $Key.Length -le 128 -and $Key -cmatch '^[A-Za-z0-9]+\z')

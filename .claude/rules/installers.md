@@ -532,6 +532,16 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
     failure block read it up to its closing brace.
   - After the gate, the scheduled-task and firewall `catch` blocks exit 1: the run is
     elevated, so a failure is real.
+  - **The desktop user's profile comes from its SID, never from its name (#167).**
+    `Get-RemoteOSProfilePath` = `Get-RemoteOSAccount` (NTAccount -> SID) -> `HKLM:\...\ProfileList\<SID>`
+    `ProfileImagePath`, env vars expanded, the folder must exist, else `$null`. Never `C:\Users\<name>`
+    (a renamed account or a `.DOMAIN`/`.000` folder misses it) and never the running admin's
+    `$env:USERPROFILE` as a fallback: config.json, the start script and `PYTHONUSERBASE` then land in
+    the admin's profile while the task runs as the desktop user, and `/health` never answers (a real
+    notebook, 10.12.2026). `$env:USERPROFILE` only when the desktop user IS the running user; no
+    profile = `[X]`, exit 1, before any change (static order test + real-PowerShell tests with an
+    HKCU ProfileList of their own via `-ProfileListRoot`). `uninstall.ps1`'s
+    `Get-RemoteOSDesktopProfile` still guesses `<root>\<name>` with a fallback.
   - `$startDirect` = interactive AND `$env:USERNAME -ieq $desktopUser`. Otherwise (SSH, session
     0, or elevated as ANOTHER account: a standard user typed an admin's password at UAC, so a
     direct start would run as that admin, pass the health check, and hide that the task's user
