@@ -48,7 +48,8 @@ function Get-RemoteOSProfilePath([string]$User,
         [string]$ProfileListRoot = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList') {
     # The account's profile folder from its SID (#167), never C:\Users\<name>: a folder may be named
     # otherwise (a renamed account, a .DOMAIN or .000 suffix). No account, no entry or no folder = $null,
-    # never another account's profile.
+    # never another account's profile. The registry provider expands a REG_EXPAND_SZ on read; a REG_SZ
+    # holding %VAR% is expanded here.
     try { $sid = (Get-RemoteOSAccount $User).Value } catch { return $null }
     $entry = Get-ItemProperty -LiteralPath (Join-Path $ProfileListRoot $sid) -Name ProfileImagePath -ErrorAction SilentlyContinue
     if (-not $entry -or -not $entry.ProfileImagePath) { return $null }
@@ -1131,8 +1132,9 @@ if ($env:USERNAME -ieq $desktopUser) {
     $desktopProfile = Get-RemoteOSProfilePath $desktopUser
 }
 if (-not $desktopProfile) {
-    Write-Host "  [X] The desktop user $desktopUser has no profile folder on this box (none for its SID in ProfileList)" -ForegroundColor Red
-    Write-Host "      -- nothing was changed on this box. Sign in once as $desktopUser, then run the installer again." -ForegroundColor Red
+    Write-Host "  [X] No profile folder found for the desktop user ${desktopUser}: the account does not resolve to a SID" -ForegroundColor Red
+    Write-Host "      on this box, or ProfileList has no existing folder for its SID -- nothing was changed on this box" -ForegroundColor Red
+    Write-Host "      Sign in once as $desktopUser, or run the installer as $desktopUser with administrator rights." -ForegroundColor Yellow
     Exit-RemoteOSInstaller -Code 1 -Pause $pauseOnExit
 }
 $ConfigDir = "$desktopProfile\.remoteos-mcp"

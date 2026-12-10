@@ -101,8 +101,9 @@ if ($env:USERNAME -ieq $desktopUser) {
     $desktopProfile = Get-RemoteOSProfilePath $desktopUser
 }
 if (-not $desktopProfile) {
-    Write-Host "  [X] The desktop user $desktopUser has no profile folder on this box (none for its SID in ProfileList)" -ForegroundColor Red
-    Write-Host "      -- nothing was changed on this box. Sign in once as $desktopUser, then run the installer again." -ForegroundColor Red
+    Write-Host "  [X] No profile folder found for the desktop user ${desktopUser}: the account does not resolve to a SID" -ForegroundColor Red
+    Write-Host "      on this box, or ProfileList has no existing folder for its SID -- nothing was changed on this box" -ForegroundColor Red
+    Write-Host "      Sign in once as $desktopUser, or run the installer as $desktopUser with administrator rights." -ForegroundColor Yellow
     Exit-RemoteOSInstaller -Code 1 -Pause $pauseOnExit
 }
 $ConfigDir = "$desktopProfile\.remoteos-mcp"

@@ -34,12 +34,13 @@ try {{
 
 
 def test_a_folder_named_unlike_the_account_is_found_through_the_sid(tmp_path):
+    # a REG_SZ with %VAR%: the provider does not expand it, so the function's own expansion is proven
     folder = tmp_path / "marketing.NOTEBOOK-7"
     folder.mkdir()
     out = _with_profile_list(tmp_path, f"""
     $env:REMOTEOS_TEST_PROFILES = {_q(tmp_path)}
     $key = New-Item -Path (Join-Path $root $sid) -Force
-    New-ItemProperty -Path $key.PSPath -Name ProfileImagePath -PropertyType ExpandString `
+    New-ItemProperty -Path $key.PSPath -Name ProfileImagePath -PropertyType String `
         -Value '%REMOTEOS_TEST_PROFILES%\\marketing.NOTEBOOK-7' | Out-Null
 """, "Get-RemoteOSProfilePath -User $env:USERNAME -ProfileListRoot $root")
     assert out["path"] == str(folder), out
@@ -62,6 +63,22 @@ def test_a_profile_entry_whose_folder_is_gone_gets_none(tmp_path):
     $key = New-Item -Path (Join-Path $root $sid) -Force
     New-ItemProperty -Path $key.PSPath -Name ProfileImagePath -Value {_q(tmp_path / 'gone')} | Out-Null
 """, "Get-RemoteOSProfilePath -User $env:USERNAME -ProfileListRoot $root")
+    assert out["isNull"] is True, out
+
+
+def test_another_account_with_no_profile_gets_none_never_the_runner_s(tmp_path):
+    # a real local account that never signed in: the real HKLM ProfileList has no entry for its SID
+    name = "rosmcp167" + uuid.uuid4().hex[:6]
+    out = _ps(tmp_path, f"""
+New-LocalUser -Name {_q(name)} -NoPassword | Out-Null
+try {{
+    $r = Get-RemoteOSProfilePath -User {_q(name)}
+    @{{ isNull = ($null -eq $r); sid = (Get-RemoteOSAccount {_q(name)}).Value }} | ConvertTo-Json -Compress
+}} finally {{
+    Remove-LocalUser -Name {_q(name)}
+}}
+""")
+    assert out["sid"].startswith("S-1-5-21-"), out
     assert out["isNull"] is True, out
 
 
