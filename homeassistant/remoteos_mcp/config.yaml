@@ -4,7 +4,7 @@ name: remoteos-mcp
 # The remoteos release this app installs (tag v<version>): the Supervisor hands it to the Dockerfile as
 # BUILD_VERSION. Always the version in pyproject.toml (tests/test_ha_app.py), so every release holds its
 # own app.
-version: "0.7.0.dev82"
+version: "0.7.0.dev83"
 slug: remoteos_mcp
 description: Full remote control of this device over MCP (shell, files, Docker, Supervisor)
 url: https://github.com/zbynekdrlik/remoteos-mcp
