@@ -1935,7 +1935,7 @@
    "readOnlyHint": null,
    "title": "FileFetch"
   },
-  "description": "Download an https URL into a file on this machine, checked against its SHA-256.\n\nThe way to put a file of any size here without base64: publish it at an https URL (for example\n``airuleset.py share``) and pass its sha256. The body goes to ``<path>.part``; only a matching\nsha256 moves it over ``path``, so a failed or wrong download never touches ``path``.\nhttps only (also for redirects); a redirect must lead to a public address; at most 512 MiB.",
+  "description": "Download an https URL into a file on this machine, checked against its SHA-256.\n\nThe way to put a file of any size here without base64: publish it at an https URL (for example\n``airuleset.py share``) and pass its sha256. The body goes to ``<path>.fetch.part``; only a matching\nsha256 moves it over ``path``, so a failed or wrong download never touches ``path``.\nhttps only (also for redirects); a redirect must lead to a public address; at most 512 MiB.",
   "execution": null,
   "icons": null,
   "inputSchema": {

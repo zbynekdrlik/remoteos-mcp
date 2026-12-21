@@ -296,7 +296,7 @@ def FileFetch(url: str, path: str, sha256: str, timeout: int = file_fetch.FETCH_
     """Download an https URL into a file on this machine, checked against its SHA-256.
 
     The way to put a file of any size here without base64: publish it at an https URL (for example
-    ``airuleset.py share``) and pass its sha256. The body goes to ``<path>.part``; only a matching
+    ``airuleset.py share``) and pass its sha256. The body goes to ``<path>.fetch.part``; only a matching
     sha256 moves it over ``path``, so a failed or wrong download never touches ``path``.
     https only (also for redirects); a redirect must lead to a public address; at most 512 MiB.
 

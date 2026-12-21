@@ -96,8 +96,8 @@ _COPY_A_FILE = (
     " To copy a file to or from a machine, run `remoteos-call --project <p> <machine> put <local> <remote>`"
     " or `remoteos-call --project <p> <machine> get <remote> <local>` in a shell (any size, sha256-checked,"
     " atomic; <p> is this project's name, or leave out --project inside the project's folder). Never"
-    " base64-encode a file into FileUpload by hand. A machine can also pull an https URL itself:"
-    " Call(machine, \"FileFetch\", {\"url\", \"path\", \"sha256\"})."
+    " base64-encode a file into FileUpload by hand. A machine on 0.7.0.dev85 or later can also pull an"
+    ' https URL itself: Call(machine, "FileFetch", {"url": ..., "path": ..., "sha256": ...}).'
 )
 
 _INSTRUCTIONS = (

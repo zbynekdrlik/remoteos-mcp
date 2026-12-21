@@ -13,8 +13,11 @@ import hashlib
 import ipaddress
 import logging
 import os
+import socket
 import ssl
 import threading
+import time
+import tracemalloc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -27,6 +30,7 @@ from remoteos.tiers import LINUX_EXCLUDED_TOOLS, TOOL_TIERS
 
 PAYLOAD = os.urandom(200 * 1024) + b"end"  # the pz-server case: about 200 KB
 DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
+PUBLIC_NAME = "fetch-public.test"  # resolves public for the redirect check, to 127.0.0.1 to connect
 
 
 def _self_signed_cert(directory):
@@ -46,7 +50,12 @@ def _self_signed_cert(directory):
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), False)
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.1")), x509.DNSName(PUBLIC_NAME)]
+            ),
+            False,
+        )
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
     )
@@ -70,6 +79,22 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, PAYLOAD)
         elif route == "/to-loopback":
             self._redirect(f"{site.url}/file")
+        elif route == "/to-public":
+            self._redirect(f"https://{PUBLIC_NAME}:{site.port}/file")
+        elif route == "/to-public-with-a-big-body":
+            self.send_response(302)
+            self.send_header("Location", f"https://{PUBLIC_NAME}:{site.port}/file")
+            self.send_header("Content-Length", str(len(site.redirect_body)))
+            self.end_headers()
+            self.wfile.write(site.redirect_body)  # ends in a broken pipe once the client closes
+        elif route == "/drip":
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            for _ in range(100):
+                self.wfile.write(b"d")
+                self.wfile.flush()
+                time.sleep(0.2)
         elif route == "/to-http":
             self._redirect(f"http://127.0.0.1:{site.port}/file")
         elif route == "/to-file-scheme":
@@ -101,13 +126,21 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):  # a client that hung up: expected here
+        pass
+
+
 class _Site:
     def __init__(self, directory):
         certfile, keyfile = _self_signed_cert(directory)
         self.certfile = certfile
         self.paths: list[str] = []
         self.big = 0
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.redirect_body = b""
+        self.httpd = _Server(("127.0.0.1", 0), _Handler)
         self.httpd.site = self  # type: ignore[attr-defined]
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certfile, keyfile)
@@ -133,6 +166,24 @@ def site(tmp_path, monkeypatch):
         monkeypatch.delenv(proxy, raising=False)
     yield s
     s.stop()
+
+
+@pytest.fixture
+def public_name(monkeypatch):
+    """``PUBLIC_NAME`` looks public to the redirect check and connects to 127.0.0.1.
+
+    This is the documented rebinding limit put to use: ``scrape.refuse_private`` asks
+    ``getaddrinfo(host, port, type=SOCK_STREAM)``, the connection ``getaddrinfo(host, port, 0,
+    SOCK_STREAM)``. Only so can a test follow an ALLOWED redirect without the internet."""
+    real = socket.getaddrinfo
+
+    def resolve(host, port, *args, **kwargs):
+        if host != PUBLIC_NAME:
+            return real(host, port, *args, **kwargs)
+        address = "93.184.216.34" if not args and "type" in kwargs else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
 
 
 def _leftovers(directory) -> list[str]:
@@ -208,14 +259,44 @@ def test_a_redirect_to_a_private_address_is_refused(site, tmp_path):
     assert _leftovers(tmp_path) == []
 
 
-@pytest.mark.parametrize("path", ["/to-http", "/to-file-scheme"])
-def test_a_redirect_away_from_https_is_refused(site, tmp_path, path):
-    out = tool_error(lambda: server.FileFetch(f"{site.url}{path}", str(tmp_path / "f"), DIGEST))
-    # urllib itself refuses a redirect to a scheme other than http/https/ftp, before our handler
-    assert "only https:// URLs can be fetched" in out or (path == "/to-file-scheme" and "is not allowed" in out)
+def test_a_redirect_to_http_is_refused(site, tmp_path):
+    out = tool_error(lambda: server.FileFetch(f"{site.url}/to-http", str(tmp_path / "f"), DIGEST))
+    assert "only https:// URLs can be fetched" in out
+    assert site.paths == ["/to-http"]
     assert not (tmp_path / "f").exists()
-    assert site.paths == [path]
     assert _leftovers(tmp_path) == []
+
+
+def test_a_redirect_to_a_file_url_is_refused(site, tmp_path):
+    # urllib itself refuses a redirect to a scheme other than http/https/ftp, before any handler
+    out = tool_error(lambda: server.FileFetch(f"{site.url}/to-file-scheme", str(tmp_path / "f"), DIGEST))
+    assert "is not allowed" in out
+    assert not (tmp_path / "f").exists()
+    assert _leftovers(tmp_path) == []
+
+
+def test_a_redirect_to_a_public_https_address_is_followed(site, tmp_path, public_name):
+    dest = tmp_path / "f"
+    server.FileFetch(f"{site.url}/to-public", str(dest), DIGEST)
+    assert dest.read_bytes() == PAYLOAD
+    assert site.paths == ["/to-public", "/file"]
+
+
+def test_a_redirect_s_own_body_is_never_read(site, tmp_path, public_name):
+    # CPython's redirect handler reads the 30x body with a bare fp.read() unless it is closed first
+    dest = tmp_path / "f"
+    site.redirect_body = b"r" * (40 * 1024 * 1024)  # made before tracing: the server is in this process
+    was_tracing = tracemalloc.is_tracing()
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    try:
+        server.FileFetch(f"{site.url}/to-public-with-a-big-body", str(dest), DIGEST)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+    assert dest.read_bytes() == PAYLOAD
+    assert peak < 8 * 1024 * 1024, f"{peak} bytes allocated: the redirect body was read"
 
 
 # -- size cap -----------------------------------------------------------------------------------
@@ -286,6 +367,25 @@ def test_a_run_past_its_deadline_stops_and_leaves_nothing(site, tmp_path, monkey
     assert "took longer than 5 seconds" in out
     assert not (tmp_path / "f").exists()
     assert _leftovers(tmp_path) == []
+
+
+def test_a_server_that_drips_is_stopped_at_the_timeout(site, tmp_path):
+    started = time.monotonic()
+    out = tool_error(lambda: server.FileFetch(f"{site.url}/drip", str(tmp_path / "f"), DIGEST, timeout=1))
+    assert "took longer than 1 seconds" in out
+    assert time.monotonic() - started < 6  # the whole drip takes 20 s
+    assert not (tmp_path / "f").exists()
+    assert _leftovers(tmp_path) == []
+
+
+def test_the_partial_file_is_not_put_s(site, tmp_path):
+    # a put to the same path keeps its own <remote>.part: a FileFetch must neither use nor delete it
+    dest = tmp_path / "f"
+    puts_part = tmp_path / "f.part"
+    puts_part.write_bytes(b"a put in progress")
+    tool_error(lambda: server.FileFetch(f"{site.url}/file", str(dest), "0" * 64))
+    assert puts_part.read_bytes() == b"a put in progress"
+    assert file_fetch.PART_SUFFIX == ".fetch.part"
 
 
 # -- the tool's place ---------------------------------------------------------------------------

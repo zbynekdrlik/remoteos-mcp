@@ -1193,11 +1193,11 @@ temp file in the same directory, so never a half-written file. A `get` reply may
 
 **FileFetch (#180): a machine pulls a file itself.** A session without `remoteos-call` copies a
 file onto a machine without base64: publish it at an https URL (for example `airuleset.py share`)
-and call `FileFetch(url, path, sha256)`. The sha256 is required; the body goes to `<path>.part`
-and only a match is moved over `path` (like `put`'s last step), so a failed or wrong download never
-touches the target and leaves no `.part`. https only, for the URL and every redirect; a redirect
+and call `FileFetch(url, path, sha256)` (0.7.0.dev85 or later). The sha256 is required; the body goes
+to `<path>.fetch.part` (never `put`'s `.part`) and only a match is moved over `path` (like `put`'s
+last step), so a failed or wrong download never touches the target and leaves no partial file. https only, for the URL and every redirect; a redirect
 must lead to a public address (the URL itself may be any host); at most 512 MiB; `timeout` (1 to
-3600 s, default 300) bounds the whole download. The fleet server's instructions and its `Call`
+3600 s, default 300) bounds the whole download, also against a server that drips a byte at a time. The fleet server's instructions and its `Call`
 description, and FileUpload's description, point a session to `put` / `get` and FileFetch.
 
 **Any tool.** `--json` passes the tool's arguments as a JSON object; the reply's text goes to
@@ -1238,9 +1238,10 @@ irm https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/uninstall.ps
   addresses are allowed; `--scrape-block-private` (or `scrape_block_private = true` under
   `[security]` in `remoteos.toml`) refuses them, every resolved address and redirect checked
 - **FileFetch (#180):** https only (URL and every redirect), sha256 required, at most 512 MiB
-  streamed to `<path>.part`; a redirect to a private, loopback or link-local address is refused
+  streamed to `<path>.fetch.part`; a redirect to a private, loopback or link-local address is refused
   (every resolved address checked; a DNS answer that changes between the check and the connection
-  is not caught, as for Scrape). Logs hold sizes, never the URL or the path
+  is not caught, as for Scrape; behind a proxy with no local DNS every redirect is refused). Logs
+  hold sizes, never the URL or the path
 - **OAuth (optional, off unless `--oauth-client-id`/`--oauth-client-secret`, #39):** PKCE S256
   only; redirect URIs must be `https://` or loopback `http://`; a configured client secret is
   required at the token endpoint and never returned by registration. The authorize endpoint
