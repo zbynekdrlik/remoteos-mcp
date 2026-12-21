@@ -211,7 +211,9 @@ def test_a_redirect_to_a_private_address_is_refused(site, tmp_path):
 @pytest.mark.parametrize("path", ["/to-http", "/to-file-scheme"])
 def test_a_redirect_away_from_https_is_refused(site, tmp_path, path):
     out = tool_error(lambda: server.FileFetch(f"{site.url}{path}", str(tmp_path / "f"), DIGEST))
-    assert "only https:// URLs can be fetched" in out
+    # urllib itself refuses a redirect to a scheme other than http/https/ftp, before our handler
+    assert "only https:// URLs can be fetched" in out or (path == "/to-file-scheme" and "is not allowed" in out)
+    assert not (tmp_path / "f").exists()
     assert site.paths == [path]
     assert _leftovers(tmp_path) == []
 

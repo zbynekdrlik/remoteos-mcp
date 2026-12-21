@@ -48,8 +48,13 @@ def _is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-def refuse_private(url: str) -> None:
-    """Raise ``ValueError`` unless every address ``url``'s host resolves to is public."""
+_BLOCK_PRIVATE_REFUSAL = "refusing a private or local address (--scrape-block-private is on)"
+
+
+def refuse_private(url: str, refusal: str = _BLOCK_PRIVATE_REFUSAL, tool: str = "Scrape") -> None:
+    """Raise ``ValueError(refusal)`` unless every address ``url``'s host resolves to is public.
+
+    FileFetch (#180) shares it for its redirects, with its own text and log name."""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname
     if not host:
@@ -61,8 +66,8 @@ def refuse_private(url: str) -> None:
         raise ValueError(f"cannot resolve the host: {e}") from None
     addresses = {info[4][0] for info in infos}
     if not addresses or not all(_is_public(a) for a in addresses):
-        log.info("Scrape refused a private or local address (%d address(es) checked)", len(addresses))
-        raise ValueError("refusing a private or local address (--scrape-block-private is on)")
+        log.info("%s refused a private or local address (%d address(es) checked)", tool, len(addresses))
+        raise ValueError(refusal)
 
 
 def _check_scheme(url: str) -> None:

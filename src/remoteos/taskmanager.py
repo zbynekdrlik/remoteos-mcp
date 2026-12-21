@@ -87,6 +87,7 @@ TOOL_CATEGORIES: dict[str, ToolCategory] = {
     "FileUpload": ToolCategory.FILE,
     "FileHash": ToolCategory.FILE,
     "FileRename": ToolCategory.FILE,
+    "FileFetch": ToolCategory.FILE,
     # System queries — concurrent
     "GetSystemInfo": ToolCategory.QUERY,
     "DisplayInventory": ToolCategory.QUERY,
