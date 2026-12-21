@@ -74,3 +74,12 @@ def test_exactly_the_cap_is_accepted(tmp_path):
         assert dest.stat().st_size == _CAP // 4 * 3
     finally:
         dest.unlink(missing_ok=True)  # ~78 MB: never leave it in pytest's kept temp dirs
+
+
+def test_the_description_sends_a_whole_file_copy_to_remoteos_call():
+    """#180: FileUpload is the tool a session finds first; it must say how to copy a file."""
+    import asyncio
+
+    tool = asyncio.run(server.mcp.get_tool("FileUpload"))
+    assert "remoteos-call --project <p> <machine> put <local> <remote>" in tool.description
+    assert "FileFetch" in tool.description
