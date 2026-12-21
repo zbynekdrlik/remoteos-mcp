@@ -333,3 +333,108 @@ def test_a_fleet_unreachable_box_is_retryable_and_not_allowed_is_not():
     refused = _reply("Machine 'linux-x' is not allowed for this token", is_error=True)
     assert cli_call._fleet_refusal(unreachable, _M).retryable
     assert not cli_call._fleet_refusal(refused, _M).retryable
+
+
+# -- review round 1 -------------------------------------------------------------------------------
+
+
+def test_a_planted_part_that_matches_a_guessable_prefix_is_replaced(run, tmp_path, monkeypatch, small_chunks):
+    # another account could pre-create <remote>.part holding the file's first byte(s): never append to it
+    payload = b"#" + secrets.token_bytes(250_000)
+    local = tmp_path / "payload.bin"
+    local.write_bytes(payload)
+    remote = tmp_path / "remote.bin"
+    (tmp_path / "remote.bin.part").write_bytes(payload[:1])
+    cut = Cut(monkeypatch, "none", nth=1)
+    ran = run(MACHINE, "put", str(local), str(remote))
+    assert (ran.code, ran.stderr) == (0, "")
+    assert remote.read_bytes() == payload
+    uploads = [args for tool, args in cut.calls if tool == "FileUpload"]
+    assert uploads[0]["append"] is False
+
+
+def test_a_killed_get_over_a_private_file_leaves_a_private_part(run, tmp_path, monkeypatch, small_chunks):
+    remote = tmp_path / "remote.bin"
+    remote.write_bytes(secrets.token_bytes(450_000))
+    back = tmp_path / "back.bin"
+    back.write_bytes(b"old")
+    back.chmod(0o600)
+    Cut(monkeypatch, "FileDownload", nth=2, error=lambda: cli_call.CallFailed(126, "killed"))
+    assert run(MACHINE, "get", str(remote), str(back)).code == 126
+    assert (tmp_path / "back.bin.part").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_get_never_writes_through_a_planted_part_symlink(run, tmp_path):
+    remote = tmp_path / "remote.bin"
+    remote.write_bytes(b"remote bytes")
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"victim")
+    (tmp_path / "back.bin.part").symlink_to(victim)
+    ran = run(MACHINE, "get", str(remote), str(tmp_path / "back.bin"))
+    assert ran.code == 126
+    assert "cannot write" in ran.stderr
+    assert victim.read_bytes() == b"victim"
+    assert not (tmp_path / "back.bin").exists()
+
+
+def test_a_lost_reply_to_the_rename_is_checked_not_failed(run, tmp_path, monkeypatch, small_chunks):
+    payload = secrets.token_bytes(250_000)
+    local = tmp_path / "payload.bin"
+    local.write_bytes(payload)
+    remote = tmp_path / "remote.bin"
+    cut = Cut(monkeypatch, "FileRename", nth=1, after=True)
+    ran = run(MACHINE, "put", str(local), str(remote))
+    assert ran.code == 0, ran.stderr
+    assert remote.read_bytes() == payload
+    assert cut.tools().count("FileRename") == 1  # the check found it done: no second rename
+    assert cut.tools().count("FileUpload") == 3  # and nothing was sent again
+
+
+def test_the_waits_between_tries_grow(run, tmp_path, monkeypatch, small_chunks):
+    from remoteos import cli_transfer
+
+    monkeypatch.setattr(cli_call, "RETRY_BACKOFF_S", (1, 2, 4, 8, 16))
+    waits: list[float] = []
+    monkeypatch.setattr(cli_transfer.time, "sleep", waits.append)
+    local = tmp_path / "payload.bin"
+    local.write_bytes(secrets.token_bytes(150_000))
+    Cut(monkeypatch, "FileUpload", nth=1, times=100)
+    assert run(MACHINE, "put", str(local), str(tmp_path / "remote.bin")).code == 126
+    assert waits == [1, 2, 4, 8, 16]
+
+
+def test_the_whole_file_fallback_checks_the_sha256(monkeypatch, tmp_path):
+    replies = [
+        _reply(f"[task:a] sha256:{_sha256(b'other')} 5 bytes"),
+        _reply("[task:b] offset\n  Unexpected keyword argument [type=unexpected_keyword_argument]", is_error=True),
+        _reply("[task:c] base64:5bytes:aGVsbG8="),
+    ]
+    monkeypatch.setattr(cli_call, "_run", lambda *_: replies.pop(0))
+    back = tmp_path / "back.bin"
+    with pytest.raises(cli_call.CallFailed) as caught:
+        cli_call.run_get(_M, "/r", back, 9.0)
+    assert caught.value.code == 125
+    assert caught.value.message.startswith("get: sha256 mismatch")
+    assert not back.exists()
+
+
+def test_python_m_cli_call_runs_put_with_the_same_exit_codes(tmp_path):
+    """`python -m remoteos.cli_call` runs the file as __main__; put/get must still exit 126/125."""
+    import json
+    import subprocess
+    import sys
+
+    from fleet_harness import hermetic_child_env
+
+    config = tmp_path / "mcp.json"
+    config.write_text(json.dumps({"mcpServers": {"linux-x": {"type": "http", "url": "http://127.0.0.1:9/mcp"}}}))
+    missing = tmp_path / "missing.bin"
+    proc = subprocess.run(
+        [sys.executable, "-m", "remoteos.cli_call", "--config", str(config), "linux-x", "put", str(missing), "/r"],
+        env=hermetic_child_env(tmp_path),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert (proc.returncode, proc.stderr) == (126, f"remoteos-call: cannot read {missing}: No such file or directory\n")

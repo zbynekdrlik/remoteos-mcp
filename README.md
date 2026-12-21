@@ -1120,7 +1120,7 @@ remoteos-call --list                                         # the fleet machine
 remoteos-call linux-stream-snv Shell 'sudo -n true; echo ok' # stdout, stderr, the remote exit code
 remoteos-call linux-stream-snv Shell 'make' --cwd /opt/app --timeout 500
 remoteos-call linux-stream-snv put ./big.deb /tmp/big.deb   # any size, sha256-checked, atomic
-remoteos-call linux-stream-snv get /var/log/syslog ./syslog # FileDownload, size-checked
+remoteos-call linux-stream-snv get /var/log/syslog ./syslog # ranged, sha256-checked, resumable
 remoteos-call win-resolume-pp GetSystemInfo --json '{}'      # any tool, its text on stdout
 ```
 
@@ -1201,8 +1201,14 @@ closed connection, connect error, HTTP 5xx, the fleet's "unreachable") is tried 
 4, 8 and 16 s, each try starting from what is really on the other side, so a chunk that landed
 is never sent twice; six failures in a row without progress end the run (exit 126). A refusal
 (401/403/404/413) or a tool error is never retried. Each retry and resume prints one stderr line.
-A get no longer has a size limit through the fleet; a box older than 0.7.0.dev86 has no ranges,
-so `get` reads the whole file in one reply there, as before (at most about 7 MB through the fleet).
+A put resumes a part only when its size is a whole number of chunks (2.5 MB), so a small `.part`
+planted by another account in a shared folder is replaced, never appended to. A get's `.part` is
+opened without following a symlink, must be a regular file of the caller's own, and over an
+existing file starts with that file's permissions. A lost reply to the final rename is checked
+(the target's sha256) before it counts as a failure. A get no longer has a size limit through the
+fleet; it needs FileHash (0.7.0.dev43 or later), and a box older than 0.7.0.dev86 has no ranges,
+so `get` reads the whole file in one reply there, sha256-checked (at most about 7 MB through the
+fleet).
 
 **FileFetch (#180): a machine pulls a file itself.** A session without `remoteos-call` copies a
 file onto a machine without base64: publish it at an https URL (for example `airuleset.py share`)

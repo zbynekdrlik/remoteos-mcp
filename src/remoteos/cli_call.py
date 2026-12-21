@@ -732,9 +732,13 @@ def _unexpected_text(exc: BaseException, machine: Machine | None) -> str:
     return _scrub(text, machine) if machine is not None else text
 
 
-if __name__ == "__main__":
-    main()
-
-
 # put and get live in cli_transfer (#180); imported last, it reads this module's names at call time
 from remoteos.cli_transfer import run_get, run_put  # noqa: E402
+
+if __name__ == "__main__":
+    # `python -m remoteos.cli_call` runs this file as __main__, a second module next to the
+    # imported remoteos.cli_call that cli_transfer uses: its CallFailed would be another class, and
+    # main's `except CallFailed` would miss a put/get failure. Run the imported module's main.
+    from remoteos.cli_call import main as _imported_main
+
+    _imported_main()

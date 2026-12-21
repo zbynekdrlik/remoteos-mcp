@@ -30,6 +30,7 @@ import base64
 import hashlib
 import logging
 import os
+import stat
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -51,17 +52,23 @@ def _say(text: str) -> None:
 
 
 class _Progress:
-    """How far a transfer is: the retry count starts again when this moved forward."""
+    """How far a transfer is (for the log) and how many chunks went through: the retry count
+    starts again when a chunk went through since the last failure, also after a restart from zero."""
 
     def __init__(self) -> None:
-        self.offset = -1
+        self.offset = 0
+        self.moves = 0
+
+    def moved(self, offset: int) -> None:
+        self.offset = offset
+        self.moves += 1
 
 
 def _with_retries(label: str, progress: _Progress, attempt: Callable[[], None]) -> None:
     """Run *attempt* until it returns; a retryable failure waits and tries again (bounded)."""
     c = _c()
     failures = 0
-    seen = progress.offset
+    seen = progress.moves
     while True:
         try:
             attempt()
@@ -69,8 +76,8 @@ def _with_retries(label: str, progress: _Progress, attempt: Callable[[], None]) 
         except c.CallFailed as exc:
             if not exc.retryable:
                 raise
-            if progress.offset > seen:
-                failures, seen = 0, progress.offset
+            if progress.moves > seen:
+                failures, seen = 0, progress.moves
             failures += 1
             if failures >= c.TRANSFER_ATTEMPTS:
                 log.info("%s gave up after %d tries in a row", label, failures)
@@ -138,12 +145,17 @@ def _upload_chunk(machine, path: str, chunk: bytes, wait_s: float, target: str |
 
 
 def _put_offset(machine, local: Path, local_size: int, part: str, wait_s: float) -> int:
-    """Where the part on the machine lets this put continue: its size if it is this file's prefix, else 0."""
+    """Where the part on the machine lets this put continue: its size if it is this file's prefix, else 0.
+
+    Only a whole number of chunks: a put leaves nothing else, and a small part someone else planted
+    in a shared folder (one guessable byte would match) must be replaced, never appended to with
+    the rest of a private file."""
     found = _hash(machine, part, wait_s, "put")
     if found is None:
         return 0
     sha256, size = found
-    if size == 0 or size > local_size or _local_digest(local, size)[0] != sha256:
+    chunk = _c().PUT_CHUNK_BYTES
+    if size == 0 or size % chunk or size > local_size or _local_digest(local, size)[0] != sha256:
         return 0
     return size
 
@@ -158,7 +170,7 @@ def _upload_from(machine, local: Path, remote: str, part: str, offset: int, wait
             while (chunk := source.read(c.PUT_CHUNK_BYTES)) or not append:
                 _upload_chunk(machine, part, chunk, wait_s, None if append else remote)
                 offset += len(chunk)
-                progress.offset = offset
+                progress.moved(offset)
                 append = True
     except OSError as exc:
         raise c.CallFailed(c.EXIT_NO_CALL, f"cannot read {local}: {exc.strerror}") from None
@@ -174,13 +186,14 @@ def run_put(machine, local: Path, remote: str, wait_s: float) -> int:
     sent_sha256, sent_size = _local_digest(local)  # also: a missing local file makes no call
     progress = _Progress()
     first = [True]
+    tried: list = []
 
     def attempt() -> None:
         offset = _put_offset(machine, local, sent_size, part, wait_s)
         if offset and first[0]:
             _say(f"put: resuming at {offset} of {sent_size} bytes ({part})")
         first[0] = False
-        progress.offset = max(progress.offset, offset)
+        progress.offset = offset
         _upload_from(machine, local, remote, part, offset, wait_s, progress)
 
     _with_retries("put", progress, attempt)
@@ -193,10 +206,21 @@ def run_put(machine, local: Path, remote: str, wait_s: float) -> int:
         raise c.CallFailed(c.EXIT_TOOL_ERROR, f"put: size mismatch, sent {sent_size} bytes, {part} has {size}")
     if sha256 != sent_sha256:
         raise c.CallFailed(c.EXIT_TOOL_ERROR, f"put: sha256 mismatch on {part}, {remote} is untouched")
+    _with_retries("put", progress, lambda: _rename(machine, part, remote, sent_sha256, wait_s, tried))
+    return 0
+
+
+def _rename(machine, part: str, remote: str, sha256: str, wait_s: float, tried: list) -> None:
+    """FileRename the part over *remote*. A retry first checks whether the lost try did it."""
+    c = _c()
+    if tried and _hash(machine, part, wait_s, "put") is None:
+        done = _hash(machine, remote, wait_s, "put")
+        if done is not None and done[0] == sha256:
+            return
+    tried.append(True)
     result = c._run(machine, "FileRename", {"path": part, "new_path": remote}, wait_s)
     if result.is_error:
         raise c._tool_failed(result)
-    return 0
 
 
 # -- get ------------------------------------------------------------------------------------------
@@ -238,28 +262,54 @@ def _read_range(machine, remote: str, offset: int, length: int, wait_s: float) -
     return data
 
 
-def _download_into(machine, remote: str, part: Path, size: int, wait_s: float, progress) -> None:
+def _open_part(part: Path, mode: int | None) -> int:
+    """The get's part, for appending: never through a symlink, only a regular file of our own.
+
+    Over an existing file it starts with that file's permissions (plus owner write), so a private
+    file's new content never sits in a world-readable part; a new file gets ``0o666`` minus the
+    umask, as ``write_atomically`` does."""
+    c = _c()
+    flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(part, flags, (mode | stat.S_IWUSR) if mode is not None else 0o666)
+    except OSError as exc:
+        raise c.CallFailed(c.EXIT_NO_CALL, f"cannot write {part}: {exc.strerror}") from None
+    info = os.fstat(fd)
+    foreign = hasattr(os, "geteuid") and info.st_uid != os.geteuid()
+    if not stat.S_ISREG(info.st_mode) or foreign:
+        os.close(fd)
+        raise c.CallFailed(c.EXIT_NO_CALL, f"refusing {part}: not a regular file of this account")
+    if mode is not None and hasattr(os, "fchmod"):
+        os.fchmod(fd, mode | stat.S_IWUSR)
+    return fd
+
+
+def _download_into(machine, remote: str, part: Path, mode, size: int, wait_s: float, progress) -> None:
     """Append the rest of *remote* to *part*, from the part's own size; each range is on disk at once."""
     c = _c()
-    fd = os.open(part, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o666)
-    with os.fdopen(fd, "ab") as handle:
+    with os.fdopen(_open_part(part, mode), "ab") as handle:
         offset = handle.seek(0, os.SEEK_END)
-        progress.offset = max(progress.offset, offset)
+        progress.offset = offset
         while offset < size:
             data = _read_range(machine, remote, offset, min(c.GET_CHUNK_BYTES, size - offset), wait_s)
             handle.write(data)
             handle.flush()
             offset += len(data)
-            progress.offset = offset
+            progress.moved(offset)
 
 
-def _whole_file_get(machine, remote: str, local: Path, wait_s: float) -> int:
-    """An older machine: one FileDownload of the whole file, as before #180."""
+def _whole_file_get(machine, remote: str, local: Path, sha256: str, wait_s: float) -> int:
+    """An older machine: one FileDownload of the whole file, as before #180, now sha256-checked."""
     c = _c()
     result = c._run(machine, "FileDownload", {"path": remote}, wait_s)
     if result.is_error:
         raise c._tool_failed(result)
-    c.write_atomically(local, _decode_download(c.result_text(result), "get"))
+    data = _decode_download(c.result_text(result), "get")
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise c.CallFailed(
+            c.EXIT_TOOL_ERROR, f"get: sha256 mismatch, {remote} changed during the get? {local} is untouched"
+        )
+    c.write_atomically(local, data)
     return 0
 
 
@@ -268,38 +318,45 @@ def run_get(machine, remote: str, local: Path, wait_s: float) -> int:
     c = _c()
     target, mode = c.write_target(local)
     part = target.parent / (target.name + c.PUT_SUFFIX)
-    progress = _Progress()
     found: list = []
-    _with_retries("get", progress, lambda: found.append(_hash(machine, remote, wait_s, "get")))
+    _with_retries("get", _Progress(), lambda: found.append(_hash(machine, remote, wait_s, "get")))
     if found[-1] is None:
         raise c.CallFailed(c.EXIT_TOOL_ERROR, f"{_NOT_FOUND}{remote}")
     sha256, size = found[-1]
     for _round in range(2):
+        progress = _Progress()
         try:
-            have = part.stat().st_size
+            have = part.stat().st_size if not part.is_symlink() else 0
+            if have > size:
+                part.unlink()
+                have = 0
         except FileNotFoundError:
             have = 0
         except OSError as exc:
             raise c.CallFailed(c.EXIT_NO_CALL, f"cannot write {local}: {exc.strerror}") from None
-        if have > size:
-            part.unlink()
-            have = 0
         if have:
             _say(f"get: resuming at {have} of {size} bytes ({part})")
         try:
-            _with_retries("get", progress, lambda: _download_into(machine, remote, part, size, wait_s, progress))
+            _with_retries("get", progress, lambda: _download_into(machine, remote, part, mode, size, wait_s, progress))
         except _NoRanges:
-            part.unlink(missing_ok=True)
-            return _whole_file_get(machine, remote, local, wait_s)
+            _unlink(part, local)
+            return _whole_file_get(machine, remote, local, sha256, wait_s)
         except OSError as exc:
             raise c.CallFailed(c.EXIT_NO_CALL, f"cannot write {local}: {exc.strerror}") from None
         if _local_digest(part)[0] == sha256:
             c.move_into_place(part, target, mode, local)
             return 0
-        part.unlink(missing_ok=True)
+        _unlink(part, local)
         if not have:
             break
         _say("get: the resumed part did not match the file's sha256; reading it again from the start")
-    raise c.CallFailed(
-        c.EXIT_TOOL_ERROR, f"get: sha256 mismatch, {remote} changed during the get? {local} is untouched"
-    )
+    mismatch = f"get: sha256 mismatch, {remote} changed during the get? {local} is untouched"
+    raise c.CallFailed(c.EXIT_TOOL_ERROR, mismatch)
+
+
+def _unlink(part: Path, local: Path) -> None:
+    c = _c()
+    try:
+        part.unlink(missing_ok=True)
+    except OSError as exc:
+        raise c.CallFailed(c.EXIT_NO_CALL, f"cannot write {local}: {exc.strerror}") from None
