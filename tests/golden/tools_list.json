@@ -1739,12 +1739,22 @@
    "readOnlyHint": true,
    "title": "FileDownload"
   },
-  "description": "Download a file as base64-encoded content. Use for binary files.",
+  "description": "Download a file, or a range of it, as base64-encoded content. Use for binary files.\n\nTo copy a whole file, run ``remoteos-call --project <p> <machine> get <remote> <local>`` in a\nshell instead: it reads in ranges, retries, resumes and checks the sha256 (#180).",
   "execution": null,
   "icons": null,
   "inputSchema": {
    "additionalProperties": false,
    "properties": {
+    "length": {
+     "default": 0,
+     "description": "Bytes to read from there (0 = to the end). Fewer come back only at the end of the file.",
+     "type": "integer"
+    },
+    "offset": {
+     "default": 0,
+     "description": "Byte offset to start at (0 = the start).",
+     "type": "integer"
+    },
     "path": {
      "description": "File path to download.",
      "type": "string"
