@@ -1188,8 +1188,21 @@ is written through, a target the account may not write is refused, and the `.par
 target's filesystem. `put` needs remoteos-mcp 0.7.0.dev43 or later (an older server: exit
 125, nothing written). `--timeout` is the wait of each call, not of the whole `put`. `get` checks the byte count FileDownload declared, then writes the local file like `cp` (through a
 symlink, an existing file keeps its mode, a new one gets `0666 & ~umask`), but through a fsynced
-temp file in the same directory, so never a half-written file. A `get` reply may be up to
-256 MiB of base64 (about 190 MB of file). `--timeout` is how long the client waits (default 300 s).
+temp file in the same directory, so never a half-written file. `--timeout` is how long the client waits
+for each call (default 300 s).
+
+**A bad line (#180, 0.7.0.dev86).** Both directions survive a dropped connection and resume after a
+killed run. `put` first asks FileHash of `<remote>.part` and continues from its size when it equals
+the sha256 of the same local prefix (anything else starts from zero). `get` asks FileHash of the
+remote file, reads it in 4 MB ranges (`FileDownload(path, offset, length)`) into `<local>.part`
+and continues from that part's size; a resumed part whose final sha256 does not match is dropped
+and read once more from the start. A call that got no reply for a transport reason (timeout,
+closed connection, connect error, HTTP 5xx, the fleet's "unreachable") is tried again after 1, 2,
+4, 8 and 16 s, each try starting from what is really on the other side, so a chunk that landed
+is never sent twice; six failures in a row without progress end the run (exit 126). A refusal
+(401/403/404/413) or a tool error is never retried. Each retry and resume prints one stderr line.
+A get no longer has a size limit through the fleet; a box older than 0.7.0.dev86 has no ranges,
+so `get` reads the whole file in one reply there, as before (at most about 7 MB through the fleet).
 
 **FileFetch (#180): a machine pulls a file itself.** A session without `remoteos-call` copies a
 file onto a machine without base64: publish it at an https URL (for example `airuleset.py share`)

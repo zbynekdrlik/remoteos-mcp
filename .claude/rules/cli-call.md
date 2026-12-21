@@ -1,7 +1,10 @@
 ---
 paths:
   - "src/remoteos/cli_call.py"
+  - "src/remoteos/cli_transfer.py"
   - "tests/test_cli_call.py"
+  - "tests/test_cli_transfer.py"
+  - "tests/test_cli_put_and_shell_fields.py"
 ---
 
 # `remoteos-call`, the script client (#70) — gotchas
@@ -29,7 +32,8 @@ paths:
   (`fleet._refusal` / `_session`): `_fleet_refusal` turns it into 126 like a 403/404/503 on the
   machine url; the machine's own errors stay 125. `--list` asks `ListMachines` only when the config
   has no machine entries (fleet_only), so a normal config lists offline. A fleet reply is capped
-  at 20 MB (`fleet._ReplyBudget`): a big `get` needs a machine entry.
+  at 20 MB (`fleet._ReplyBudget`): `get` reads 4 MB ranges (#180), so only an old box's
+  whole-file get meets it.
 - **The task manager prefixes `[task:<id>] ` to the FIRST TEXT block** (`taskmanager.wrap_sync_tool`),
   success and error alike — not always the first block (Snapshot: image first), and a reply
   without text gets a prefix-only text block in front. `result_text` strips it ONCE there and drops
@@ -67,6 +71,19 @@ paths:
   anything (`unexpected_keyword_argument`, named in one line). Each call is its own `_run` (session), so
   `--timeout` is per call, and a test can cut a real put at the network boundary. `_run` per chunk
   costs a handshake each: nothing next to the chunk itself.
+- **Retry + resume (#180, `cli_transfer.py`; `cli_call` re-exports `run_put`/`run_get` at its END
+  and `cli_transfer` imports `cli_call` lazily, so never import `cli_call` at `cli_transfer`'s top):**
+  one rule, continue from what is really there. put: `FileHash(<remote>.part)` = the offset only when
+  it equals the sha256 of the same local prefix; get: the size of `<local>.part` (next to the
+  realpath target), and a resumed part that fails the final sha256 is dropped and read once more.
+  Every retry starts with that resync: a blind retry appends a chunk twice when only the REPLY was
+  lost (tested: `Cut(after=True)`). `CallFailed.retryable` is set where the reason is classified
+  (`_transport_failure`: no status or >= 500; `_fleet_refusal`: "is unreachable through the gateway");
+  a hand-made `CallFailed(126, ...)` is NOT retryable (the kill tests rely on it). Constants are read
+  from `cli_call` at call time (`PUT_CHUNK_BYTES`, `GET_CHUNK_BYTES`, `TRANSFER_ATTEMPTS`,
+  `RETRY_BACKOFF_S`), so tests patch them there. Every put / get now asks FileHash FIRST: a
+  fake-reply test queues a `File not found: /r.part` (put) or the file's hash (get) before the rest.
+  A box without `FileDownload(offset, length)` (`unexpected_keyword_argument`) gets the whole-file get.
 - **The MCP SDK hides HTTP statuses.** A non-2xx answer to a request becomes a JSON-RPC error
   "Server returned an error response" (mcp `client/streamable_http.py`). So the CLI builds the
   httpx client itself (`httpx_client_factory`) with a response hook (`_HttpErrors`) that records
