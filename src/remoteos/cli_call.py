@@ -41,8 +41,6 @@ command that itself exits 125 or 126 prints no such line.
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import json
 import logging
 import os
@@ -93,6 +91,13 @@ CONNECT_TIMEOUT_S = 30.0
 # One FileUpload call of a put: 2.5 MB is 3.34 MB of base64, under a machine's 4 MiB per request.
 PUT_CHUNK_BYTES = 2_500_000
 PUT_SUFFIX = ".part"
+# One ranged FileDownload of a get (#180): 4 MB is ~5.3 MB of base64, twice in a reply (text and
+# structured content), under the fleet server's 20 MB per reply.
+GET_CHUNK_BYTES = 4_000_000
+# A transfer call that failed for a transport reason is retried this many times in a row (#180);
+# the count starts again once the transfer moved forward. The waits between them, in seconds:
+TRANSFER_ATTEMPTS = 6
+RETRY_BACKOFF_S = (1, 2, 4, 8, 16)
 # Libraries whose loggers the CLI silences: their DEBUG lines carry tool arguments and replies,
 # and any line they print would land in the remote command's stderr stream.
 _LIBRARY_LOGGERS = ("fastmcp", "mcp", "httpx2", "httpcore2")
@@ -101,10 +106,12 @@ _LIBRARY_LOGGERS = ("fastmcp", "mcp", "httpx2", "httpcore2")
 class CallFailed(Exception):
     """A failure with its exit code and ONE line for stderr (never the token)."""
 
-    def __init__(self, code: int, message: str):
+    def __init__(self, code: int, message: str, retryable: bool = False):
         super().__init__(message)
         self.code = code
         self.message = message
+        # no tool result for a transport reason (a bad line): a put/get may try that call again
+        self.retryable = retryable
 
 
 # -- the config ----------------------------------------------------------------------------
@@ -356,7 +363,11 @@ def _transport_failure(exc: BaseException, machine: Machine, status: int | None 
     else:
         detail = str(leaf).splitlines()[0] if str(leaf) else ""
         reason = f"{type(leaf).__name__}: {detail}" if detail else type(leaf).__name__
-    return CallFailed(EXIT_NO_CALL, _scrub(f"{machine.name}: {reason} ({_display_url(machine.url)})", machine))
+    # a refusal (401/403/404/413) stays refused; anything else that left no result may pass next time
+    retryable = status is None or status >= 500
+    return CallFailed(
+        EXIT_NO_CALL, _scrub(f"{machine.name}: {reason} ({_display_url(machine.url)})", machine), retryable
+    )
 
 
 def _protocol_failure(exc: BaseException, machine: Machine) -> CallFailed | None:
@@ -460,7 +471,9 @@ def _fleet_refusal(result, machine: Machine) -> CallFailed | None:
         return None
     text = result_text(result)
     if text == "Unauthorized" or text.startswith(f"Machine {machine.name!r}"):
-        return CallFailed(EXIT_NO_CALL, f"{machine.name} (through fleet): {text}")
+        # the gateway's 503 text (gateway/unreachable.py): the box may answer the next try
+        unreachable = " is unreachable through the gateway" in text
+        return CallFailed(EXIT_NO_CALL, f"{machine.name} (through fleet): {text}", retryable=unreachable)
     return None
 
 
@@ -512,85 +525,6 @@ def run_shell(machine: Machine, command: str, timeout: int, cwd: str | None) -> 
     return code
 
 
-def _upload_chunk(machine: Machine, path: str, chunk: bytes, wait_s: float, target: str | None) -> None:
-    """The first chunk names the *target*, so the part starts with its permissions; the rest append."""
-    arguments: dict = {"path": path, "data_base64": base64.b64encode(chunk).decode(), "append": target is None}
-    if target is not None:
-        arguments["permissions_from"] = target
-    result = _run(machine, "FileUpload", arguments, wait_s)
-    if result.is_error:
-        if "unexpected_keyword_argument" in result_text(result):  # refused before anything was written
-            raise CallFailed(EXIT_TOOL_ERROR, f"put: {machine.name} runs a server older than 0.7.0.dev43: upgrade it")
-        raise _tool_failed(result)
-    reply = result_text(result)
-    match = _UPLOAD_RE.match(reply)
-    if not match:
-        raise CallFailed(EXIT_TOOL_ERROR, f"put: unexpected FileUpload reply: {reply[:200]}")
-    written = int(match.group(1))
-    if written != len(chunk):
-        raise CallFailed(EXIT_TOOL_ERROR, f"put: size mismatch, sent {len(chunk)} bytes, remote wrote {written}")
-
-
-def _upload(machine: Machine, local: Path, remote: str, part: str, wait_s: float) -> tuple[str, int]:
-    """Send *local* to *part* in chunks; returns the sha256 and size of what was sent."""
-    digest = hashlib.sha256()
-    size = 0
-    append = False  # the first chunk replaces a leftover .part, and an empty file still gets one
-    try:
-        with local.open("rb") as source:
-            while (chunk := source.read(PUT_CHUNK_BYTES)) or not append:
-                _upload_chunk(machine, part, chunk, wait_s, None if append else remote)
-                digest.update(chunk)
-                size += len(chunk)
-                append = True
-    except OSError as exc:
-        raise CallFailed(EXIT_NO_CALL, f"cannot read {local}: {exc.strerror}") from None
-    return digest.hexdigest(), size
-
-
-def run_put(machine: Machine, local: Path, remote: str, wait_s: float) -> int:
-    """Upload to ``<remote>.part``, check its size and sha256, then rename it over *remote*.
-
-    Any failure leaves *remote* as it was. A leftover ``.part`` is replaced by the next put.
-    """
-    part = remote + PUT_SUFFIX
-    sent_sha256, sent_size = _upload(machine, local, remote, part, wait_s)
-    result = _run(machine, "FileHash", {"path": part}, wait_s)
-    if result.is_error:
-        raise _tool_failed(result)
-    reply = result_text(result)
-    match = _HASH_RE.match(reply)
-    if not match:
-        raise CallFailed(EXIT_TOOL_ERROR, f"put: unexpected FileHash reply: {reply[:200]}")
-    if int(match.group(2)) != sent_size:
-        raise CallFailed(EXIT_TOOL_ERROR, f"put: size mismatch, sent {sent_size} bytes, {part} has {match.group(2)}")
-    if match.group(1) != sent_sha256:
-        raise CallFailed(EXIT_TOOL_ERROR, f"put: sha256 mismatch on {part}, {remote} is untouched")
-    result = _run(machine, "FileRename", {"path": part, "new_path": remote}, wait_s)
-    if result.is_error:
-        raise _tool_failed(result)
-    return 0
-
-
-def run_get(machine: Machine, remote: str, local: Path, wait_s: float) -> int:
-    result = _run(machine, "FileDownload", {"path": remote}, wait_s)
-    if result.is_error:
-        raise _tool_failed(result)
-    reply = result_text(result)
-    match = _DOWNLOAD_RE.match(reply)
-    if not match:
-        raise CallFailed(EXIT_TOOL_ERROR, f"get: unexpected FileDownload reply: {reply[:200]}")
-    declared = int(match.group(1))
-    try:
-        data = base64.b64decode(reply[match.end() :], validate=True)
-    except ValueError as exc:
-        raise CallFailed(EXIT_TOOL_ERROR, f"get: the FileDownload reply is not valid base64 ({exc})") from None
-    if len(data) != declared:
-        raise CallFailed(EXIT_TOOL_ERROR, f"get: size mismatch, remote sent {declared} bytes, received {len(data)}")
-    write_atomically(local, data)
-    return 0
-
-
 def _fsync_directory(directory: Path) -> None:
     """Make the rename durable. A directory that cannot be opened or synced is logged, not fatal:
     the file itself is complete and in place."""
@@ -614,15 +548,7 @@ def write_atomically(path: Path, data: bytes) -> None:
     to a fsynced temp file in the same directory, renamed over the target, and the directory is
     fsynced.
     """
-    try:
-        mode = os.stat(path).st_mode & 0o7777  # follows a symlink in the kernel, with its checks
-    except FileNotFoundError:
-        if path.is_symlink():
-            raise CallFailed(EXIT_NO_CALL, f"not writing through dangling symlink {path}") from None
-        mode = None
-    except OSError as exc:
-        raise CallFailed(EXIT_NO_CALL, f"cannot write {path}: {exc.strerror}") from None
-    target = Path(os.path.realpath(path))
+    target, mode = write_target(path)
     # a long name stays under NAME_MAX (255) with the temp file's 18 extra characters
     tmp = target.parent / f".{target.name[:200]}.{secrets.token_hex(6)}.part"
     try:
@@ -632,14 +558,36 @@ def write_atomically(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
-            handle.flush()
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        raise CallFailed(EXIT_NO_CALL, f"cannot write {path}: {exc.strerror}") from None
+    move_into_place(tmp, target, mode, path)
+
+
+def write_target(path: Path) -> tuple[Path, int | None]:
+    """The real file *path* names and its mode (None for a new file), with ``cp``'s checks."""
+    try:
+        mode = os.stat(path).st_mode & 0o7777  # follows a symlink in the kernel, with its checks
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise CallFailed(EXIT_NO_CALL, f"not writing through dangling symlink {path}") from None
+        mode = None
+    except OSError as exc:
+        raise CallFailed(EXIT_NO_CALL, f"cannot write {path}: {exc.strerror}") from None
+    return Path(os.path.realpath(path)), mode
+
+
+def move_into_place(tmp: Path, target: Path, mode: int | None, shown: Path) -> None:
+    """fsync *tmp*, give it the old file's *mode*, rename it over *target*, fsync the directory."""
+    try:
+        with tmp.open("r+b") as handle:
             os.fsync(handle.fileno())
         if mode is not None:
             os.chmod(tmp, mode)
         os.replace(tmp, target)
     except OSError as exc:
         tmp.unlink(missing_ok=True)
-        raise CallFailed(EXIT_NO_CALL, f"cannot write {path}: {exc.strerror}") from None
+        raise CallFailed(EXIT_NO_CALL, f"cannot write {shown}: {exc.strerror}") from None
     _fsync_directory(target.parent)
 
 
@@ -784,5 +732,13 @@ def _unexpected_text(exc: BaseException, machine: Machine | None) -> str:
     return _scrub(text, machine) if machine is not None else text
 
 
+# put and get live in cli_transfer (#180); imported last, it reads this module's names at call time
+from remoteos.cli_transfer import run_get, run_put  # noqa: E402
+
 if __name__ == "__main__":
-    main()
+    # `python -m remoteos.cli_call` runs this file as __main__, a second module next to the
+    # imported remoteos.cli_call that cli_transfer uses: its CallFailed would be another class, and
+    # main's `except CallFailed` would miss a put/get failure. Run the imported module's main.
+    from remoteos.cli_call import main as _imported_main
+
+    _imported_main()

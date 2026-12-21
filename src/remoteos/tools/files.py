@@ -165,16 +165,26 @@ def FileSearch(pattern: str, path: str = ".", recursive: bool | str = True, limi
     )
 )
 @reports_errors
-def FileDownload(path: str) -> str:
-    """Download a file as base64-encoded content. Use for binary files.
+def FileDownload(path: str, offset: int = 0, length: int = 0) -> str:
+    """Download a file, or a range of it, as base64-encoded content. Use for binary files.
+
+    To copy a whole file, run ``remoteos-call --project <p> <machine> get <remote> <local>`` in a
+    shell instead: it reads in ranges, retries, resumes and checks the sha256 (#180).
 
     Args:
         path: File path to download.
+        offset: Byte offset to start at (0 = the start).
+        length: Bytes to read from there (0 = to the end). Fewer come back only at the end of the file.
     """
+    if offset < 0 or length < 0:
+        raise ValueError("offset and length must be 0 or more")
     p = Path(path)
     if not p.exists():
         raise failure(f"File not found: {path}")
-    data = p.read_bytes()
+    with p.open("rb") as handle:
+        handle.seek(offset)
+        data = handle.read(length) if length else handle.read()
+    log.info("FileDownload read %d bytes at offset %d", len(data), offset)  # never the path (#31)
     b64 = base64.b64encode(data).decode()
     return f"base64:{len(data)}bytes:{b64}"
 
