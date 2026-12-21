@@ -124,6 +124,22 @@ def test_tools_are_exactly_the_three_and_never_change(stack):
     assert asyncio.run(go()) == ["Call", "ListMachines", "MachineTools"]
 
 
+def test_the_fleet_tells_a_session_how_to_copy_a_file(stack):
+    """#180: a session spent an hour base64-encoding a 200 KB file into FileUpload by hand. The
+    instructions and the Call description name the one command that does it."""
+
+    async def go():
+        async with stack.client() as client:
+            tools = {t.name: t for t in await client.list_tools()}
+            return client.initialize_result.instructions, tools["Call"].description
+
+    instructions, call = asyncio.run(go())
+    for text in (instructions, call):
+        assert "remoteos-call --project <p> <machine> put <local> <remote>" in text
+        assert "get <remote> <local>" in text
+        assert "base64" in text
+
+
 def test_list_machines_reports_os_version_and_reachability(stack):
     async def go():
         async with stack.client() as client:

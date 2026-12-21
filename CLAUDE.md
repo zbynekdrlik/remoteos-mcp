@@ -32,7 +32,7 @@ Package: `remoteos-mcp` (forked from dddabtc/winremote-mcp, MIT). GitHub: zbynek
 | Tool failures as MCP errors (`ToolError`, `@reports_errors`, `[task:<id>]`), desktop `diagnose()` preflight (locked / secure desktop / session 0 / macOS permissions) | `.claude/rules/tool-errors.md` (auto-loads on its `paths:`) + README "Tool errors and desktop diagnoses" |
 | UI elements: `ElementTree` / `ClickElement` / `TypeElement`, the `uiautomation` worker thread (COM apartment, restart on a hang), refs, the pure walk | `.claude/rules/uia.md` (auto-loads on its `paths:`) + README "UI elements instead of pixels" |
 | Starting a child and decoding its output: the PowerShell console trampoline (`powershell_argv`), `run_child` + the timeout tree kill, `decode_output` (per-line OEM fallback), its own console, Ping's OEM read, the Windows system language, the real-PowerShell `tests_windows` job | `.claude/rules/child-output.md` (auto-loads on its `paths:`) + README "Console output on Windows" |
-| Security boundaries: caller values into PowerShell (`ps_literal`) / AppleScript, toast text via env, Scrape cap + redirects + private block, bind guard, OAuth, TOML booleans, pip-audit slices | `.claude/rules/security.md` (auto-loads on its `paths:`) + README "Security" |
+| Security boundaries: caller values into PowerShell (`ps_literal`) / AppleScript, toast text via env, Scrape cap + redirects + private block, FileFetch (https, public redirects, `.fetch.part`, read1), bind guard, OAuth, TOML booleans, pip-audit slices | `.claude/rules/security.md` (auto-loads on its `paths:`) + README "Security" |
 | Which MCP server belongs to which project | memory: `reference_mcp_project_mapping.md` |
 | SSH credentials for managed machines | memory: `reference_ssh_credentials.md` |
 

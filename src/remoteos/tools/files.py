@@ -6,6 +6,7 @@ import base64
 from datetime import datetime
 from pathlib import Path
 
+from remoteos import file_fetch
 from remoteos.app import ToolAnnotations, _tobool, log, mcp
 from remoteos.errors import failure, reports_errors
 from remoteos.file_transfer import hash_file, replace_file, start_file_like
@@ -194,6 +195,10 @@ _B64_WHITESPACE = str.maketrans("", "", " \t\r\n")  # line-wrapped base64 (e.g. 
 def FileUpload(path: str, data_base64: str, append: bool = False, permissions_from: str = "") -> str:
     """Upload a file from base64-encoded content. Use for binary files.
 
+    To copy a whole file, do not base64-encode it by hand: run
+    ``remoteos-call --project <p> <machine> put <local> <remote>`` (or ``get <remote> <local>``) in
+    a shell, or let the machine pull an https URL with FileFetch.
+
     Over HTTP one request carries at most 4 MiB, so one call carries about 3 MB of file. Send a
     larger file in pieces: ``append=False`` first, then ``append=True``, ideally to a temporary
     name, checked with FileHash and moved into place with FileRename (``remoteos-call put`` does
@@ -277,3 +282,29 @@ def FileRename(path: str, new_path: str) -> str:
     replace_file(p, new_path)
     log.info("FileRename replaced a file")  # never the paths (#31)
     return f"Renamed {path} to {new_path}"
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="FileFetch",
+        destructiveHint=True,
+        openWorldHint=True,
+    )
+)
+@reports_errors
+def FileFetch(url: str, path: str, sha256: str, timeout: int = file_fetch.FETCH_DEFAULT_TIMEOUT_S) -> str:
+    """Download an https URL into a file on this machine, checked against its SHA-256.
+
+    The way to put a file of any size here without base64: publish it at an https URL (for example
+    ``airuleset.py share``) and pass its sha256. The body goes to ``<path>.fetch.part``; only a matching
+    sha256 moves it over ``path``, so a failed or wrong download never touches ``path``.
+    https only (also for redirects); a redirect must lead to a public address; at most 512 MiB.
+
+    Args:
+        url: The https:// URL of the file.
+        path: Destination file path (its folder is created).
+        sha256: The file's SHA-256, 64 hex characters. Required.
+        timeout: Seconds the whole download may take, 1 to 3600 (default 300).
+    """
+    digest, size = file_fetch.fetch(url, path, sha256, timeout)
+    return f"Fetched {size} bytes to {path} (sha256:{digest})"

@@ -1783,7 +1783,7 @@
    "readOnlyHint": null,
    "title": "FileUpload"
   },
-  "description": "Upload a file from base64-encoded content. Use for binary files.\n\nOver HTTP one request carries at most 4 MiB, so one call carries about 3 MB of file. Send a\nlarger file in pieces: ``append=False`` first, then ``append=True``, ideally to a temporary\nname, checked with FileHash and moved into place with FileRename (``remoteos-call put`` does\nexactly that).",
+  "description": "Upload a file from base64-encoded content. Use for binary files.\n\nTo copy a whole file, do not base64-encode it by hand: run\n``remoteos-call --project <p> <machine> put <local> <remote>`` (or ``get <remote> <local>``) in\na shell, or let the machine pull an https URL with FileFetch.\n\nOver HTTP one request carries at most 4 MiB, so one call carries about 3 MB of file. Send a\nlarger file in pieces: ``append=False`` first, then ``append=True``, ideally to a temporary\nname, checked with FileHash and moved into place with FileRename (``remoteos-call put`` does\nexactly that).",
   "execution": null,
   "icons": null,
   "inputSchema": {
@@ -1921,6 +1921,65 @@
    "x-fastmcp-wrap-result": true
   },
   "title": "FileRename"
+ },
+ {
+  "_meta": {
+   "fastmcp": {
+    "tags": []
+   }
+  },
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": null,
+   "openWorldHint": true,
+   "readOnlyHint": null,
+   "title": "FileFetch"
+  },
+  "description": "Download an https URL into a file on this machine, checked against its SHA-256.\n\nThe way to put a file of any size here without base64: publish it at an https URL (for example\n``airuleset.py share``) and pass its sha256. The body goes to ``<path>.fetch.part``; only a matching\nsha256 moves it over ``path``, so a failed or wrong download never touches ``path``.\nhttps only (also for redirects); a redirect must lead to a public address; at most 512 MiB.",
+  "execution": null,
+  "icons": null,
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "Destination file path (its folder is created).",
+     "type": "string"
+    },
+    "sha256": {
+     "description": "The file's SHA-256, 64 hex characters. Required.",
+     "type": "string"
+    },
+    "timeout": {
+     "default": 300,
+     "description": "Seconds the whole download may take, 1 to 3600 (default 300).",
+     "type": "integer"
+    },
+    "url": {
+     "description": "The https:// URL of the file.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "url",
+    "path",
+    "sha256"
+   ],
+   "type": "object"
+  },
+  "name": "FileFetch",
+  "outputSchema": {
+   "properties": {
+    "result": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "result"
+   ],
+   "type": "object",
+   "x-fastmcp-wrap-result": true
+  },
+  "title": "FileFetch"
  },
  {
   "_meta": {

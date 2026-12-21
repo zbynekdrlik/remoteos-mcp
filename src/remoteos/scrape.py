@@ -48,8 +48,13 @@ def _is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-def refuse_private(url: str) -> None:
-    """Raise ``ValueError`` unless every address ``url``'s host resolves to is public."""
+_BLOCK_PRIVATE_REFUSAL = "refusing a private or local address (--scrape-block-private is on)"
+
+
+def refuse_private(url: str, refusal: str = _BLOCK_PRIVATE_REFUSAL, tool: str = "Scrape") -> None:
+    """Raise ``ValueError(refusal)`` unless every address ``url``'s host resolves to is public.
+
+    FileFetch (#180) shares it for its redirects, with its own text and log name."""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname
     if not host:
@@ -61,36 +66,57 @@ def refuse_private(url: str) -> None:
         raise ValueError(f"cannot resolve the host: {e}") from None
     addresses = {info[4][0] for info in infos}
     if not addresses or not all(_is_public(a) for a in addresses):
-        log.info("Scrape refused a private or local address (%d address(es) checked)", len(addresses))
-        raise ValueError("refusing a private or local address (--scrape-block-private is on)")
+        log.info("%s refused a private or local address (%d address(es) checked)", tool, len(addresses))
+        raise ValueError(refusal)
 
 
-def _check_scheme(url: str) -> None:
-    if urllib.parse.urlsplit(url).scheme.lower() not in _SCHEMES:
-        raise ValueError("only http:// and https:// URLs can be scraped")
+_SCHEME_REFUSAL = "only http:// and https:// URLs can be scraped"
+
+
+def _check_scheme(url: str, schemes: tuple[str, ...] = _SCHEMES, refusal: str = _SCHEME_REFUSAL) -> None:
+    if urllib.parse.urlsplit(url).scheme.lower() not in schemes:
+        raise ValueError(refusal)
 
 
 class _RefusePrivateRedirects(urllib.request.HTTPRedirectHandler):
-    """Re-check every redirect target: scheme, and the private-address policy when it is on."""
+    """Re-check every redirect target: scheme, and the private-address policy when it is on.
 
-    def __init__(self, block_private: bool = True) -> None:
+    FileFetch (#180) uses it with https only, the policy always on and its own texts."""
+
+    def __init__(
+        self,
+        block_private: bool = True,
+        schemes: tuple[str, ...] = _SCHEMES,
+        scheme_refusal: str = _SCHEME_REFUSAL,
+        private_refusal: str = _BLOCK_PRIVATE_REFUSAL,
+        tool: str = "Scrape",
+    ) -> None:
         super().__init__()
         self.block_private = block_private
+        self.schemes = schemes
+        self.scheme_refusal = scheme_refusal
+        self.private_refusal = private_refusal
+        self.tool = tool
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if fp is not None:
             fp.close()  # http_error_30x reads the 30x body unbounded after this returns
-        _check_scheme(newurl)
+        _check_scheme(newurl, self.schemes, self.scheme_refusal)
         if self.block_private:
-            refuse_private(newurl)
+            refuse_private(newurl, self.private_refusal, self.tool)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def declared_over(resp, cap: int) -> bool:
+    """Whether ``resp``'s ``Content-Length`` already says the body is over ``cap`` bytes."""
+    length = resp.headers.get("Content-Length")
+    return length is not None and length.strip().isdigit() and int(length) > cap
 
 
 def read_capped(resp, cap: int = SCRAPE_MAX_BYTES) -> bytes:
     """At most ``cap`` bytes of ``resp``; a longer body (or a ``Content-Length`` over it) raises."""
     too_big = ValueError(f"the response is larger than {cap} bytes ({cap // (1024 * 1024)} MiB)")
-    length = resp.headers.get("Content-Length")
-    if length is not None and length.strip().isdigit() and int(length) > cap:
+    if declared_over(resp, cap):
         raise too_big
     body = resp.read(cap + 1)
     if len(body) > cap:

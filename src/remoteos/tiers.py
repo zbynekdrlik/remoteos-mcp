@@ -54,6 +54,7 @@ TOOL_TIERS = {
         "FileUpload",
         "FileHash",
         "FileRename",
+        "FileFetch",
         "KillProcess",
         "RegWrite",
         "ServiceStart",

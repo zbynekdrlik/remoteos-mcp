@@ -90,11 +90,22 @@ _INIT_TIMEOUT_SECONDS = 30.0
 # Above UPSTREAM_TIMEOUT.read (3700 s), so the gateway's own error is what the caller sees.
 _CALL_TIMEOUT_SECONDS = 3760.0
 
+# #180: a session that moves a file by base64-encoding it into FileUpload by hand spends an hour on
+# a 200 KB file. Both the instructions and the Call description name the command that does it.
+_COPY_A_FILE = (
+    " To copy a file to or from a machine, run `remoteos-call --project <p> <machine> put <local> <remote>`"
+    " or `remoteos-call --project <p> <machine> get <remote> <local>` in a shell (any size, sha256-checked,"
+    " atomic; <p> is this project's name, or leave out --project inside the project's folder). Never"
+    " base64-encode a file into FileUpload by hand. A machine on 0.7.0.dev85 or later can also pull an"
+    ' https URL itself: Call(machine, "FileFetch", {"url": ..., "path": ..., "sha256": ...}).'
+)
+
 _INSTRUCTIONS = (
     "The machines of the remoteos fleet this token may use. ListMachines shows them, MachineTools"
     " shows one machine's tools, Call runs one. Use this for a machine that has no server of its"
     " own in this session (it was added after the session started); a machine with its own"
     " server is the same machine, with typed tools."
+    + _COPY_A_FILE
 )
 
 # Debug logging of these prints whole JSON-RPC messages, which hold tool arguments and results.
@@ -260,7 +271,11 @@ class FleetEndpoint:
         @server.tool(name="Call")
         async def call(machine: str, tool: str, arguments: dict[str, Any] | None = None) -> CallToolResult:
             """Run *tool* on *machine* (its name or an alias) with *arguments*. The result is the
-            machine's own: text, images and structured content pass through, and a tool's failure stays a tool error."""
+            machine's own: text, images and structured content pass through, and a tool's failure stays a tool error.
+
+            Copying a file: run `remoteos-call --project <p> <machine> put <local> <remote>` or
+            `remoteos-call --project <p> <machine> get <remote> <local>` in a shell instead (any size,
+            sha256-checked, atomic). Never base64-encode a file into FileUpload by hand."""
             target, authorization = self._admit(machine, "Call")
             async with self._session(target, authorization) as client:
                 # Not client.call_tool_mcp: its SDK path validates the result with a tools/list
