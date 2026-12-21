@@ -9,6 +9,8 @@ paths:
   - "src/remoteos/oauth.py"
   - "src/remoteos/auth.py"
   - "src/remoteos/scrape.py"
+  - "src/remoteos/file_fetch.py"
+  - "tests/test_file_fetch.py"
   - "src/remoteos/security.py"
   - "src/remoteos/config.py"
   - "tests/test_injection_quoting.py"
@@ -36,6 +38,18 @@ paths:
   returns (CPython `http_error_302`). Any byte cap must close `fp` inside `redirect_request`
   (`scrape._RefusePrivateRedirects`). `urlopen` also opens `file://`/`ftp://`: check the scheme on
   the URL AND every redirect.
+- **FileFetch (#180, `file_fetch.py`) shares Scrape's redirect handler** (`_RefusePrivateRedirects`
+  with `schemes=("https",)`, the policy always on, its own texts) and `declared_over`: never a second
+  copy of the boundary. The URL is the caller's (any host); a REDIRECT must be https and public.
+  - Stream with `resp.read1(n)`, never `read(n)`: `read(n)` waits for all n bytes, so a server
+    dripping a byte every few seconds ran far past the deadline (the socket timeout never fired).
+  - urllib refuses a redirect to `file://` itself (`HTTPError ... is not allowed`) before any handler:
+    a test of that case asserts urllib's text, not ours.
+  - The partial file is `<path>.fetch.part`, never `put`'s `.part` (`cli_call.PUT_SUFFIX`).
+  - Tests: a real TLS server on 127.0.0.1 trusted through `SSL_CERT_FILE` (read by
+    `ssl.create_default_context`); an ALLOWED redirect uses the rebinding limit on purpose (the check
+    calls `getaddrinfo(..., type=)`, the connection positionally). `tracemalloc` traces the
+    in-process test server too: allocate a big body BEFORE tracing starts.
 - **Scrape is excluded on Linux** (`tiers.LINUX_ALWAYS_EXCLUDED_TOOLS`): a real-server test on the
   Linux runner cannot call it. `test_startup_flags` reads the configured policy through a probe
   that replaces only `mcp.run`.
