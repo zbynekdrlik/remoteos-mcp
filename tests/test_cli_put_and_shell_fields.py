@@ -52,15 +52,21 @@ def test_a_put_uploads_checks_and_renames_in_that_order(remote, local):
     queued, asked = remote
     queued.extend(
         [
+            _reply("[task:h] File not found: /r.part", is_error=True),  # #180: no part to resume
             _reply("[task:a] Written 5 bytes to /r.part"),
             _reply(f"[task:b] sha256:{_SHA} 5 bytes"),
             _reply("[task:c] Renamed /r.part to /r"),
         ]
     )
     assert cli_call.run_put(_M, local, "/r", 9.0) == 0
-    assert [(tool, wait) for tool, _, wait in asked] == [("FileUpload", 9.0), ("FileHash", 9.0), ("FileRename", 9.0)]
-    assert asked[1][1] == {"path": "/r.part"}
-    assert asked[2][1] == {"path": "/r.part", "new_path": "/r"}
+    assert [(tool, wait) for tool, _, wait in asked] == [
+        ("FileHash", 9.0),
+        ("FileUpload", 9.0),
+        ("FileHash", 9.0),
+        ("FileRename", 9.0),
+    ]
+    assert asked[0][1] == asked[2][1] == {"path": "/r.part"}
+    assert asked[3][1] == {"path": "/r.part", "new_path": "/r"}
 
 
 def test_only_the_first_chunk_replaces_and_each_is_under_the_machine_s_request_limit(remote, tmp_path, monkeypatch):
@@ -68,6 +74,7 @@ def test_only_the_first_chunk_replaces_and_each_is_under_the_machine_s_request_l
     monkeypatch.setattr(cli_call, "PUT_CHUNK_BYTES", 2)
     path = tmp_path / "f.bin"
     path.write_bytes(b"12345")
+    queued.append(_reply("[task:h] File not found: /r.part", is_error=True))
     queued.extend(_reply(f"Written {n} bytes to /r.part") for n in (2, 2, 1))
     queued.extend([_reply(f"sha256:{_SHA} 5 bytes"), _reply("Renamed")])
     assert cli_call.run_put(_M, path, "/r", 9.0) == 0
@@ -90,30 +97,37 @@ def test_the_chunk_size_fits_a_machine_s_request_with_room_for_the_json():
 )
 def test_put_never_renames_a_part_that_fails_its_check(remote, local, reply, message):
     queued, asked = remote
-    queued.extend([_reply("Written 5 bytes to /r.part"), _reply(f"[task:b] {reply}")])
+    queued.extend(
+        [
+            _reply("[task:h] File not found: /r.part", is_error=True),
+            _reply("Written 5 bytes to /r.part"),
+            _reply(f"[task:b] {reply}"),
+        ]
+    )
     with pytest.raises(cli_call.CallFailed) as caught:
         cli_call.run_put(_M, local, "/r", 9.0)
     assert (caught.value.code, caught.value.message) == (125, message)
-    assert [call[0] for call in asked] == ["FileUpload", "FileHash"]
+    assert [call[0] for call in asked] == ["FileHash", "FileUpload", "FileHash"]
 
 
 def test_a_server_without_append_is_named_in_one_line_and_nothing_follows(remote, local):
     queued, asked = remote
     refused = "1 validation error\nappend\n  Unexpected keyword argument [type=unexpected_keyword_argument]"
-    queued.append(_reply(refused, is_error=True))
+    queued.extend([_reply("[task:h] File not found: /r.part", is_error=True), _reply(refused, is_error=True)])
     with pytest.raises(cli_call.CallFailed) as caught:
         cli_call.run_put(_M, local, "/r", 9.0)
     assert (caught.value.code, caught.value.message) == (
         125,
         "put: linux-x runs a server older than 0.7.0.dev43: upgrade it",
     )
-    assert len(asked) == 1
+    assert len(asked) == 2
 
 
 def test_a_failed_rename_is_a_tool_error(remote, local):
     queued, _ = remote
     queued.extend(
         [
+            _reply("[task:h] File not found: /r.part", is_error=True),
             _reply("Written 5 bytes to /r.part"),
             _reply(f"sha256:{_SHA} 5 bytes"),
             _reply("[task:c] FileRename error: denied", is_error=True),

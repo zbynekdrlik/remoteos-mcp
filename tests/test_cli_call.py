@@ -547,7 +547,7 @@ def test_an_interrupted_put_leaves_the_target_and_the_next_put_finishes(run, tmp
 
     def dies_at_the_second_chunk(machine, tool, arguments, wait_s):
         calls.append(tool)
-        if len(calls) == 2:
+        if len(calls) == 3:  # FileHash of the part (#180), the first chunk, then this
             raise cli_call.CallFailed(126, "connection lost")
         return real_run(machine, tool, arguments, wait_s)
 
@@ -588,7 +588,7 @@ def test_an_interrupted_put_over_a_private_file_leaves_a_private_part(run, tmp_p
 
     def dies_at_the_second_chunk(machine, tool, arguments, wait_s):
         calls.append(tool)
-        if len(calls) == 2:
+        if len(calls) == 3:  # FileHash of the part (#180), the first chunk, then this
             raise cli_call.CallFailed(126, "connection lost")
         return real_run(machine, tool, arguments, wait_s)
 
@@ -1018,20 +1018,29 @@ def test_put_refuses_a_size_mismatch_and_an_unexpected_reply(remote_replies, tmp
     queued, asked = remote_replies
     local = tmp_path / "f.bin"
     local.write_bytes(b"12345")
-    queued.append(_reply("[task:a1] Written 4 bytes to /r"))
+    # #180: every put first asks FileHash of the part (here: none, so it starts from zero)
+    queued.extend(
+        [_reply("[task:h] File not found: /r.part", is_error=True), _reply("[task:a1] Written 4 bytes to /r")]
+    )
     failure = _expect_failure(lambda: cli_call.run_put(_M, local, "/r", 9.0))
     assert (failure.code, failure.message) == (125, "put: size mismatch, sent 5 bytes, remote wrote 4")
     first_chunk = {"path": "/r.part", "data_base64": "MTIzNDU=", "append": False, "permissions_from": "/r"}
-    assert asked == [("FileUpload", first_chunk, 9.0)]
-    queued.append(_reply("[task:a2] something else"))
+    assert asked == [("FileHash", {"path": "/r.part"}, 9.0), ("FileUpload", first_chunk, 9.0)]
+    queued.extend([_reply("[task:h] File not found: /r.part", is_error=True), _reply("[task:a2] something else")])
     assert _expect_failure(lambda: cli_call.run_put(_M, local, "/r", 9.0)).message == (
         "put: unexpected FileUpload reply: something else"
     )
-    queued.append(_reply("[task:a3] FileUpload error: Permission denied", is_error=True))
+    queued.extend(
+        [
+            _reply("[task:h] File not found: /r.part", is_error=True),
+            _reply("[task:a3] FileUpload error: Permission denied", is_error=True),
+        ]
+    )
     failure = _expect_failure(lambda: cli_call.run_put(_M, local, "/r", 9.0))
     assert (failure.code, failure.message) == (125, "FileUpload error: Permission denied")
     queued.extend(
         [
+            _reply("[task:h] File not found: /r.part", is_error=True),
             _reply("[task:a4] Written 5 bytes to /r.part"),
             _reply(f"[task:a5] sha256:{_sha256(b'12345')} 5 bytes"),
             _reply("[task:a6] Renamed /r.part to /r"),
@@ -1041,21 +1050,24 @@ def test_put_refuses_a_size_mismatch_and_an_unexpected_reply(remote_replies, tmp
 
 
 def test_get_refuses_a_size_mismatch_bad_base64_and_an_unexpected_reply_and_writes_nothing(remote_replies, tmp_path):
-    queued, _ = remote_replies
+    queued, asked = remote_replies
     local = tmp_path / "out.bin"
+    hashed = _reply(f"[task:h] sha256:{_sha256(b'12345')} 5 bytes")  # #180: a get asks FileHash first
     for text, message in (
         ("[task:b1] base64:9bytes:MTIzNDU=", "get: size mismatch, remote sent 9 bytes, received 5"),
         ("[task:b2] base64:5bytes:!!!!", "get: the FileDownload reply is not valid base64"),
         ("[task:b3] what?", "get: unexpected FileDownload reply: what?"),
     ):
-        queued.append(_reply(text))
+        queued.extend([hashed, _reply(text)])
         failure = _expect_failure(lambda: cli_call.run_get(_M, "/r", local, 9.0))
         assert failure.code == 125
         assert failure.message.startswith(message)
+        (tmp_path / "out.bin.part").unlink(missing_ok=True)  # a failed range keeps the part to resume
     assert list(tmp_path.iterdir()) == []
-    queued.append(_reply("[task:b4] base64:5bytes:MTIzNDU="))
+    queued.extend([hashed, _reply("[task:b4] base64:5bytes:MTIzNDU=")])
     assert cli_call.run_get(_M, "/r", local, 9.0) == 0
     assert local.read_bytes() == b"12345"
+    assert asked[-1][1] == {"path": "/r", "offset": 0, "length": 5}
 
 
 def test_a_non_text_block_is_named_never_dumped(remote_replies, capsys):

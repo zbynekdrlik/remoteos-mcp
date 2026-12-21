@@ -256,3 +256,22 @@ def test_a_failing_shell_call_is_still_an_error_without_fields():
 async def _failing_call():
     async with Client(server.mcp) as client:
         return await client.call_tool("Shell", {"command": "true", "cwd": "/no/such/dir"}, raise_on_error=False)
+
+
+def test_filedownload_reads_a_range_and_the_default_is_the_whole_file(tmp_path):
+    """#180: get reads a file in ranges, so no reply holds a whole big file."""
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"0123456789")
+    assert server.FileDownload(str(path)) == f"base64:10bytes:{_b64(b'0123456789')}"
+    assert server.FileDownload(str(path), offset=3, length=4) == f"base64:4bytes:{_b64(b'3456')}"
+    assert server.FileDownload(str(path), offset=8, length=4) == f"base64:2bytes:{_b64(b'89')}"
+    assert server.FileDownload(str(path), offset=6) == f"base64:4bytes:{_b64(b'6789')}"
+    assert server.FileDownload(str(path), offset=20, length=4) == "base64:0bytes:"
+
+
+@pytest.mark.parametrize(("offset", "length"), [(-1, 0), (0, -1)])
+def test_filedownload_refuses_a_negative_range(tmp_path, offset, length):
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"x")
+    out = tool_error(lambda: server.FileDownload(str(path), offset=offset, length=length))
+    assert out == "FileDownload error: offset and length must be 0 or more"
