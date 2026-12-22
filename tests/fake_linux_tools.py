@@ -24,6 +24,10 @@ Roles (`fake_linux_tools.py <config.json> <role> <args...>`):
   ss ...         `ss -Hltnp 'sport = :8092'`: the active service's own process (its MainPID,
                  which `systemctl show -p MainPID --value` answers) listening on :8092, plus a
                  `squatter_pid` (another local process holding the port) when configured.
+  mount -o remount,rw|ro /   the root's mode, kept in the `root_mode` file the findmnt shim prints.
+                 `remount,ro` fails (32, busy) while a live process has a DELETED file of the box
+                 open or mapped, as the kernel does. What was written on a read-only root is found
+                 by comparing the box's files with how the last `remount,ro` left them.
 
 Config keys (JSON):
 
@@ -48,6 +52,10 @@ Config keys (JSON):
                  "only_version": str  (the answer overrides above, unauth_code to
                      serve_version, describe only a server of that version: the new install's,
                      not the one the installer finds running)}
+  hold_build    the started service is also a REAL process that maps a library of its build, as
+                the agent does (LinuxBox.agents_die ends it)
+  root          {"refuse_rw": bool, "refuse_ro": [n, ...] (the n-th `remount,ro` fails, busy),
+                 "lie": bool (`remount,ro` exits 0 and changes nothing)}
   uids          {"account": uid}
 
 The systemctl state's `hung` (set by a test) makes the active service answer nothing until the
@@ -120,7 +128,19 @@ def venv(cfg_path: str, cfg: dict, args: list[str]) -> int:
         "import fake_linux_tools\n"
         f"sys.exit(fake_linux_tools.venv_pip({cfg_path!r}, sys.argv[1:]))\n"
     )
+    shutil.copyfile(_a_library(), Path(target, NATIVE))
     return 0
+
+
+NATIVE = "native.so"  # in every fake venv: what a running agent maps (pydantic-core, ... in a real one)
+
+
+def _a_library() -> Path:
+    """The smallest extension module of the test's own python."""
+    found = sorted(Path(sysconfig.get_config_var("DESTSHARED")).glob("*.so"), key=lambda p: p.stat().st_size)
+    if not found:
+        raise SystemExit("fake venv: this python has no extension module to copy")
+    return found[0]
 
 
 def _venv_purelib(prefix: Path) -> str:
@@ -141,16 +161,25 @@ def venv_pip(cfg_path: str, args: list[str]) -> int:
     """`<venv>/bin/python -m pip ...` inside a fake venv: fake_pip.py against the venv's own
     site-packages, installing the version of the source dir it is given."""
     cfg = _load(cfg_path)
-    _append(cfg["venv_pip_log"], {"argv": args, "env": dict(os.environ), "prefix": sys.prefix})
+    _append(cfg["venv_pip_log"], {"argv": args, "env": dict(os.environ), "prefix": sys.prefix,
+                                  "root": root_mode(cfg)})
     if args[:1] == ["--version"]:
         print(f"pip 24.0 from {sys.prefix}/lib/pip (python 3.12)")
         return 0
+    if args[:1] == ["wheel"]:
+        return _pip_wheel(cfg, args)
     site = Path(sysconfig.get_paths()["purelib"])
     empty = Path(sys.prefix) / ".fake-apt-site"
     empty.mkdir(exist_ok=True)
     options = {"site": str(site), "apt_site": str(empty), "log": cfg["venv_pip_calls"], **cfg.get("venv_pip", {})}
     if args[:1] == ["install"]:
-        options["new_version"] = _source_version([a for a in args[1:] if not a.startswith("-")][-1])
+        source = [a for a in args[1:] if not a.startswith("-")][-1]
+        if source.endswith(".whl"):  # offline: what `pip wheel` left
+            assert "--no-index" in args and "--no-deps" in args, args
+            options["new_version"] = Path(source).read_text()
+            args = ["install", source]
+        else:
+            options["new_version"] = _source_version(source)
     else:
         options["new_version"] = "0"
     pip_cfg = Path(sys.prefix) / ".fake-pip.json"
@@ -162,9 +191,115 @@ def venv_pip(cfg_path: str, args: list[str]) -> int:
     return fake_pip.main(args)
 
 
+def _pip_wheel(cfg: dict, args: list[str]) -> int:
+    """`pip wheel --wheel-dir DIR SRC`: one file that says which version it is."""
+    if cfg.get("venv_pip", {}).get("wheel_fail"):
+        print("ERROR: No matching distribution found for fastmcp-slim==4.0.3", file=sys.stderr)
+        return 1
+    wheels = Path(args[args.index("--wheel-dir") + 1])
+    wheels.mkdir()
+    version = _source_version(args[-1])
+    (wheels / f"remoteos_mcp-{version}-py3-none-any.whl").write_text(version)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# the root filesystem's mode
+# ---------------------------------------------------------------------------
+
+
+def root_mode(cfg: dict) -> str:
+    """How `/` is mounted: on a real mount (tests_ro_root) what the kernel says."""
+    if cfg.get("real_root"):
+        return "ro" if os.statvfs("/").f_flag & os.ST_RDONLY else "rw"
+    return Path(cfg["root_mode"]).read_text().strip()
+
+
+def tree_state(tops: list[str]) -> dict[str, list]:
+    """Everything under `tops`: any write to it changes this."""
+    state = {}
+    for top in tops:
+        inside = [os.path.join(d, name) for d, dirs, files in os.walk(top) for name in dirs + files]
+        for path in [top, *inside]:
+            if os.path.lexists(path):
+                st = os.lstat(path)
+                state[path] = [st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size]
+    return state
+
+
+def written_while_ro(cfg: dict) -> list[str]:
+    """The paths of the box that changed since the root last went read-only."""
+    before, now = _load(cfg["root_tree"]), tree_state(cfg["root_paths"])
+    return sorted(p for p in {*before, *now} if before.get(p) != now.get(p))
+
+
+def deleted_but_in_use(tops: list[str]) -> list[str]:
+    found = []
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            held = [line.split(None, 5)[5] for line in (proc / "maps").read_text().splitlines() if "(deleted)" in line]
+            held += [os.readlink(fd) for fd in (proc / "fd").iterdir()]
+        except OSError:
+            continue  # another account's, or gone
+        found += [f"{proc.name} {p}" for p in held if p.endswith(" (deleted)") and p.startswith(tuple(tops))]
+    return found
+
+
+def mount(cfg: dict, args: list[str]) -> int:
+    assert args in (["-o", "remount,rw", "/"], ["-o", "remount,ro", "/"]), args
+    options, mode = cfg.get("root", {}), args[1].removeprefix("remount,")
+    if mode == "rw":
+        if options.get("refuse_rw"):
+            print("mount: /: cannot remount /dev/sda2 read-write, is write-protected.", file=sys.stderr)
+            return 32
+        if root_mode(cfg) == "ro":
+            for path in written_while_ro(cfg):
+                _append(cfg["root_violations"], {"path": path})
+        Path(cfg["root_mode"]).write_text("rw")
+        return 0
+    if options.get("lie"):
+        return 0
+    closes = Path(cfg["root_mode"] + ".closes")
+    n = int(closes.read_text()) + 1 if closes.exists() else 1
+    closes.write_text(str(n))
+    if n in options.get("refuse_ro", []) or deleted_but_in_use(cfg["root_paths"]):
+        print("mount: /: mount point is busy.", file=sys.stderr)
+        return 32
+    Path(cfg["root_mode"]).write_text("ro")
+    Path(cfg["root_tree"]).write_text(json.dumps(tree_state(cfg["root_paths"])))
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # systemctl
 # ---------------------------------------------------------------------------
+
+
+def start_agent(library: Path) -> int:
+    """A real process that maps `library` and holds no open file: the running agent."""
+    code = "import ctypes, sys, time; ctypes.CDLL(sys.argv[1]); print('up', flush=True); time.sleep(600)"
+    agent = subprocess.Popen([sys.executable, "-c", code, str(library)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    assert agent.stdout.readline() == b"up\n", f"no process maps {library}"
+    return agent.pid
+
+
+def end_agent(pid: int | None) -> None:
+    """SIGKILL it and wait until it holds nothing."""
+    if not pid:
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    for _ in range(500):
+        try:
+            if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                return
+        except OSError:
+            return
+        time.sleep(0.01)
+    raise SystemExit(f"process {pid} does not end")
 
 
 def _unit_fields(text: str) -> dict[str, list[str]]:
@@ -259,6 +394,7 @@ def systemctl(cfg: dict, args: list[str]) -> int:
             pass  # systemd: starting an active unit does nothing; a changed unit is NOT loaded
         else:
             state["starts" if verb == "start" else "restarts"] += 1
+            end_agent(state.pop("agent", None))
             text = state.get("loaded_unit")
             if text is None:
                 unit = Path(cfg["unit_path"])
@@ -274,6 +410,9 @@ def systemctl(cfg: dict, args: list[str]) -> int:
                 state.update(active=True, service=service, failure="", hung=False,
                              pid=4000 + state["starts"] + state["restarts"],
                              health_misses=overrides.get("health_misses", 0))
+                library = Path(service["python"]).parent.parent.resolve() / NATIVE
+                if cfg.get("hold_build") and library.exists():  # not the system python's old copy
+                    state["agent"] = start_agent(library)
             state["invocation"] = uuid.uuid4().hex  # systemd: a new InvocationID per start
     elif verb == "show":  # `show -p MainPID|InvocationID --value remoteos-mcp`
         if words[1:2] == ["InvocationID"]:
@@ -282,6 +421,7 @@ def systemctl(cfg: dict, args: list[str]) -> int:
             print(state.get("pid", 0) if state["active"] and words[1:2] == ["MainPID"] else 0)
     elif verb == "stop":
         state["active"] = False
+        end_agent(state.pop("agent", None))
     elif verb == "enable":
         if cfg.get("service", {}).get("enable_fails"):
             print("Failed to enable unit: Unit file remoteos-mcp.service is masked.", file=sys.stderr)
@@ -453,6 +593,7 @@ def main(argv: list[str]) -> int:
         "curl": lambda: curl(cfg, args),
         "id": lambda: fake_id(cfg, args),
         "ss": lambda: ss(cfg, args),
+        "mount": lambda: mount(cfg, args),
     }
     return handlers[role]()
 

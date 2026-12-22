@@ -1,10 +1,5 @@
 """Regression tests for installer hardening (surfaced by #12 live deploys).
 
-install-linux.sh:
-(a) Aborts BEFORE any install when the root filesystem is mounted read-only.
-    (Its /health version check is in tests/test_installer_linux_venv.py, since
-    the #12 venv layout.)
-
 install.sh (macOS):
 (c) Detects a version mismatch between the pip-installed package and /health.
 
@@ -37,55 +32,6 @@ from installer_harness import (
     _prepare_macos_installer,
     _run_installer,
 )
-from linux_installer_harness import linux_box
-
-# ---------------------------------------------------------------------------
-# (a) Read-only rootfs must abort BEFORE any install command
-# ---------------------------------------------------------------------------
-
-
-class TestRoRootfsAbort:
-    """install-linux.sh must abort when / is mounted read-only."""
-
-    def test_ro_rootfs_aborts_with_message_and_nonzero(self, tmp_path: Path) -> None:
-        """findmnt reports 'ro' as a mount option -> installer exits non-zero
-        with '[X] Root filesystem is read-only' BEFORE calling apt-get / pip /
-        systemctl."""
-        box = linux_box(tmp_path)
-        box.shim("findmnt", 'echo "ro,relatime,errors=remount-ro"\n')
-
-        result = box.run()
-
-        # -- Must exit non-zero --
-        assert result.returncode != 0, (
-            "Installer should abort on ro rootfs but exited 0.\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-
-        # -- Must print the specific ro message --
-        output = result.stdout + result.stderr
-        assert "read-only" in output.lower(), (
-            "Expected 'read-only' in output when rootfs is ro.\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-
-        # -- Must NOT have started any install / download / service command --
-        started = {argv[0] for argv in box.argvs()}
-        assert not started & {"apt-get", "curl", "systemctl", "git", "python3", "tar"}, box.argvs()
-
-    def test_the_read_only_message_never_advises_editing_fstab(self, tmp_path: Path) -> None:
-        """Review round 12: camera-box's cams are read-only by design (its ro-root.sh) and run
-        this installer inside camera-box's own rw window; telling the operator to turn fstab's
-        `ro` into `defaults` would undo the appliance."""
-        box = linux_box(tmp_path)
-        box.shim("findmnt", 'echo "ro,relatime"\n')
-
-        result = box.run()
-
-        output = result.stdout + result.stderr
-        assert result.returncode != 0, output
-        assert "fstab" not in output, output
-        assert "camera-box" in output and "nothing was changed" in output, output
 
 
 class TestLoopbackCurlsGoDirect:
