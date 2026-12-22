@@ -548,3 +548,70 @@ def test_nothing_but_the_window_part_mounts() -> None:
     code = {p.name: [line for line in p.read_text().splitlines() if not line.lstrip().startswith("#")]
             for p in parts.glob("*.sh")}
     assert [name for name in sorted(code) if any("mount -o" in line for line in code[name])] == ["35-window.sh"]
+
+
+def small_tmp(box: LinuxBox, free_mb: dict[str, int]) -> dict[str, Path]:
+    """The box's temporary directories with the free space `df` reports for each, and no TMPDIR."""
+    dirs = {name: box.root / "work" / name for name in free_mb}
+    cases = ""
+    for name, path in dirs.items():
+        path.mkdir(parents=True)
+        row = f"tmpfs 512 1 {free_mb[name]} 1% x"
+        cases += f'*" {path}"*) echo "Filesystem 1M-blocks Used Available"; echo "{row}" ;;\n'
+    box.shim("df", f'case " $*" in\n{cases}*) exit 1 ;;\nesac\n')
+    script = box.script.read_text()
+    line = "WORK_ROOTS=(/tmp /var/tmp /var/cache)"
+    assert line in script
+    box.script.write_text(script.replace(line, f"WORK_ROOTS=({' '.join(map(str, dirs.values()))})"))
+    del box.env["TMPDIR"]
+    return dirs
+
+
+def test_the_work_directory_goes_where_there_is_room(make_box):
+    """A cam's /tmp is a 100 MB tmpfs: the wheels did not fit there, and every update would have failed.
+    The first directory with room wins, and what a killed run left there goes."""
+    box = make_box("camera-box")
+    dirs = small_tmp(box, {"tmp": 75, "var-tmp": 120, "var-cache": 512})
+    (dirs["var-tmp"] / "remoteos-install.killed" / "prev").mkdir(parents=True)
+    (dirs["var-tmp"] / "tmp.of-someone-else").mkdir()
+    box.inject_after('echo "  [3/6] Downloading the source..."', 'echo "WORK_DIR=$WORK_DIR"')
+    result = box.run()
+    assert result.returncode == 0, output(result)
+    assert f"WORK_DIR={dirs['var-tmp']}/remoteos-install." in result.stdout
+    assert [[p.name for p in path.iterdir()] for path in dirs.values()] == [[], ["tmp.of-someone-else"], []]
+
+
+def test_a_directory_that_is_missing_is_passed_over(make_box):
+    box = make_box("camera-box")
+    dirs = small_tmp(box, {"tmp": 512, "var-tmp": 512})
+    dirs["tmp"].rmdir()
+    box.inject_after('echo "  [3/6] Downloading the source..."', 'echo "WORK_DIR=$WORK_DIR"')
+    result = box.run()
+    assert result.returncode == 0, output(result)
+    assert f"WORK_DIR={dirs['var-tmp']}/" in result.stdout
+
+
+def test_the_callers_tmpdir_wins(make_box):
+    box = make_box("camera-box")
+    small_tmp(box, {"tmp": 512})
+    own = box.root / "own"
+    own.mkdir()
+    box.inject_after('echo "  [3/6] Downloading the source..."', 'echo "WORK_DIR=$WORK_DIR"')
+    result = box.run(TMPDIR=str(own))
+    assert result.returncode == 0, output(result)
+    assert f"WORK_DIR={own}/" in result.stdout
+
+    result = box.run(TMPDIR=str(box.root / "missing"))
+    assert result.returncode == 1
+    assert "is not writable — nothing was changed on this box" in output(result)
+
+
+def test_no_room_anywhere_changes_nothing_and_says_what_is_needed(make_box):
+    box = make_box("camera-box")
+    small_tmp(box, {"tmp": 75, "var-tmp": 50, "var-cache": 119})
+    before = box.snapshot()
+    result = box.run()
+    assert result.returncode == 1
+    assert "120 MB" in output(result) and "nothing was changed on this box" in output(result)
+    assert box.snapshot() == before
+    assert not restarted(box)

@@ -15,6 +15,7 @@ An element's value is never read: it can be a password. Nothing typed is ever lo
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -280,6 +281,20 @@ def read_marked(limit: int) -> tuple[list[dict], str]:
         return marked_from(_refs, result, _entry_of(hi))
 
 
+def _app_ended(hi, element) -> bool:
+    """macOS answers "cannot complete" for a hung app and for one that ended: only its process tells."""
+    err, pid = hi.AXUIElementGetPid(element, None)
+    if err != _OK:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        log.debug("process %d runs as another user", pid)
+    return False
+
+
 def _live(hi, ref: str) -> _Entry:
     """The entry behind ``ref``, proven to be that same element, still there and enabled."""
     entry = _refs.lookup(ref)
@@ -289,6 +304,10 @@ def _live(hi, ref: str) -> _Entry:
         enabled = _enabled(hi, entry.element)
     except _Vanished:
         raise gone(ref, entry.name) from None
+    except _NotAnswered:
+        if _app_ended(hi, entry.element):
+            raise gone(ref, entry.name) from None
+        raise
     if str(role) != entry.ax_role or name != entry.name:  # a reused table row keeps its element and role
         raise gone(ref, entry.name)
     if not enabled:

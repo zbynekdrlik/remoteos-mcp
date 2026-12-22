@@ -3,6 +3,8 @@
 main() {
     REPO="zbynekdrlik/remoteos-mcp"
     PORT=8092
+    WORK_ROOTS=(/tmp /var/tmp /var/cache)
+    WORK_MB=120  # a run used 83 MB on the cams (22.12.2026)
     SERVICE_NAME="remoteos-mcp"
     CONFIG_DIR="/etc/remoteos-mcp"
     UNIT_PATH="/etc/systemd/system/remoteos-mcp.service"
@@ -76,7 +78,7 @@ main() {
     echo "  [2/6] Auth key..."
     resolve_key
 
-    WORK_DIR=$(mktemp -d) || fail "no temporary directory (TMPDIR, else /tmp, must be writable) — nothing was changed on this box"
+    make_work_dir
     exec 3>&1 4>&2
     trap on_exit EXIT
     trap on_signal HUP INT TERM
