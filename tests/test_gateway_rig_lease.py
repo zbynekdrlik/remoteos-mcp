@@ -411,6 +411,32 @@ def test_a_manifest_read_that_hangs_stops_neither_the_lease_nor_its_log(rig, cap
     assert len(reads) == 1
 
 
+def test_a_manifest_read_that_ends_while_the_loop_stalls_is_not_lost(rig, monkeypatch):
+    """The limit and the result are both due then. The file's change is seen only once, so a result
+    thrown away left the lease off until the next edit."""
+    rig.lease.show(answer(strih_snv=held(holder())))
+    monkeypatch.setattr(rig_lease, "READ_S", 0.3)
+
+    async def rounds():
+        first = asyncio.create_task(rig.reader.refresh())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        time.sleep(0.8)  # the whole loop stands still
+        await first
+        await rig.reader.refresh()
+
+    asyncio.run(rounds())
+    assert not rig.passes()
+
+
+def test_the_request_has_its_own_time_limit(rig, monkeypatch):
+    """The limit around the whole read works by a cancellation, which the HTTP library can swallow."""
+    monkeypatch.setattr(rig_lease, "READ_S", 0.2)
+    rig.lease.delay_s = 5
+    with pytest.raises(httpx2.TimeoutException):
+        asyncio.run(asyncio.wait_for(rig.reader._fetch(rig.lease.url), 3))
+
+
 def test_the_log_never_shows_the_query_of_the_url(rig, caplog):
     caplog.set_level(logging.DEBUG)
     rig.write_manifest(url=rig.lease.url + "?token=lease-query-value")

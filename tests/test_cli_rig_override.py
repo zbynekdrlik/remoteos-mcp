@@ -63,5 +63,5 @@ def test_the_reason_is_not_sent_to_a_direct_entry(tmp_path):
         config.write_text(json.dumps({"mcpServers": {STRIH: entry}}), encoding="utf-8")
         result = CliRunner().invoke(main, ["--config", str(config), "--override-rig-lease", "x", STRIH, *ECHO])
     assert box.received
-    assert "--override-rig-lease was not sent" in result.stderr
+    assert f"--override-rig-lease was not sent: the url of {STRIH} does not end in /{STRIH}/mcp" in result.stderr
     assert all(OVERRIDE_HEADER not in {name.lower() for name, _ in sent["headers"]} for sent in box.received)
