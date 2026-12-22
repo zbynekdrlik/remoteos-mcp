@@ -36,12 +36,12 @@ wait for it is limited. If it cannot be read, every box is checked (logged).
 Each machine's public ``/health`` gives its version and whether it has admin rights: ``drift.py``
 reports a box older than the stable release (#63), ``no_admin.py`` a box without admin (#57).
 
-With an airuleset that has ``--owner-notice`` (#102, ``owner_notice.py``) every open condition is
-a footer-U notice: ONE per machine condition KIND listing its boxes (``fleet-down``,
-``fleet-stale``, ``fleet-no-admin``, ``fleet_notice.py``, owner ruling 2026-11-16), plus
-``gateway-health`` and ``check-failed``; ``_settle`` clears each one whose condition is gone at the
-end of every run, and any slug that is never open any more: an old per-box slug, or a
-``restart-<project>`` an older sync-configs sent (#109: those are printed only now).
+With an airuleset that has ``--owner-notice`` (#102, ``owner_notice.py``) the footer U holds only what
+the owner must act on (#189): ``gateway-health``, ``check-failed`` and ``enroll-pending``. The machine
+conditions are reported per KIND to the live remoteos-mcp session or only logged (``fleet_notice.py``),
+and a box back to ok is only logged. ``_settle`` clears each U item whose condition is gone at the end
+of every run, and any slug that is never open any more: a machine kind an older version put there, an
+old per-box slug, or a ``restart-<project>`` an older sync-configs sent (#109: printed only now).
 """
 
 from __future__ import annotations
@@ -55,10 +55,11 @@ import shlex
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 from remoteos.gateway import drift as drift_report
-from remoteos.gateway import fileops, fleet_notice, no_admin, owner_notice, sleep_rule, unchecked
+from remoteos.gateway import fileops, fleet_notice, no_admin, owner_notice, session_notice, sleep_rule, unchecked
 from remoteos.gateway.bounded import call_within
 from remoteos.gateway.drift import DriftPolicy
 from remoteos.gateway.keystore import edit_keystore, load_keystore
@@ -96,8 +97,8 @@ REGISTRY_LIMIT_S = 10.0  # normally a few ms; a file system that hangs must not 
 # The gateway's own record in the in-memory pending map: a key no machine name can be (names are
 # [A-Za-z0-9][A-Za-z0-9._-]*), so a machine named "gateway" never collides with it.
 GATEWAY_KEY = "<gateway>"
-# Owner-notice slugs (#102): one footer-U item per open condition, cleared when it is gone. The
-# machine conditions are one item per KIND (``fleet_notice``), never one per box.
+# Owner-notice slugs (#102): one footer-U item per open condition, cleared when it is gone. With
+# them the session's own tools may be down, so they stay the owner's (#189).
 GATEWAY_NOTICE = "gateway-health"
 CHECK_FAILED = "check-failed"
 
@@ -323,9 +324,14 @@ def _advance(previous: object, observation: Observation, now: str) -> dict:
     prev = previous if isinstance(previous, dict) and isinstance(previous.get("state"), str) else None
     if prev is not None and not isinstance(prev.get("previous"), (str, type(None))):
         prev = {**prev, "previous": None}
+    # not ok since when, over every change between 401 / unreachable / error (#189)
+    down = {} if observation.state == STATE_OK else {"down_since": now}
+    if down and prev is not None and prev["state"] != STATE_OK:
+        down["down_since"] = prev.get("down_since") or prev.get("since") or now
     if prev is not None and prev.get("state") == observation.state and not observation.repaired:
         notified = bool(prev.get("notified"))
         return {
+            **down,
             "state": observation.state,
             "since": prev.get("since") or now,
             # an announcement still owed reports the CHANGE (e.g. "repaired: ..."), not this run
@@ -335,6 +341,7 @@ def _advance(previous: object, observation: Observation, now: str) -> dict:
         }
     first_seen_ok = prev is None and observation.state == STATE_OK and not observation.repaired
     return {
+        **down,
         "state": observation.state,
         "since": now,
         "detail": observation.detail,
@@ -388,9 +395,9 @@ def _state_messages(
     pending: dict[str, dict], host: str, recovered: bool, notifier: Notify | None
 ) -> list[tuple[str, list[str], str | None, bool]]:
     """``(text, names announced, owner-notice slug, carries the "running again" title)``: grouped
-    as before, or — when the notifier sends per condition (#102) — the gateway as its own notice
-    and the boxes back to ``ok`` as plain news. A box that went DOWN is not announced here: it is
-    one line of the ``fleet-down`` notice (``fleet_notice.reconcile``), which marks it notified."""
+    as before, or — when the notifier sends per condition (#102) — the gateway as its own notice.
+    No box is announced here then: ``fleet_notice.reconcile`` reports the ones that are down, and one
+    back to ``ok`` is only logged (#189)."""
     if not owner_notice.per_condition(notifier):
         texts = compose_messages(pending, host, recovered=recovered)
         return [(text, names, None, recovered and index == 0) for index, (text, names) in enumerate(texts)]
@@ -403,16 +410,12 @@ def _state_messages(
         notice = GATEWAY_NOTICE if record["state"] != STATE_OK else None
         for text, names in compose_messages({GATEWAY_KEY: record}, host):
             messages.append((text, names, notice, False))
-    back = {n: r for n, r in pending.items() if n != GATEWAY_KEY and r["state"] == STATE_OK}
-    if back:  # news, not an open condition: plain, and fleet-down is replaced or cleared
-        for text, names in compose_messages(back, host):
-            messages.append((text, names, None, False))
     return messages
 
 
 def open_notices(status: dict) -> set[str]:
-    """The owner-notice slugs of every condition still open after this run: the gateway's and one
-    per machine condition KIND (an old per-box slug is never open, so ``_settle`` clears it)."""
+    """The owner-notice slugs of every condition still open after this run. A machine condition is never
+    one (#189), and an old per-box slug neither, so ``_settle`` clears what an older version left."""
     open_now = {GATEWAY_NOTICE} if status["gateway"]["state"] != STATE_OK else set()
     return open_now | fleet_notice.open_in(status)
 
@@ -448,15 +451,15 @@ def _settle(notifier: Notify | None, status: dict) -> None:
         logger.exception("check: clearing owner notices failed — retried next run")
 
 
-def _reconcile_kinds(status: dict, notifier: Notify | None, host: str) -> bool | None:
-    """The fleet kind notices (#102): send what changed, clear a closed kind the book lost. Like
-    drift, never costs the run its status write: a failure is logged, and retried next run."""
+def _reconcile_kinds(status: dict, notifier: Notifier, host: str) -> bool | None:
+    """The fleet kinds (#102): report what is news, clear what is in U but not open and not in the
+    book. Like drift, never costs the run its status write: a failure is logged, and retried next run."""
     try:
-        sent = fleet_notice.reconcile(status, notifier, host)
+        sent = fleet_notice.reconcile(status, notifier, partial(session_notice.send, notifier), host)
         fleet_notice.clear_unbooked(status, notifier)
         return sent
     except Exception:
-        logger.exception("check: the fleet notices failed — retried next run")
+        logger.exception("check: the fleet reports failed — retried next run")
         return False
 
 
@@ -557,6 +560,7 @@ def _check_loaded(
         status[fleet_notice.PENDING_KEY] = waiting
     _reopen_gateway(status, previous, notifier)
     status[fleet_notice.STATUS_KEY] = fleet_notice.delivered_before(previous)  # kept through a plain run
+    status[fleet_notice.TOLD_KEY] = fleet_notice.told_before(previous)  # so is this
     per_kind = owner_notice.per_condition(notifier)
     pending = {GATEWAY_KEY: status["gateway"]} if not status["gateway"]["notified"] else {}
     # an excused sleeping box is not announced (it stays notified: false, so it goes out once it is not)
@@ -572,8 +576,10 @@ def _check_loaded(
     for name, record in pending.items():
         logger.warning("check: %s is %s (was %s) — %s", name, record["state"], record["previous"], record["detail"])
     sent: bool | None = None
-    if per_kind:  # the boxes that went down are announced by fleet-down below, not one by one
-        pending = {n: r for n, r in pending.items() if n == GATEWAY_KEY or r["state"] == STATE_OK}
+    if per_kind:  # a box that is down is reported by its kind below; one back to ok is only logged (#189)
+        for name in [n for n in pending if n != GATEWAY_KEY]:
+            record = pending.pop(name)
+            record["notified"] = record["state"] == STATE_OK
     if pending or recovered:
         sent = True
         for text, names, notice, says_recovered in _state_messages(pending, host, recovered, notifier):
@@ -591,7 +597,7 @@ def _check_loaded(
     admins = {name: observation.admin for name, observation in observations.items()}
     admin_sent = no_admin.update(checked, old_machines, admins, stamp, host, notifier, announce=not per_kind)
     skips_sent = None if per_kind else unchecked.announce(status, host, notifier)
-    kinds_sent = _reconcile_kinds(status, notifier, host) if per_kind else None
+    kinds_sent = _reconcile_kinds(status, notifier, host) if isinstance(notifier, Notifier) and per_kind else None
     for extra in (drift_sent, admin_sent, skips_sent, kinds_sent):
         if extra is not None:
             sent = extra if sent is None else (sent and extra)
