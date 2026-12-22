@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import plistlib
 
+from remoteos import run_jobs
+from remoteos.identity import MACOS_SHELL
 from remoteos.platform.command import run_command as _run
 
 # ---------------------------------------------------------------------------
@@ -80,6 +82,20 @@ def task_create(name: str, command: str, schedule: str) -> str:
 
     load_out = _run(["launchctl", "load", plist_path], check=True)
     return f"Created and loaded {plist_path}\n{load_out}"
+
+
+def run_once(name: str, command: str) -> str:
+    """Run ``command`` once, now, as a job submitted to launchd (#127).
+
+    launchd starts a submitted job again whenever it ends, until its label is removed: the runner's last
+    step. A runner started again (the first one was killed) finds its command taken and only does that.
+    """
+    return run_jobs.start(
+        name,
+        [MACOS_SHELL, "-c", command],
+        lambda job_id, runner: _run(["launchctl", "submit", "-l", f"com.remoteos.{job_id}", "--", *runner], check=True),
+        unregister=lambda job_id: ["launchctl", "remove", f"com.remoteos.{job_id}"],
+    )
 
 
 def task_delete(name: str) -> str:
