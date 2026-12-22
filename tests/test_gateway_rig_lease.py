@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 
 import httpx2
@@ -389,6 +390,35 @@ def test_the_log_says_once_when_the_lease_becomes_unknown_and_once_when_it_is_ba
     assert len(caplog.records) == 1 and "again" in caplog.records[0].getMessage()
 
 
+def test_a_manifest_read_that_hangs_stops_neither_the_lease_nor_its_log(rig, caplog, monkeypatch):
+    """A hanging disk: the lease goes on with the last table, and only one read hangs, not one per round."""
+    rig.read(answer(strih_snv=held(holder())))
+    caplog.clear()
+    monkeypatch.setattr(rig_lease, "READ_S", 0.2)
+    release, reads = threading.Event(), []
+    monkeypatch.setattr(rig.reader._manifest, "changed", lambda: reads.append(1) or release.wait(20) and None)
+
+    async def rounds():
+        await rig.reader.refresh()
+        rig.lease.status = 503
+        await rig.reader.refresh()
+        release.set()
+        await rig.reader.refresh()
+
+    asyncio.run(asyncio.wait_for(rounds(), 10))
+    said = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(said) == 2 and "projects.toml" in said[0] and "UNKNOWN" in said[1]
+    assert len(reads) == 1
+
+
+def test_the_log_never_shows_the_query_of_the_url(rig, caplog):
+    caplog.set_level(logging.DEBUG)
+    rig.write_manifest(url=rig.lease.url + "?token=lease-query-value")
+    rig.read(answer(strih_snv=held(holder())))
+    assert not rig.passes()
+    assert "rig lease: on" in caplog.text and "lease-query-value" not in caplog.text
+
+
 def test_the_log_names_a_new_holder_once(rig, caplog):
     rig.read()
     caplog.clear()
@@ -483,6 +513,17 @@ def test_the_fleet_server_refuses_the_same_call_by_name_and_by_alias(stack, name
     assert "ahoj" not in stack.access_log.read_text(encoding="utf-8")
 
 
+def logged(stack, tool: str, **fields) -> dict:
+    """The access record of *tool* on the box. It is written when the stream ends, after the reply."""
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        for record in stack.log():
+            if (record["machine"], record["tool"]) == (STRIH, tool) and fields.items() <= record.items():
+                return record
+        time.sleep(0.02)
+    raise AssertionError(f"no access record of {tool}: {stack.log()}")
+
+
 def test_the_fleet_servers_call_takes_a_reason_too(stack, caplog):
     shown(stack, answer(strih_snv=held(holder())))
     assert stack.fleet_call(override_rig_lease="  ").is_error
@@ -491,7 +532,7 @@ def test_the_fleet_servers_call_takes_a_reason_too(stack, caplog):
     done = stack.fleet_call(name=ALIAS, override_rig_lease=REASON)
 
     assert not done.is_error and done.content[0].text == "echo: ahoj"
-    record = next(r for r in stack.log() if r["machine"] == STRIH and r["outcome"] == "ok" and r["tool"] == "Echo")
+    record = logged(stack, "Echo", outcome="ok")
     assert record["rig_lease"] == OVERRIDDEN
     assert REASON in caplog.text and "čierny" not in stack.access_log.read_text(encoding="utf-8")
 

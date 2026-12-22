@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from fleet_harness import write_private_json
 from test_gateway_sync import FLEET, ME, Fleet, _assert_no_secret, _gateway_entry
 
 from remoteos.gateway.registry import Consumer, edit_registry, load_registry, token_sha256
@@ -97,9 +98,12 @@ def test_without_the_table_the_entries_are_direct_again_and_the_access_is_withdr
     fleet.ok()
     token = fleet.token_of(fleet.path, RIG)
     fleet.table("")
-    fleet.ok()
+    output = fleet.ok()
     assert fleet.servers(fleet.path)[RIG] == fleet.direct(RIG)
     assert fleet.consumer().machines == []
+    # the token left the file, so the way back does need a restart
+    assert "left the manifest" not in output and "needs no restart" not in output
+    assert "remoteos-mcp reaches no machine through the gateway now" in output
 
     fleet.table(TABLE)
     fleet.ok()
@@ -157,6 +161,19 @@ def test_a_box_of_the_table_that_no_machine_has_refuses_the_run(fleet):
     result = fleet.run()
     assert result.exit_code != 0 and "linux-typo" in result.output and "rig_lease" in result.output
     assert fleet.path.read_bytes() == before
+
+
+def test_a_second_name_for_a_rig_box_refuses_the_run(fleet):
+    """The lease protects the name in the table; the same box under another name would be open."""
+    before = fleet.path.read_bytes()
+    entries = json.loads(fleet.keystore.read_text(encoding="utf-8"))
+    entries["win-old-name"] = {**entries[RIG], "url": entries[RIG]["url"].replace(":8092", ":8093").upper()}
+    write_private_json(fleet.keystore, entries)
+    result = fleet.run()
+    assert result.exit_code != 0 and "win-old-name" in result.output and RIG in result.output
+    assert fleet.path.read_bytes() == before
+    fleet.table("")
+    fleet.ok()  # without the table, two names are nobody's business
 
 
 def test_a_gateway_project_is_written_as_before(fleet):

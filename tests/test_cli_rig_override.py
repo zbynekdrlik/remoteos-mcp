@@ -11,7 +11,7 @@ from fleet_harness import LoopbackServer
 from gateway_harness import FakeMachine
 from rig_lease_harness import answer, held, holder
 from test_cli_call import _restore_process_wide_cli_settings  # noqa: F401 (an autouse fixture)
-from test_gateway_rig_lease import OVERRIDDEN, REASON, RESTREAMER, STRIH, rig, shown, stack  # noqa: F401 (fixtures)
+from test_gateway_rig_lease import OVERRIDDEN, REASON, RESTREAMER, STRIH, logged, rig, shown, stack  # noqa: F401 (fixtures)
 
 from remoteos.cli_call import main
 from remoteos.gateway.rig_override import OVERRIDE_HEADER
@@ -42,7 +42,8 @@ def test_a_reason_runs_the_call(call, stack, caplog):  # noqa: F811
     caplog.set_level(logging.INFO)
     result = call("--override-rig-lease", REASON, STRIH, *ECHO)
     assert (result.exit_code, result.stdout) == (0, "echo: ahoj\n"), result.stderr
-    record = next(r for r in stack.log() if r["machine"] == STRIH and r["tool"] == "Echo")
+    assert "was not sent" not in result.stderr
+    record = logged(stack, "Echo")
     assert record["rig_lease"] == OVERRIDDEN
     assert REASON in caplog.text
 
@@ -60,6 +61,7 @@ def test_the_reason_is_not_sent_to_a_direct_entry(tmp_path):
         config = tmp_path / "direct.mcp.json"
         entry = {"type": "http", "url": f"{server.base_url}/mcp"}
         config.write_text(json.dumps({"mcpServers": {STRIH: entry}}), encoding="utf-8")
-        CliRunner().invoke(main, ["--config", str(config), "--override-rig-lease", "x", STRIH, *ECHO])
+        result = CliRunner().invoke(main, ["--config", str(config), "--override-rig-lease", "x", STRIH, *ECHO])
     assert box.received
+    assert "--override-rig-lease was not sent" in result.stderr
     assert all(OVERRIDE_HEADER not in {name.lower() for name, _ in sent["headers"]} for sent in box.received)
