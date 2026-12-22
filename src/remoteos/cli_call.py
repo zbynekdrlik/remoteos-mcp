@@ -729,8 +729,8 @@ def main(machine, tool, args, config, project, list_machines, timeout, cwd, json
             target = replace(resolve_machine(load_servers(path), machine, path), rig_override=override)
             if override is not None and not target.via_fleet and not target.override_header():
                 _echo(
-                    f"remoteos-call: --override-rig-lease was not sent: the entry {target.name} does not go through"
-                    " the gateway",
+                    f"remoteos-call: --override-rig-lease was not sent: the url of {target.name} does not end in"
+                    f" /{target.name}/mcp, as the gateway's do",
                     err=True,
                 )
             prepare_process()

@@ -189,7 +189,10 @@ class RigLease:
 
     async def _fetch(self, url: str) -> bytes:
         headers = {"accept": "application/json", "accept-encoding": "identity"}
-        response = await self._transport.handle_async_request(httpx2.Request("GET", url, headers=headers))
+        # Its own limits too: the library can swallow the cancellation of the limit around the whole read.
+        limits = {"timeout": dict.fromkeys(("connect", "read", "write", "pool"), READ_S)}
+        request = httpx2.Request("GET", url, headers=headers, extensions=limits)
+        response = await self._transport.handle_async_request(request)
         body = bytearray()
         try:
             if response.status_code != 200:
@@ -208,8 +211,12 @@ class RigLease:
         if self._manifest_read is None:
             self._manifest_read = asyncio.create_task(in_daemon_thread(self._manifest.changed))
         reading = self._manifest_read
+        await asyncio.wait({reading}, timeout=READ_S)  # never drops a result, unlike wait_for
         try:
-            manifest = await asyncio.wait_for(asyncio.shield(reading), READ_S)
+            if not reading.done():
+                raise TimeoutError
+            self._manifest_read = None
+            manifest = reading.result()
         except (ManifestError, OSError, RecursionError) as exc:
             if self._manifest_ok:  # the type only: the manifest's error texts repeat values
                 logger.warning(
@@ -220,9 +227,6 @@ class RigLease:
                 )
             self._manifest_ok = False
             return
-        finally:
-            if reading.done():
-                self._manifest_read = None
         self._manifest_ok = True
         if manifest is not None:
             self._apply(manifest)
