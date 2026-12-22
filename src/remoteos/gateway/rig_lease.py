@@ -131,6 +131,7 @@ class RigLease:
         self._manifest = ManifestFile(manifest_path)
         self._manifest_ok = True
         self._manifest_read: asyncio.Task | None = None  # one that still hangs
+        self._stopping = False
         self._monotonic = monotonic
         self._refresh_s = refresh_s
         self._table: RigLeaseTable | None = None
@@ -270,6 +271,7 @@ class RigLease:
         try:
             yield
         finally:
+            self._stopping = True  # the HTTP library swallows a cancellation now and then
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             if self._manifest_read is not None:
@@ -277,9 +279,10 @@ class RigLease:
             await self._transport.aclose()
 
     async def _run(self) -> None:
-        while True:
+        while not self._stopping:
             try:
                 await self.refresh()
             except Exception as exc:  # an unattended task: one bad round never ends it
                 logger.error("rig lease: a round failed (%s), trying again", type(exc).__name__)
-            await asyncio.sleep(self._refresh_s)
+            if not self._stopping:
+                await asyncio.sleep(self._refresh_s)
