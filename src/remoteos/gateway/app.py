@@ -30,7 +30,8 @@ another account holds is only FLAGGED, in the access log and the service log, an
 
 The rig lease (#165, ``rig_lease.py``) does refuse: right before step 5, a ``tools/call`` to a broadcast
 box that ANOTHER project holds is answered with a tool error naming the holder (HTTP 200, so the agent
-reads it), and nothing is sent to the box. Every other request passes.
+reads it), and nothing is sent to the box. Every other request passes. An override header with a reason
+(``rig_override.py``) lets that one call through; the header itself never goes to a machine.
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ from remoteos.gateway.fleet import FLEET_MCP_PATH, FleetEndpoint
 from remoteos.gateway.measure import Measurement
 from remoteos.gateway.registry import LiveConfig, Registry, is_valid_machine_name
 from remoteos.gateway.rig_lease import RigLease
+from remoteos.gateway.rig_override import OVERRIDE_HEADER, decode_reason
 from remoteos.gateway.unreachable import cause_of, describe
 
 logger = logging.getLogger("remoteos.gateway")
@@ -108,8 +110,9 @@ _HOP_BY_HOP = frozenset(
         b"upgrade",
     }
 )
-# Never forwarded upstream: the consumer's own credential, values httpx recomputes, and
-# client-controlled forwarding headers (the machine sees dev1 as the client, nothing else).
+# Never forwarded upstream: the consumer's own credential, values httpx recomputes,
+# client-controlled forwarding headers (the machine sees dev1 as the client, nothing else), and the
+# rig lease's override, which is for the gateway only.
 _STRIP_REQUEST = _HOP_BY_HOP | {
     b"host",
     b"authorization",
@@ -120,6 +123,7 @@ _STRIP_REQUEST = _HOP_BY_HOP | {
     b"x-forwarded-port",
     b"x-forwarded-proto",
     b"x-real-ip",
+    OVERRIDE_HEADER.encode("ascii"),
 }
 _STRIP_RESPONSE = _HOP_BY_HOP
 
@@ -367,15 +371,30 @@ class Gateway:
                 flag["kind"],
             )
 
-    def rig_lease_refusal(self, entry: _Entry, rpc: RpcSummary, registry: Registry) -> JSONResponse | None:
-        """The answer to a tool call for a box that another project holds (#165), or None: send it on.
+    def rig_lease_refusal(
+        self, entry: _Entry, rpc: RpcSummary, registry: Registry, override: str | None
+    ) -> JSONResponse | None:
+        """The answer to a tool call for a box that another project holds (#165), or None: send it on,
+        also because *override* (the header) gives a reason. That reason is in the service log only.
         Both paths come through here, ``/<machine>/mcp`` and the fleet server's ``Call``."""
         if self.rig_lease is None or not rpc.call_ids:
             return None
         hold = self.rig_lease.held_against(entry.consumer, registry, entry.machine)
         if hold is None:
             return None
-        entry.rig_lease = {"resource": hold.resource, "holder": hold.holder, "overridden": False}
+        reason = decode_reason(override)
+        entry.rig_lease = {"resource": hold.resource, "holder": hold.holder, "overridden": reason is not None}
+        if reason is not None:
+            logger.warning(
+                "rig lease OVERRIDDEN: machine=%r consumer=%s tool=%r box=%s holder=%s reason: %s",
+                entry.machine,
+                entry.consumer,
+                entry.tool,
+                hold.resource,
+                hold.holder,
+                reason,
+            )
+            return None
         self.finish(entry, 200, "refused_rig_lease")
         return tool_refusal(rpc, hold.refusal())
 
@@ -421,7 +440,7 @@ class Gateway:
             self._record(entry)
             return jsonrpc_error(503, f"Machine '{entry.machine}' is not configured on the gateway", rpc.request_id)
 
-        refused = self.rig_lease_refusal(entry, rpc, registry)
+        refused = self.rig_lease_refusal(entry, rpc, registry, request.headers.get(OVERRIDE_HEADER))
         if refused is not None:
             return refused
 

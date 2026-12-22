@@ -420,7 +420,7 @@ def list_cmd(paths: _Paths) -> None:
 @click.option("--tail", type=click.IntRange(min=1), default=20, show_default=True, help="Last N records.")
 @click.pass_obj
 def log_cmd(paths: _Paths, consumer_name: str | None, tail: int) -> None:
-    """Show the access log (time, consumer, machine, method, tool, status, duration, measurement flags)."""
+    """Show the access log (time, consumer, machine, method, tool, status, duration, measurement flags, rig lease)."""
     records = read_access_log(paths.access_log, consumer=consumer_name, tail=tail)
     if not records:
         click.echo(f"no matching records in {paths.access_log}")
@@ -434,6 +434,7 @@ def log_cmd(paths: _Paths, consumer_name: str | None, tail: int) -> None:
             f"{_printable(r.get('machine', '?'))}  {_printable(r.get('http_method', '?'))} {rpc}  "
             f"status={_printable(r.get('status'))}  {_printable(r.get('outcome', '?'))}  "
             f"{_printable(r.get('duration_ms', '?'))}ms{_window_text(r.get('measure_window'))}"
+            f"{_lease_text(r.get('rig_lease'))}"
         )
 
 
@@ -445,6 +446,14 @@ def _window_text(flags: object) -> str:
         if isinstance(flag, dict) and all(isinstance(flag.get(key), str) for key in ("kind", "box", "account"))
     ]
     return "  window: " + _printable(", ".join(shown)) if shown else ""
+
+
+def _lease_text(met: object) -> str:
+    """The rig lease (#165) one call met. Older records have none; a damaged one shows none."""
+    if not isinstance(met, dict) or not all(isinstance(met.get(key), str) for key in ("resource", "holder")):
+        return ""
+    did = "OVERRIDDEN" if met.get("overridden") is True else "refused"
+    return "  rig lease: " + _printable(f"{did}, {met['resource']} held by {met['holder']}")
 
 
 def _printable(value: object) -> str:

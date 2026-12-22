@@ -7,6 +7,7 @@ once per project; after that a machine is usable the moment the manifest and key
 - ``ListMachines()``: the machines this token may use, with OS, reachability and version.
 - ``MachineTools(machine)``: that machine's tools with their schemas.
 - ``Call(machine, tool, arguments)``: one tool call; its result comes back as the machine gave it.
+  ``override_rig_lease`` is the emergency reason of the rig lease (#165), passed on as its header.
 
 **There is no second access path.** ``Call`` and ``MachineTools`` are a fastmcp ``Client`` speaking
 to ``Gateway.handle`` in-process with the consumer's own bearer token, exactly as if the consumer
@@ -60,6 +61,7 @@ from remoteos.gateway.probe import (
     probe_version,
 )
 from remoteos.gateway.registry import FLEET_SERVER, is_valid_machine_name
+from remoteos.gateway.rig_override import OVERRIDE_HEADER, encode_reason
 from remoteos.mcp_sse import allow_large_replies
 
 if TYPE_CHECKING:
@@ -269,15 +271,23 @@ class FleetEndpoint:
             ]
 
         @server.tool(name="Call")
-        async def call(machine: str, tool: str, arguments: dict[str, Any] | None = None) -> CallToolResult:
+        async def call(
+            machine: str,
+            tool: str,
+            arguments: dict[str, Any] | None = None,
+            override_rig_lease: str | None = None,
+        ) -> CallToolResult:
             """Run *tool* on *machine* (its name or an alias) with *arguments*. The result is the
             machine's own: text, images and structured content pass through, and a tool's failure stays a tool error.
 
             Copying a file: run `remoteos-call --project <p> <machine> put <local> <remote>` or
             `remoteos-call --project <p> <machine> get <remote> <local>` in a shell instead (any size,
-            sha256-checked, atomic). Never base64-encode a file into FileUpload by hand."""
+            sha256-checked, atomic). Never base64-encode a file into FileUpload by hand.
+
+            A broadcast box that another project has reserved refuses the call and names the holder: wait
+            for the release. Only in an emergency, give the reason in *override_rig_lease* (it is logged)."""
             target, authorization = self._admit(machine, "Call")
-            async with self._session(target, authorization) as client:
+            async with self._session(target, authorization, override_rig_lease) as client:
                 # Not client.call_tool_mcp: its SDK path validates the result with a tools/list
                 # AFTER the tool ran, so a box that fails that second step turns a finished call
                 # into an error, and the caller runs it again. The result is the machine's anyway.
@@ -332,12 +342,17 @@ class FleetEndpoint:
         )
 
     @asynccontextmanager
-    async def _session(self, target: _Target, authorization: str) -> AsyncIterator[Client]:
+    async def _session(
+        self, target: _Target, authorization: str, override: str | None = None
+    ) -> AsyncIterator[Client]:
         statuses: list[int] = []
         cap = _ReplyCap(self.machine_app, self.budget, get_http_request().scope[_RESERVATION_KEY])
         transport = StreamableHttpTransport(
             f"{_INTERNAL_BASE}/{target.name}/mcp",
-            headers={"Authorization": authorization},
+            headers={
+                "Authorization": authorization,
+                **({OVERRIDE_HEADER: encode_reason(override)} if override else {}),
+            },
             httpx_client_factory=functools.partial(self._http_client, cap, statuses.append),
         )
         client = Client(transport, timeout=_CALL_TIMEOUT_SECONDS, init_timeout=_INIT_TIMEOUT_SECONDS, mode="legacy")
