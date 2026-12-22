@@ -40,7 +40,8 @@ server name, so tool names (`mcp__win-stream-snv__Shell`) never change:
 
 The exception is the remoteos-mcp project itself (`mode = "direct"`). It keeps DIRECT entries
 (machine url + machine key, from the key store), so it can debug a machine while the gateway is
-down. Every other entry (n8n, playwright, codex-bridge, ...) is never touched: it stays
+down. Its rig boxes (`[rig_lease.machines]` in `projects.toml`, #165) are gateway entries even there, because
+the gateway enforces the rig lease. Every other entry (n8n, playwright, codex-bridge, ...) is never touched: it stays
 byte-equal. Edit those by hand as before.
 
 A session's 401 / `AUTH_HEADER_REJECTED` has TWO causes since #51. Tell them apart first, on dev1,

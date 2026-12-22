@@ -188,6 +188,7 @@ def serve(paths: _Paths, host: str, port: int, log_level: str, local_host: str, 
     from remoteos.gateway.check import DEFAULT_STATUS_PATH
     from remoteos.gateway.measure import Measurement
     from remoteos.gateway.registry import LiveConfig
+    from remoteos.gateway.rig_lease import RigLease
 
     log.info(
         "remoteos-gateway v%s: bind=%s:%d registry=%s machines=%s access_log=%s status_file=%s",
@@ -211,7 +212,13 @@ def serve(paths: _Paths, host: str, port: int, log_level: str, local_host: str, 
         local_host=local_host,
         write_counter=write_counter,
     )
-    app = create_app(config, AccessLog(paths.access_log), measurement=measurement, status_file=DEFAULT_STATUS_PATH)
+    app = create_app(
+        config,
+        AccessLog(paths.access_log),
+        measurement=measurement,
+        status_file=DEFAULT_STATUS_PATH,
+        rig_lease=RigLease(paths.manifest),
+    )
     uvicorn.run(
         app,
         host=host,
@@ -413,7 +420,7 @@ def list_cmd(paths: _Paths) -> None:
 @click.option("--tail", type=click.IntRange(min=1), default=20, show_default=True, help="Last N records.")
 @click.pass_obj
 def log_cmd(paths: _Paths, consumer_name: str | None, tail: int) -> None:
-    """Show the access log (time, consumer, machine, method, tool, status, duration, measurement flags)."""
+    """Show the access log (time, consumer, machine, method, tool, status, duration, measurement flags, rig lease)."""
     records = read_access_log(paths.access_log, consumer=consumer_name, tail=tail)
     if not records:
         click.echo(f"no matching records in {paths.access_log}")
@@ -427,6 +434,7 @@ def log_cmd(paths: _Paths, consumer_name: str | None, tail: int) -> None:
             f"{_printable(r.get('machine', '?'))}  {_printable(r.get('http_method', '?'))} {rpc}  "
             f"status={_printable(r.get('status'))}  {_printable(r.get('outcome', '?'))}  "
             f"{_printable(r.get('duration_ms', '?'))}ms{_window_text(r.get('measure_window'))}"
+            f"{_lease_text(r.get('rig_lease'))}"
         )
 
 
@@ -438,6 +446,14 @@ def _window_text(flags: object) -> str:
         if isinstance(flag, dict) and all(isinstance(flag.get(key), str) for key in ("kind", "box", "account"))
     ]
     return "  window: " + _printable(", ".join(shown)) if shown else ""
+
+
+def _lease_text(met: object) -> str:
+    """The rig lease (#165) one call met. Older records have none; a damaged one shows none."""
+    if not isinstance(met, dict) or not all(isinstance(met.get(key), str) for key in ("resource", "holder")):
+        return ""
+    did = "OVERRIDDEN" if met.get("overridden") is True else "refused"
+    return "  rig lease: " + _printable(f"{did}, {met['resource']} held by {met['holder']}")
 
 
 def _printable(value: object) -> str:

@@ -61,7 +61,7 @@ from typing import Protocol
 
 from remoteos.gateway.bounded import in_daemon_thread
 from remoteos.gateway.counter_file import COUNTER_NAME, CounterFile
-from remoteos.gateway.manifest import ManifestError, load_manifest
+from remoteos.gateway.manifest import ManifestError, ManifestFile
 from remoteos.gateway.measure_registry import (
     MeasureRegistry,
     ProblemLog,
@@ -71,7 +71,7 @@ from remoteos.gateway.measure_registry import (
     match_boxes,
     read_registry,
 )
-from remoteos.gateway.registry import SYNC_MANAGER, LiveConfig, Registry, file_signature
+from remoteos.gateway.registry import SYNC_MANAGER, LiveConfig, Registry
 
 logger = logging.getLogger("remoteos.gateway.measure")
 
@@ -174,7 +174,7 @@ class Measurement:
         self._windows: dict[str, dict[str, Window]] = {}  # machine host -> account -> window
         self._config = config
         self._root = Path(root)
-        self._manifest_path = Path(manifest_path)
+        self._manifest = ManifestFile(manifest_path)
         self._local_host = local_host
         self._clock = clock
         self._period_s = period_s
@@ -189,7 +189,6 @@ class Measurement:
             account = current_account()
             self._file = CounterFile(self._root / account / COUNTER_NAME if account else None, self._problems)
         self._accounts: dict[str, str] = {}  # consumer -> account, from the manifest
-        self._manifest_signature: object = object()  # never equal to a real one: the first read loads it
 
     # -- per call: memory only, and never an error for the caller ------------------------------
 
@@ -252,21 +251,19 @@ class Measurement:
     def _read_manifest(self) -> None:
         """A deleted manifest maps nobody. A broken one keeps the last good mapping, like the gateway's other files."""
         try:
-            signature = file_signature(self._manifest_path)
-            if signature == self._manifest_signature:
-                return
-            projects = load_manifest(self._manifest_path).projects.values() if signature else ()
+            manifest = self._manifest.changed()
         except (ManifestError, OSError, RecursionError) as exc:
             # the type only: the manifest's error texts repeat values
             self._problems.report(
                 "gateway",
-                self._manifest_path.name,
+                self._manifest.path.name,
                 f"cannot be used ({type(exc).__name__}): the consumers' accounts"
                 " stay as they were; `remoteos-gateway sync-configs --dry-run` says why",
             )
             return
-        self._accounts = {p.consumer: p.account for p in projects if p.host == self._local_host}
-        self._manifest_signature = signature
+        if manifest is None:
+            return
+        self._accounts = {p.consumer: p.account for p in manifest.projects.values() if p.host == self._local_host}
         logger.info("measurement windows: %d consumer(s) have an account on %s", len(self._accounts), self._local_host)
 
     # -- the counter file ----------------------------------------------------------------------

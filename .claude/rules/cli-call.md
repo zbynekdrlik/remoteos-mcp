@@ -5,6 +5,7 @@ paths:
   - "tests/test_cli_call.py"
   - "tests/test_cli_transfer.py"
   - "tests/test_cli_put_and_shell_fields.py"
+  - "tests/test_cli_rig_override.py"
 ---
 
 # `remoteos-call`, the script client (#70) — gotchas
@@ -34,6 +35,9 @@ paths:
   has no machine entries (fleet_only), so a normal config lists offline. A fleet reply is capped
   at 20 MB (`fleet._ReplyBudget`): `get` reads 4 MB ranges (#180), so only an old box's
   whole-file get meets it.
+- **`--override-rig-lease` (#165):** `Machine.rig_override` travels as a header on the machine's own gateway
+  url, as the `override_rig_lease` argument through `fleet`, and not at all to a direct url. The gateway
+  decides; nothing here reads a lease.
 - **The task manager prefixes `[task:<id>] ` to the FIRST TEXT block** (`taskmanager.wrap_sync_tool`),
   success and error alike — not always the first block (Snapshot: image first), and a reply
   without text gets a prefix-only text block in front. `result_text` strips it ONCE there and drops

@@ -2,8 +2,9 @@
 
 Each line carries: time, consumer, machine, HTTP method, JSON-RPC ``method``,
 ``params.name`` for ``tools/call``, status, outcome and duration, and ``measure_window`` only
-when the call reached a box another account holds (#151, ``measure.py``). It NEVER carries the
-bearer token, the machine key, or any tool argument. The writer rotates the file to
+when the call reached a box another account holds (#151, ``measure.py``), and ``rig_lease`` only when
+it met another project's rig lease (#165: resource, holder, whether it was overridden). It NEVER carries
+the bearer token, the machine key, any tool argument, or the reason of an override. The writer rotates the file to
 ``<name>.1`` once it passes ``max_bytes`` so an unattended service cannot fill the disk.
 """
 
