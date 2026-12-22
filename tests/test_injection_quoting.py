@@ -148,7 +148,10 @@ def test_windows_launch_app_puts_name_and_args_in_single_quoted_literals(win_ses
     assert mod.launch_app(PAYLOAD, "'; calc; '") == f"Launched {PAYLOAD}"
     [(argv, _)] = calls
     assert_runs_powershell(
-        argv, windows_python, "Start-Process '$(Set-Content x pwned)' -ArgumentList '''; calc; '''"
+        argv,
+        windows_python,
+        "(Get-Process -Id $PID).PriorityClass = 'Normal'; "
+        "Start-Process '$(Set-Content x pwned)' -ArgumentList '''; calc; '''",
     )
 
 

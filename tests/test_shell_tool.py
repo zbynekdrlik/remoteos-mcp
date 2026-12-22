@@ -183,3 +183,10 @@ def test_the_cli_default_is_the_tools_default():
 
     default = inspect.signature(server.Shell).parameters["timeout"].default
     assert cli_call.SHELL_DEFAULT_TIMEOUT_S == default == 120
+
+
+def test_the_description_says_shell_is_below_normal_and_points_to_app_launch():
+    # #122: a video program started from Shell lost the CPU to ordinary programs
+    doc = " ".join(server.Shell.__doc__.split())
+    assert "BelowNormal" in doc
+    assert 'App(action="launch")' in doc
