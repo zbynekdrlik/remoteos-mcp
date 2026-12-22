@@ -88,6 +88,7 @@ if (-not $desktopUser) {
     Write-Host "  [X] Nobody is signed in at the console and no RemoteOSMCP task names an account, so the desktop user is unknown" -ForegroundColor Red
     Write-Host "      -- nothing was changed on this box" -ForegroundColor Red
     Write-Host "      Sign in at the PC as the user the server ran for, and run the uninstaller there." -ForegroundColor Yellow
+    Write-Host "      Already signed in there: delete .remoteos-mcp in that user's profile and $env:ProgramData\remoteos-mcp by hand." -ForegroundColor Yellow
     Exit-RemoteOSUninstaller
 }
 if ($env:USERNAME -ieq $desktopUser) {
