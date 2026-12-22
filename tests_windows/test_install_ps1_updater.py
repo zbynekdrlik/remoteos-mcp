@@ -1,12 +1,11 @@
 """The Windows side of #65 in real PowerShell: the ring, the updater's task action, the rollback trap
-(run for real against a venv, with a dead installer pid), and the uninstaller's desktop profile.
+(run for real against a venv, with a dead installer pid). The uninstaller: test_uninstall_ps1.py.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -256,47 +255,6 @@ Exit-RemoteOSAfterFailure -Reason 'x' -Output '' -Point ([pscustomobject]@{ Ref 
     result = _run(tmp_path, body)
     assert result.returncode == 1
     assert result.stdout.index("ROLLBACK") < result.stdout.index("DISARM")
-
-
-def _uninstall_functions(tmp_path: Path) -> Path:
-    text = (ROOT / "uninstall.ps1").read_text(encoding="utf-8")
-    functions = re.findall(r"^function .*?^}\n", text, re.S | re.M)
-    path = tmp_path / "uninstall-functions.ps1"
-    path.write_text("".join(functions), encoding="utf-8-sig")
-    return path
-
-
-@pytest.mark.parametrize(("sessions", "expected"), [
-    ([" USERNAME  SESSIONNAME  ID  STATE", ">foh  console  1  Active"], "foh"),
-    ([" admin  rdp-tcp#1  2  Active", " foh  console  1  Active"], "foh"),
-    (["No User exists for *"], "runner"),
-])
-def test_the_uninstaller_finds_the_console_user_s_profile_not_its_own(tmp_path, sessions, expected):
-    root = tmp_path / "Users"
-    for name in ("foh", "runner"):
-        (root / name).mkdir(parents=True)
-    script = tmp_path / "t.ps1"
-    listed = ", ".join(_q(line) for line in sessions)
-    script.write_text(f"""
-. {_q(_uninstall_functions(tmp_path))}
-Write-Host (Get-RemoteOSDesktopProfile -Sessions @({listed}) -UserName 'runner' -FallbackProfile 'FALLBACK' `
-    -ProfilesRoot {_q(root)})
-""", encoding="utf-8-sig")
-    result = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    assert result.stdout.strip() == str(root / expected), result.stderr
-
-
-def test_a_console_user_with_no_profile_falls_back(tmp_path):
-    script = tmp_path / "t.ps1"
-    script.write_text(f"""
-. {_q(_uninstall_functions(tmp_path))}
-Write-Host (Get-RemoteOSDesktopProfile -Sessions @('x console 1 Active') -UserName 'r' -FallbackProfile 'FALLBACK' `
-    -ProfilesRoot {_q(tmp_path)})
-""", encoding="utf-8-sig")
-    result = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    assert result.stdout.strip() == "FALLBACK", result.stderr
 
 
 def test_registering_is_idempotent_and_leaves_a_daily_catching_up_highest_task(tmp_path):

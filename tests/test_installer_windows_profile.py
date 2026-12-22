@@ -7,11 +7,16 @@ and PYTHONUSERBASE went into the admin's profile while the RemoteOSMCP task ran 
 user: /health never answered and the install failed with nothing to roll back.
 
 The lookup itself (account -> SID -> ProfileList) runs in real PowerShell 5.1:
-tests_windows/test_install_ps1_profile.py.
+tests_windows/test_install_ps1_profile.py. The uninstaller had the same guess and deleted the running
+admin's folder; its whole run is in tests_windows/test_uninstall_ps1.py.
 """
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
+import pytest
 from test_installer_windows_key import _STATE_CHANGES, _code_lines, _flow_lines, _function_code, _function_names
 
 
@@ -56,3 +61,42 @@ def test_no_profile_for_the_desktop_user_stops_the_run_before_any_change() -> No
     config = next(n for n, line in _flow_lines() if line == '$ConfigDir = "$desktopProfile\\.remoteos-mcp"')
     assert block[-1][0] < config, (block[-1][0], config)
 
+
+
+ROOT = Path(__file__).parent.parent
+SHARED = ("Get-RemoteOSAccount", "Get-RemoteOSProfilePath", "Get-RemoteOSDesktopUser", "Test-RemoteOSLink",
+          "Remove-RemoteOSTree")
+
+
+def _function(text: str, name: str) -> str:
+    found = re.findall(rf"^function {name}\(.*?^}}\n", text, re.S | re.M)
+    assert len(found) == 1, (name, len(found))
+    return found[0]
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_the_uninstaller_s_function_is_the_installer_s(name) -> None:
+    ours, theirs = ((ROOT / file).read_text(encoding="ascii") for file in ("uninstall.ps1", "install.ps1"))
+    assert _function(ours, name) == _function(theirs, name)
+
+
+def test_the_uninstaller_never_guesses_a_profile() -> None:
+    text = (ROOT / "uninstall.ps1").read_text(encoding="ascii")
+    assert "C:\\Users" not in text and "Fallback" not in text
+    lines = [line.strip() for line in text.splitlines()]
+    own = lines.index("$desktopProfile = $env:USERPROFILE")
+    assert text.count("$env:USERPROFILE") == 1
+    assert lines[own - 1:own + 4] == ["if ($env:USERNAME -ieq $desktopUser) {", "$desktopProfile = $env:USERPROFILE",
+                                      "} else {", "$desktopProfile = Get-RemoteOSProfilePath $desktopUser", "}"]
+
+
+def test_the_uninstaller_stops_before_its_first_change_when_there_is_no_profile() -> None:
+    text = (ROOT / "uninstall.ps1").read_text(encoding="ascii")
+    block = text.split("if (-not $desktopProfile) {\n", 1)[1].split("\n}\n", 1)[0]
+    assert "nothing was changed on this box" in block and block.splitlines()[-1].strip().startswith(
+        "Exit-RemoteOSUninstaller")
+    assert "exit 1" in _function(text, "Exit-RemoteOSUninstaller")
+    flow = text.index("if (-not $desktopProfile) {")
+    for change in ("schtasks /End", "Stop-Process -Id", "Unregister-ScheduledTask", "Remove-NetFirewallRule",
+                   "Remove-RemoteOSTree $folder"):
+        assert flow < text.index(change), change
