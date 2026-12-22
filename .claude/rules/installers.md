@@ -9,6 +9,9 @@ paths:
   - "src/remoteos/selfupgrade.py"
   - "tests/test_selfupgrade.py"
   - "src/remoteos/updater.py"
+  - "src/remoteos/ro_window.py"
+  - "tests/test_ro_window.py"
+  - "tests_ro_root/**"
   - "tests/test_updater.py"
   - "tests_windows/test_install_ps1_updater.py"
   - "uninstall-linux.sh"
@@ -94,6 +97,35 @@ The full text of this rule is in `.claude/rules-reference/installers.md`, which 
 <!-- rules-split abfef8f6 600ce467 28edfec8 9ce6bc9e b6dd0e19 eca6d7c3 6be86df8 8f4eda62 d26c8511 4740fb8b 0347d265 c2ba360c 31313865 4aca6eed 6a261ce9 b9011b13 8b1a2bca d380e734 0cb9badc 4f802f63 400735c5 6280217a d13ba594 -->
 
 ## Newest sections, in full
+
+## Linux: a read-only root (#174)
+
+- `35-window.sh` is the only part that mounts; its contract is camera-box's `ro-window.md`: inside the
+  window only file writes, the root's mode is READ back (never mount's exit code), a window that does not
+  close starts nothing and names the holders. A new step that writes to `/` calls `open_window` first
+  (nothing on a rw root); a new step that starts a unit comes after `close_window` (`enable_now` +
+  `start_enabled` for `enable --now`).
+- Up to four windows: the build, the switch, a rollback, what follows the proof (one more to enroll).
+  Everything from the network is before them: `fetch_wheels` runs `pip wheel` in a throwaway venv in
+  `WORK_DIR`, the window's pip is `--no-index --no-deps`.
+- **A deleted file that a process still has open or mapped makes `remount,ro` fail**, whoever deleted it.
+  So `prune_builds` keeps a build in use (`build_in_use`; on every box, the updater that started the run
+  counts too), and a rollback stops the failed new agent before it deletes that agent's build.
+- `open_window` looks at the root's mode, not at `WINDOW`: camera-box's window may end inside ours.
+- A rollback whose window does not close is owed (`ROLLBACK_OWED`): on_exit tries the close once more and only
+  then restarts and proves the old agent. A failed close is no upgrade attempt for the updater's limit of two.
+- `RESTARTED` empty = the old agent never stopped: a switch whose window does not close leaves it running.
+- `/run/remoteos-mcp-install.window` marks an open window. A rw root with the mark is a window that a
+  SIGKILL or a busy root left open: the next installer run closes it, and so does every updater run, before it
+  reads the releases. The mode is read under the install lock, and the updater takes
+  that lock for its own window (`ro_window.py`, only for the attempt record), so neither takes the other's
+  window for a rw root. A run inside camera-box's own rw window sees a rw root and remounts nothing.
+- On such a root SIGPIPE is ignored for the whole run: at its default a lost console would end bash with the
+  window open.
+- **Tests:** the fake box models the kernel's refusal and reports every write made while the root reads ro
+  (`make_root_read_only`, `written_while_ro`). `tests_ro_root/` runs the installer on a real tmpfs root: its
+  `run.sh` needs root (CI's `test` job: sudo), so plain `pytest` does not collect it. `mount -o remount`
+  merges fstab's options for `/`, which is why run.sh hides the machine's fstab.
 
 ## Windows
 

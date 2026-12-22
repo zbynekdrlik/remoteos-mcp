@@ -36,7 +36,9 @@ keep_boot_name() {
     rm -f "$BOOT_NAME"
 }
 
-# Remove everything in the store but the live build and the links that lead to it.
+# Remove everything in the store but the live build and the links that lead to it. A build a live
+# process still uses (the old agent of an enable-only run, the updater that started this run) waits
+# for the next run.
 prune_builds() {
     local keep entry
     [[ -d "$VENV_STORE" ]] || return 0
@@ -44,7 +46,12 @@ prune_builds() {
     keep=$(readlink -f "$VENV_LINK" 2>/dev/null || true)
     for entry in "$VENV_STORE"/* "$VENV_STORE"/.[!.]*; do
         [[ -e "$entry" || -L "$entry" ]] || continue  # an unmatched glob
-        [[ -n "$keep" && "$(readlink -f "$entry")" == "$keep" ]] || rm -rf "$entry"
+        [[ -n "$keep" && "$(readlink -f "$entry")" == "$keep" ]] && continue
+        if [[ ! -L "$entry" ]] && build_in_use "$entry"; then
+            say "Old build kept, a running process uses it (the next run removes it): ${entry}"
+        else
+            rm -rf "$entry"
+        fi
     done
 }
 

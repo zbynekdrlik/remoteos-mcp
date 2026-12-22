@@ -13,6 +13,10 @@ updater_timer_text() {
         "[Install]" "WantedBy=timers.target"
 }
 
+updater_not_enabled() {
+    say "[!] The updater's timer could not be enabled: this box stays on v${PKG_VER} until a re-run"
+}
+
 # After the proof: nothing here touches the running server, and a failure leaves the proven install
 # up. Not on enable-only boxes: camera-box's provisioning updates its cams (#60), and a timer here
 # would fight its pin (one a default run left there goes). The ring stays what the box has, unless
@@ -35,8 +39,8 @@ install_updater() {
     write_if_changed "$UPDATER_SERVICE" 644 "Updater unit" <<<"$(updater_service_text)"
     write_if_changed "$UPDATER_TIMER" 644 "Updater timer" <<<"$(updater_timer_text)"
     if [[ -n "$CHANGED" ]]; then systemctl daemon-reload; fi
-    if ! systemctl enable --now "${UPDATER_TIMER##*/}" >/dev/null 2>&1; then
-        say "[!] The updater's timer could not be enabled: this box stays on v${PKG_VER} until a re-run"
+    if ! enable_now "${UPDATER_TIMER##*/}"; then
+        updater_not_enabled
         return 0
     fi
     say "Updater: daily, ring $(sed -n 's/.*"ring": "\([a-z]*\)".*/\1/p' "$UPDATER_CONFIG")"

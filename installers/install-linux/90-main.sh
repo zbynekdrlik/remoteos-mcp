@@ -11,6 +11,7 @@ main() {
     VENV_CURRENT="$VENV_STORE/current"
     BOOT_NAME="$VENV_STORE/.boot-name"
     LOCK_FILE="/run/remoteos-mcp-install.lock"
+    WINDOW_MARK="/run/remoteos-mcp-install.window"
     CGROUP_FILE="/proc/self/cgroup"
     HEALTH_TRIES=12
     HEALTH_SLEEP=5
@@ -44,7 +45,7 @@ main() {
     WORK_DIR="" WAS_PENDING="" SESSION_TYPE="" SESSION_DISPLAY="" UNIT_DISPLAY=""
     ARMED="" INTERRUPTED="" CHANGED="" SWAPPED="" NEW_BUILD="" STORE_CREATED=""
     PREV_LINK_TARGET="" PREV_CURRENT_TARGET="" ADOPTED_DIR="" HAD_UNIT="" HEALTH_FAILURE="" MODIFIED="" PREV_PROVEN=""
-    GI_LINKED="" WRITE_TMP="" SUDOERS_TMP=""
+    GI_LINKED="" WRITE_TMP="" SUDOERS_TMP="" ROOT_RO="" WINDOW="" RESTARTED="" START_LATER="" ROLLBACK_OWED=""
 
     printf '\n  RemoteOS MCP Installer (Linux)\n  Remote desktop control for Claude Code\n\n'
 
@@ -52,9 +53,6 @@ main() {
         fail "This installer must be run as root (via sudo)."
     fi
     if [[ "$EUID" -eq 0 ]]; then PIP_HOME=/root; else PIP_HOME="${HOME:-/tmp}"; fi
-    if command -v findmnt &>/dev/null && [[ ",$(findmnt -no OPTIONS / 2>/dev/null || true)," == *,ro,* ]]; then
-        fail "Root filesystem is read-only — nothing was changed on this box. A camera-box cam is read-only by design: update it through camera-box's provisioning (its rw window). Elsewhere: mount -o remount,rw / for this run, then rerun."
-    fi
     check_inputs
     check_enroll_inputs
     ! grep -q "/${SERVICE_NAME}\.service" "$CGROUP_FILE" 2>/dev/null || fail "this run is inside ${SERVICE_NAME}.service (the agent's own Shell): its restart (or a rollback's stop) would kill the run — nothing was changed on this box. Use the SelfUpgrade tool, or SSH."
@@ -67,6 +65,8 @@ main() {
     umask 022
     chmod 600 "$LOCK_FILE"  # an older run's lock was 0644
     flock -n 9 || fail "another install-linux.sh run holds ${LOCK_FILE} — nothing was changed on this box"
+    detect_root
+    check_enroll_box
 
     echo "  [1/6] Checking Python and the box..."
     find_python
@@ -76,10 +76,11 @@ main() {
     echo "  [2/6] Auth key..."
     resolve_key
 
-    WORK_DIR=$(mktemp -d)
+    WORK_DIR=$(mktemp -d) || fail "no temporary directory (TMPDIR, else /tmp, must be writable) — nothing was changed on this box"
     exec 3>&1 4>&2
     trap on_exit EXIT
     trap on_signal HUP INT TERM
+    [[ -z "$ROOT_RO" ]] || trap '' PIPE
     prepare_sudoers
 
     echo "  [3/6] Downloading the source..."
@@ -110,6 +111,7 @@ main() {
     fi
     [[ "$POLICY" != restart ]] || poll_running_install read  # before the switch: what a failure may go back to
     arm
+    open_window
     mkdir -p "$CONFIG_DIR"
     invocation_id >"$PENDING_FILE"
     if [[ -n "$NEW_BUILD" ]]; then
@@ -123,7 +125,9 @@ main() {
     fi
     disarm
     exec 3>&- 4>&-
+    # From here on the new install stands. One more window: old files out, the admin's and updater's in.
     if [[ "$POLICY" == restart ]]; then
+        open_window
         rm -f "$PENDING_FILE"
         say "Health check OK: v${PKG_VER}; an authenticated request answered 200, an unauthenticated one 401"
         remove_legacy_system_copy
@@ -131,6 +135,7 @@ main() {
     else
         # A switch stays pending (a legacy process keeps its system copy); a proven no-op stays proven.
         [[ -n "$CHANGED" ]] || poll_running_install read
+        open_window
         if [[ -n "$PREV_PROVEN" ]]; then
             rm -f "$PENDING_FILE"
             say "Nothing changed (enable-only): the proven running install was not touched"
@@ -145,6 +150,8 @@ main() {
 
     echo "  [6/6] Configuring firewall and getting network info..."
     configure_firewall
+    close_window
+    start_enabled || updater_not_enabled
     LOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || echo "LINUX_IP")
     HOSTNAME_SHORT=$(hostname -s 2>/dev/null | tr '[:upper:]' '[:lower:]' || echo "linux")
     say "$HOSTNAME_SHORT ($LOCAL_IP)"

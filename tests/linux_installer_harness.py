@@ -135,15 +135,15 @@ class LinuxBox:
 
     @property
     def updater_service(self) -> Path:
-        return self.root / "remoteos-mcp-updater.service"
+        return self.unit_path.with_name("remoteos-mcp-updater.service")
 
     @property
     def updater_timer(self) -> Path:
-        return self.root / "remoteos-mcp-updater.timer"
+        return self.unit_path.with_name("remoteos-mcp-updater.timer")
 
     @property
     def sudoers_file(self) -> Path:
-        return self.root / "sudoers.d" / "90-remoteos-mcp"
+        return self.unit_path.parent / "sudoers.d" / "90-remoteos-mcp"
 
     @property
     def lock_file(self) -> Path:
@@ -270,6 +270,48 @@ class LinuxBox:
         state["hung"] = True
         state_path.write_text(json.dumps(state, indent=1))
 
+    # --- a read-only root (#174) ---------------------------------------------
+    def make_root_read_only(self) -> None:
+        """From now on `/` is mounted ro, with the box as it is now on it."""
+        cfg = self.cfg()
+        Path(cfg["root_mode"]).write_text("ro")
+        Path(cfg["root_tree"]).write_text(json.dumps(fake_linux_tools.tree_state(cfg["root_paths"])))
+        Path(cfg["records"]).unlink(missing_ok=True)
+
+    def root_mode(self) -> str:
+        return fake_linux_tools.root_mode(self.cfg())
+
+    def written_while_ro(self) -> list[str]:
+        """Every path of the box that was written while the root was read-only."""
+        cfg, log = self.cfg(), Path(self.cfg()["root_violations"])
+        seen = [json.loads(line)["path"] for line in log.read_text().splitlines()] if log.exists() else []
+        return seen + (fake_linux_tools.written_while_ro(cfg) if self.root_mode() == "ro" else [])
+
+    def mounts(self) -> list[str]:
+        """`rw` / `ro` of every remount asked for, in order."""
+        return [argv[1].removeprefix("remount,") for argv in self.calls("mount")]
+
+    def by_root_mode(self) -> tuple[list[list[str]], list[list[str]]]:
+        """Every command of the runs since make_root_read_only: (inside a window, outside one).
+        For a run whose closes all succeeded."""
+        inside, outside, is_open = [], [], False
+        for argv in self.argvs():
+            if argv[0] == "mount":
+                is_open = argv[2] == "remount,rw"
+            else:
+                (inside if is_open else outside).append(argv)
+        return inside, outside
+
+    @property
+    def window_mark(self) -> Path:
+        return self.root / "install.window"
+
+    def agents_die(self) -> None:
+        """End the real process behind a `hold_build` service."""
+        state_path = Path(self.cfg()["state"])
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        fake_linux_tools.end_agent(state.get("agent"))
+
     # --- running -----------------------------------------------------------
     def run_inside_the_service(self) -> None:
         """The next runs come from the agent's own Shell: inside remoteos-mcp.service's cgroup,
@@ -374,8 +416,9 @@ def mode_of(path: Path) -> int:
 def _redirected(script: Path, tmp_path: Path, config_dir: Path, unit_path: Path, venv_link: Path,
                 venv_store: Path) -> Path:
     """A copy of `script` (the installer or the uninstaller) with the root check off and the
-    box's paths under tmp_path."""
+    box's paths under tmp_path (what is installed: next to the unit file)."""
     content = script.read_text()
+    disk = unit_path.parent
     for old, new in {
         'if [[ "$EUID" -ne 0 ]]; then': "if false; then",
         'CONFIG_DIR="/etc/remoteos-mcp"': f'CONFIG_DIR="{config_dir}"',
@@ -385,11 +428,12 @@ def _redirected(script: Path, tmp_path: Path, config_dir: Path, unit_path: Path,
         'VENV_STORE="/opt/remoteos-mcp-venvs"': f'VENV_STORE="{venv_store}"',
         'LOCK_FILE="/run/lock/remoteos-mcp-install.lock"': f'LOCK_FILE="{tmp_path / "install.lock"}"',
         'LOCK_FILE="/run/remoteos-mcp-install.lock"': f'LOCK_FILE="{tmp_path / "install.lock"}"',
-        'SUDOERS_FILE="/etc/sudoers.d/90-remoteos-mcp"': f'SUDOERS_FILE="{tmp_path / "sudoers.d" / "90-remoteos-mcp"}"',
+        'SUDOERS_FILE="/etc/sudoers.d/90-remoteos-mcp"': f'SUDOERS_FILE="{disk / "sudoers.d" / "90-remoteos-mcp"}"',
+        'WINDOW_MARK="/run/remoteos-mcp-install.window"': f'WINDOW_MARK="{tmp_path / "install.window"}"',
         'UPDATER_SERVICE="/etc/systemd/system/remoteos-mcp-updater.service"':
-            f'UPDATER_SERVICE="{tmp_path / "remoteos-mcp-updater.service"}"',
+            f'UPDATER_SERVICE="{disk / "remoteos-mcp-updater.service"}"',
         'UPDATER_TIMER="/etc/systemd/system/remoteos-mcp-updater.timer"':
-            f'UPDATER_TIMER="{tmp_path / "remoteos-mcp-updater.timer"}"',
+            f'UPDATER_TIMER="{disk / "remoteos-mcp-updater.timer"}"',
         'UPGRADE_LOGS="/var/log/remoteos-mcp-upgrade"': f'UPGRADE_LOGS="{tmp_path / "remoteos-mcp-upgrade"}"',
         "HEALTH_TRIES=12": "HEALTH_TRIES=3",
         "HEALTH_SLEEP=5": "HEALTH_SLEEP=0",
@@ -404,16 +448,18 @@ def _redirected(script: Path, tmp_path: Path, config_dir: Path, unit_path: Path,
 
 
 def linux_box(tmp_path: Path, *, graphical: bool | str = False, display: str = ":0",
-              installer: Path = INSTALLER_LINUX) -> LinuxBox:
+              installer: Path = INSTALLER_LINUX, disk: Path | None = None) -> LinuxBox:
     """A fresh fake Linux box (nothing of remoteos on it) with the installer ready to run.
-    `graphical`: False (no session), True / "x11" (an X11 session on `display`), "wayland"."""
+    `graphical`: False (no session), True / "x11" (an X11 session on `display`), "wayland".
+    `disk`: where the box's installed files are (tests_ro_root: on the real read-only mount)."""
+    disk = disk or tmp_path
     shims = tmp_path / "shims"
     shims.mkdir()
     records = tmp_path / "argv.records"
-    config_dir = tmp_path / "etc-remoteos-mcp"
-    unit_path = tmp_path / "remoteos-mcp.service"
-    venv_link = tmp_path / "opt" / "remoteos-mcp-venv"
-    venv_store = tmp_path / "opt" / "remoteos-mcp-venvs"
+    config_dir = disk / "etc-remoteos-mcp"
+    unit_path = disk / "remoteos-mcp.service"
+    venv_link = disk / "opt" / "remoteos-mcp-venv"
+    venv_store = disk / "opt" / "remoteos-mcp-venvs"
     venv_link.parent.mkdir()
     system_extra = tmp_path / "system-extra"
     system_extra.mkdir()
@@ -433,6 +479,11 @@ def linux_box(tmp_path: Path, *, graphical: bool | str = False, display: str = "
         "venv_pip_calls": str(tmp_path / "venv-pip-calls.jsonl"),
         "tests_dir": str(TESTS_DIR),
         "tarballs": {},
+        "root_mode": str(tmp_path / "root-mode"),
+        "root_tree": str(tmp_path / "root-tree.json"),
+        "root_violations": str(tmp_path / "root-violations.jsonl"),
+        "root_paths": [str(p) for p in (config_dir, unit_path, venv_link.parent, disk / "sudoers.d", tmp_path / "home",
+                                        disk / "remoteos-mcp-updater.service", disk / "remoteos-mcp-updater.timer")],
         "uids": {SERVICE_USER: SERVICE_UID, "root": 0, "newlevel": 1000},
     }, indent=1))
 
@@ -455,7 +506,8 @@ case "$1" in
 esac
 exec "{real_py}" "$@"
 """, records)
-    for role in ("systemctl", "curl", "id", "ss"):
+    (tmp_path / "root-mode").write_text("rw")
+    for role in ("systemctl", "curl", "id", "ss", "mount"):
         _shim(shims / role, f'{tools} {role} "$@"\n', records)
     ls_remote = f'printf "%s\\trefs/heads/main\\n" "{FAKE_SHA}"'
     _shim(shims / "git", f'if [[ "$1" == "ls-remote" ]]; then {ls_remote}; fi\nexit 0\n', records)
@@ -464,7 +516,15 @@ exec "{real_py}" "$@"
     _shim(shims / "sshd", "exit 0\n", records)
     _shim(shims / "chown", "exit 0\n", records)  # the account does not exist on the test runner
     _shim(shims / "getent", f'echo "$2:x:1000:1000::{tmp_path}/home/$2:/bin/bash"\n', records)
-    _shim(shims / "findmnt", 'echo "rw,relatime"\n', records)
+    _shim(shims / "findmnt", f"""\
+case "$*" in
+    "-no OPTIONS /") echo "$(<"{tmp_path}/root-mode"),relatime" ;;
+    "-no FSTYPE /") echo ext4 ;;
+    *) exit 1 ;;
+esac
+""", records)
+    _shim(shims / "sync", "exit 0\n", records)
+    _shim(shims / "dpkg-query", 'printf "installed\\n"\n', records)
     _shim(shims / "hostname", 'case "$1" in -I) echo "192.168.1.100" ;; *) echo "testhost" ;; esac\n', records)
     for name in ("ufw", "firewall-cmd"):
         _shim(shims / name, "exit 1\n", records)
