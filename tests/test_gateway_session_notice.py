@@ -20,7 +20,6 @@ from fleet_harness import (
     fresh_secret,
     install_fake_airuleset,
     peer_calls,
-    session_texts,
     write_private_json,
 )
 from test_gateway_drift import OLD_VERSION, soaked
@@ -91,12 +90,6 @@ class SessionCheck(NoticeCheck):
         assert result.exit_code == 0, result.output
         return result.output
 
-    def told(self) -> list[str]:
-        return session_texts(self.airuleset.parent)
-
-    def tries(self) -> int:
-        return len(peer_calls(self.airuleset.parent))
-
     def store_down(self, *names: str) -> None:
         self.store({name: {"url": closed_port_url(), "key": fresh_secret("k")} for name in names})
 
@@ -154,7 +147,7 @@ def test_a_told_box_is_not_told_again_and_only_the_new_one_is_named_next(check, 
         check.after(30, gateway)
     _, news = check.told()
     assert "linux-b: odmieta kľúč (401)" in news and "(1)" in news and "linux-a" not in news
-    assert check.state()["fleet_told"]["fleet-down"] == ["linux-a", "linux-b"]
+    assert check.told_boxes() == ["linux-a", "linux-b"]
 
 
 def test_a_box_that_is_back_is_only_logged_and_its_next_outage_is_news_again(check, gateway, box, caplog):
@@ -170,7 +163,7 @@ def test_a_box_that_is_back_is_only_logged_and_its_next_outage_is_news_again(che
         caplog.clear()
         check.after(10, gateway)
         assert "linux-a is ok (was 401)" in caplog.text
-        assert check.state()["fleet_told"]["fleet-down"] == []
+        assert check.told_boxes() == []
         assert check.state()["machines"]["linux-a"]["notified"] is True
     assert check.tries() == 2 and check.calls() == [] and check.u() == {}
 
@@ -218,7 +211,7 @@ def test_a_box_removed_from_the_key_store_is_forgotten_without_a_word(check, gat
     assert "(2)" in text
     check.store_down("linux-b")
     check.after(10, gateway)
-    assert check.state()["fleet_told"]["fleet-down"] == ["linux-b"]
+    assert check.told_boxes() == ["linux-b"]
     assert check.tries() == 1 and check.calls() == []
 
 
@@ -230,7 +223,7 @@ def test_a_report_nobody_took_is_tried_again_every_run_and_never_lands_in_u(chec
         assert "did NOT go out" in check.after(30, gateway)
         assert check.tries() == tries and check.told() == []
         assert check.state()["machines"]["linux-a"]["notified"] is False
-        assert check.state()["fleet_told"]["fleet-down"] == []
+        assert check.told_boxes() == []
         assert check.u() == {} and check.calls() == []
 
     monkeypatch.setenv("FAKE_PEER_EXIT", "0")
@@ -249,7 +242,7 @@ def test_a_box_without_admin_is_told_at_once_and_once(check, gateway, box):
     assert check.state()["machines"]["win-a"]["no_admin"]["notified"] is True
     box.admin = True
     check.after(10, gateway)
-    assert check.state()["fleet_told"]["fleet-no-admin"] == []
+    assert check.told_boxes("fleet-no-admin") == []
     assert check.tries() == 1 and check.calls() == [] and check.u() == {}
 
 
@@ -266,27 +259,6 @@ def test_a_box_behind_stable_is_logged_once_and_told_to_nobody(check, gateway, b
     record = check.state()["machines"]["win-a"]
     assert record["drift"]["notified"] is True and record["version"] == OLD_VERSION
     assert check.tries() == 0 and check.calls() == [] and check.u() == {}
-
-
-def test_a_waiting_registration_is_still_the_owners(check, monkeypatch, tmp_path):
-    from remoteos.gateway.check import run_check
-
-    def run(pending):
-        notifier = airuleset_notifier(check.airuleset, "zbynek", project_dir=check.project, notices=check.notices)
-        with FakeFleetMachine(healthz=True) as gateway:
-            run_check(check.keystore, check.status, gateway_url=gateway.base_url, notifier=notifier,
-                      enroll_pending=pending)
-
-    check.store({})
-    for _ in range(2):
-        run([["0a1b2c3d", "predaj3"]])
-    assert set(check.u()) == {"enroll-pending"} and "predaj3" in check.u()["enroll-pending"]
-    assert len(check.calls()) == 1
-    run([["0a1b2c3d", "predaj3"], ["11223344", "dsg"]])  # another set replaces the item
-    assert "dsg" in check.u()["enroll-pending"] and len(check.calls()) == 2
-    run([])
-    assert check.u() == {} and check.book() == {} and check.state()["fleet_notices"] == {}
-    assert check.tries() == 0
 
 
 # -- the state the version before #189 left --------------------------------------------------------
@@ -321,7 +293,7 @@ def test_the_first_run_after_the_upgrade_clears_u_and_reports_no_box_the_owner_s
     cleared = sorted(_option(argv, "--clear-owner-notice") for argv in check.calls())
     assert cleared == sorted(SHOWN)
     assert check.tries() == 0
-    assert check.state()["fleet_told"]["fleet-down"] == ["linux-a"]
+    assert check.told_boxes() == ["linux-a"]
 
     check.after(60, gateway)
     assert check.tries() == 0 and len(check.calls()) == len(SHOWN)  # nothing is cleared twice
@@ -361,7 +333,7 @@ def test_a_hand_edited_list_of_told_boxes_never_breaks_the_run(check, gateway, t
     _upgrade_from(check, {})
     write_private_json(check.status, {**check.state(), "fleet_told": told})
     check.after(0, gateway)
-    assert len(check.told()) == 1 and check.state()["fleet_told"]["fleet-down"] == ["linux-a"]
+    assert len(check.told()) == 1 and check.told_boxes() == ["linux-a"]
 
 
 def test_one_kind_that_fails_does_not_stop_the_others(monkeypatch):

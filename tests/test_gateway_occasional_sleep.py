@@ -1,4 +1,4 @@
-"""Boxes switched on only occasionally (#130, owner 2026-11-19): never in the owner notice while down.
+"""Boxes switched on only occasionally (#130, owner 2026-11-19): never reported while down.
 
 mac-david-nb, win-alex-nb and linux-imag-nb are notebooks that are off for days or weeks. The #118
 after-hours rule (``may_sleep``) reports a box that has not been up since local midnight once it is
@@ -16,7 +16,6 @@ from __future__ import annotations
 import pytest
 from fleet_harness import FakeFleetMachine, closed_port_url, fresh_secret, write_private_json
 from test_gateway_may_sleep import SleepCheck, _at, _cli, _stored
-from test_gateway_owner_notice import _option
 
 from remoteos.gateway import check as check_module
 from remoteos.gateway import sleep_rule
@@ -151,22 +150,23 @@ def test_an_occasional_notebook_down_for_weeks_stays_out_of_fleet_down_but_keeps
             report = check.run_at(gateway.base_url, _at(moment))
             record = report.status["machines"]["mac-david-nb"]
             assert record["state"] == "unreachable" and record["asleep"] is True and record["occasional"] is True
-            body = check.down_item()
-            assert body is not None and "linux-cam4: nedostupný" in body and "mac-david-nb" not in body
+    [body] = check.told()
+    assert "linux-cam4: nedostupný" in body and "mac-david-nb" not in body
+    assert check.told_boxes() == ["linux-cam4"]
 
 
-def test_switching_a_reported_box_to_occasional_takes_it_out_of_the_item(tmp_path, monkeypatch, project, with_flag):
+def test_switching_a_reported_box_to_occasional_forgets_it(tmp_path, monkeypatch, project, with_flag):
     check = SleepCheck(tmp_path, monkeypatch, project)
     url, key = closed_port_url(), fresh_secret("k")
     check.store({"win-alex-nb": {"url": url, "key": key, "may_sleep": True}})
     with FakeFleetMachine(healthz=True) as gateway:
+        check.run_at(gateway.base_url, _at("2026-11-19T10:30:00"))
         check.run_at(gateway.base_url, _at("2026-11-19T11:00:00"))  # 12:00 local, not up today: reported
-        assert "win-alex-nb: nedostupný" in check.down_item()
+        [body] = check.told()
+        assert "win-alex-nb: nedostupný" in body and check.told_boxes() == ["win-alex-nb"]
         check.store({"win-alex-nb": {"url": url, "key": key, "may_sleep": True, "occasional": True}})
         check.run_at(gateway.base_url, _at("2026-11-19T11:10:00"))
-    assert check.down_item() is None
-    clears = [_option(argv, "--clear-owner-notice") for argv in check.calls() if "--clear-owner-notice" in argv]
-    assert clears == ["fleet-down"]
+    assert check.told_boxes() == [] and check.tries() == 1 and check.calls() == []
 
 
 def test_an_occasional_notebook_switched_on_after_weeks_is_not_news(tmp_path, monkeypatch, project, with_flag):
@@ -182,7 +182,7 @@ def test_an_occasional_notebook_switched_on_after_weeks_is_not_news(tmp_path, mo
             report = check.run_at(gateway.base_url, _at("2026-12-01T11:10:00"))
     record = report.status["machines"]["linux-imag-nb"]
     assert record["state"] == "ok" and record["notified"] is True and "asleep" not in record
-    assert check.calls() == []  # nothing was sent while it was off, nor when it came back
+    assert check.calls() == [] and check.tries() == 0  # nothing was sent while it was off, nor when it came back
 
 
 def test_plain_notices_skip_an_occasional_box_too(tmp_path, monkeypatch):
@@ -222,16 +222,16 @@ def test_a_box_reported_before_it_was_made_occasional_comes_back_without_news(
     key = fresh_secret("k")
     with FakeFleetMachine(healthz=True) as gateway:
         check.store({"win-alex-nb": {"url": closed_port_url(), "key": key, "may_sleep": True}})
+        check.run_at(gateway.base_url, _at("2026-11-19T10:30:00"))
         check.run_at(gateway.base_url, _at("2026-11-19T11:00:00"))  # reported in fleet-down
-        assert "win-alex-nb" in check.down_item()
+        assert check.told_boxes() == ["win-alex-nb"]
         entry = {"key": key, "may_sleep": True, "occasional": True}
         check.store({"win-alex-nb": {"url": closed_port_url(), **entry}})
-        check.run_at(gateway.base_url, _at("2026-11-19T11:10:00"))  # made occasional: item cleared
+        check.run_at(gateway.base_url, _at("2026-11-19T11:10:00"))  # made occasional: forgotten
         with FakeFleetMachine(accept_keys=(key,)) as notebook:
             check.store({"win-alex-nb": {"url": notebook.url, **entry}})
             check.run_at(gateway.base_url, _at("2026-12-03T11:00:00"))  # switched on weeks later
-    plain = [argv for argv in check.calls() if "--owner-notice" not in argv and "--clear-owner-notice" not in argv]
-    assert plain == []  # no "running again" for a box the owner said may be off
+    assert check.calls() == [] and check.tries() == 1  # no "running again" for a box the owner said may be off
 
 
 def test_an_occasional_box_that_is_on_but_refuses_its_key_is_reported(tmp_path, monkeypatch, project, with_flag):
@@ -240,10 +240,12 @@ def test_an_occasional_box_that_is_on_but_refuses_its_key_is_reported(tmp_path, 
     key, rotated = fresh_secret("k"), fresh_secret("k")
     with FakeFleetMachine(healthz=True) as gateway, FakeFleetMachine(accept_keys=(rotated,)) as notebook:
         check.store({"mac-david-nb": {"url": notebook.url, "key": key, "may_sleep": True, "occasional": True}})
+        check.run_at(gateway.base_url, _at("2026-11-19T10:30:00"))
         report = check.run_at(gateway.base_url, _at("2026-11-19T11:00:00"))
     record = report.status["machines"]["mac-david-nb"]
     assert record["state"] == "401" and "asleep" not in record and record["occasional"] is True
-    assert "mac-david-nb: odmieta kľúč (401)" in check.down_item()
+    [body] = check.told()
+    assert "mac-david-nb: odmieta kľúč (401)" in body
 
 
 def test_an_occasional_box_in_error_follows_the_after_hours_rule():

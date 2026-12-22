@@ -112,12 +112,14 @@ class _Recorder:
 def test_a_waiting_registration_is_one_notice_sent_once_per_set():
     status = {"machines": {}, fleet_notice.PENDING_KEY: [["0a1b2c3d", "predaj3"], ["11223344", "dsg"]]}
     send = _Recorder()
-    assert fleet_notice.reconcile(status, send, "dev1") is True
+    tell = _Recorder()
+    assert fleet_notice.reconcile(status, send, tell, "dev1") is True
     [(text, _)] = send.sent
     assert list(status[fleet_notice.STATUS_KEY]) == [fleet_notice.ENROLL]
     assert "Nový počítač čaká na prijatie" in text and "predaj3 (id 0a1b2c3d)" in text and "dsg" in text
     assert "enroll-accept" in text
-    assert fleet_notice.reconcile(status, send, "dev1") is None  # the same set: not news
+    assert fleet_notice.reconcile(status, send, tell, "dev1") is None  # the same set: not news
+    assert tell.sent == []  # the owner's question, never a report to the session (#189)
     assert check.open_notices({"gateway": {"state": "ok"}, **status}) == {fleet_notice.ENROLL}
 
 

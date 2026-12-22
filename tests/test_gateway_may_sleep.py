@@ -1,11 +1,11 @@
 """Boxes that sleep after hours (#118, owner 2026-11-17): reported only when they did not come up.
 
-The pokladne close at 17-18:30 and are switched off overnight; they must not put every box into the
-``fleet-down`` owner item each evening. A key-store machine with ``may_sleep`` (set by
+The pokladne close at 17-18:30 and are switched off overnight; they must not put every box into a
+``fleet-down`` report each evening. A key-store machine with ``may_sleep`` (set by
 ``machine set-sleep NAME on|off``, shown by ``machine list``) that is not ok is left out of the
-owner notice, unless it has not been ok at ANY moment since local midnight (Europe/Bratislava) and
+report, unless it has not been ok at ANY moment since local midnight (Europe/Bratislava) and
 the local time is 10:00 or later; then it is reported like any other box. A box without the flag is
-reported at once, as before. ``check``'s output and status file still show every box's real state.
+reported once it is down for 30 minutes (#189). ``check``'s output and status file still show every box's real state.
 
 Real CLI, real files under tmp_path, real loopback machines, the fake airuleset with the
 ``--owner-notice`` flag; the clock is injected into ``run_check``.
@@ -19,7 +19,7 @@ import json
 import pytest
 from click.testing import CliRunner
 from fleet_harness import FakeFleetMachine, closed_port_url, fresh_secret, write_private_json
-from test_gateway_owner_notice import NoticeCheck, _option
+from test_gateway_owner_notice import NoticeCheck
 
 from remoteos.gateway import check as check_module
 from remoteos.gateway import cli as gateway_cli
@@ -65,9 +65,6 @@ class SleepCheck(NoticeCheck):
         return run_check(
             self.keystore, self.status, gateway_url=gateway_url, notifier=notifier, now=lambda: moment
         )
-
-    def down_item(self) -> str | None:
-        return self.u().get("fleet-down")
 
 
 # -- the key-store flag ------------------------------------------------------------------------
@@ -200,7 +197,7 @@ def test_a_hand_edited_last_ok_counts_as_never_ok(bad):
 # -- check, end to end ---------------------------------------------------------------------------
 
 
-def test_asleep_tonight_after_an_ok_day_is_silent_and_an_unflagged_box_is_reported_at_once(
+def test_asleep_tonight_after_an_ok_day_is_silent_and_an_unflagged_box_is_reported(
     tmp_path, monkeypatch, project, with_flag
 ):
     check = SleepCheck(tmp_path, monkeypatch, project)
@@ -216,18 +213,20 @@ def test_asleep_tonight_after_an_ok_day_is_silent_and_an_unflagged_box_is_report
             check.run_at(gateway.base_url, _at("2026-11-17T13:00:00"))  # 14:00 local: both ok
             assert check.state()["machines"]["win-shop2-pokladna"]["last_ok"].startswith("2026-11-17T13:00")
         # both switched off after 18:00 local
-        report = check.run_at(gateway.base_url, _at("2026-11-17T18:30:00"))
+        check.run_at(gateway.base_url, _at("2026-11-17T18:30:00"))
+        assert check.told() == []
+        report = check.run_at(gateway.base_url, _at("2026-11-17T19:00:00"))
 
     machines = report.status["machines"]
     assert machines["win-shop2-pokladna"]["state"] == "unreachable"  # its real state stays visible
     assert machines["win-shop2-pokladna"]["asleep"] is True
     assert "asleep" not in machines["linux-cam1"]
-    body = check.down_item()
-    assert body is not None and "linux-cam1: nedostupný" in body  # unflagged: at once
+    [body] = check.told()
+    assert "linux-cam1: nedostupný" in body  # unflagged: after 30 minutes
     assert "win-shop2-pokladna" not in body and "(1)" in body
 
 
-def test_a_sleeping_box_that_never_came_up_today_is_reported_from_ten_and_its_wake_up_is_news(
+def test_a_sleeping_box_that_never_came_up_today_is_reported_from_ten_and_its_wake_up_is_only_logged(
     tmp_path, monkeypatch, project, with_flag
 ):
     check = SleepCheck(tmp_path, monkeypatch, project)
@@ -237,21 +236,20 @@ def test_a_sleeping_box_that_never_came_up_today_is_reported_from_ten_and_its_wa
             check.store({"win-shop2-pokladna": {"url": pokladna.url, "key": key, "may_sleep": True}})
             check.run_at(gateway.base_url, _at("2026-11-16T15:00:00"))  # ok yesterday afternoon
         check.run_at(gateway.base_url, _at("2026-11-16T19:00:00"))  # closed: asleep, silent
-        assert check.down_item() is None
         check.run_at(gateway.base_url, _at("2026-11-17T08:50:00"))  # 09:50 local: not yet
-        assert check.down_item() is None and check.calls() == []
+        assert check.told() == [] and check.calls() == []
 
         report = check.run_at(gateway.base_url, _at("2026-11-17T09:00:00"))  # 10:00 local, never up today
         record = report.status["machines"]["win-shop2-pokladna"]
         assert "asleep" not in record and record["notified"] is True
-        assert "win-shop2-pokladna: nedostupný" in check.down_item()
+        [body] = check.told()
+        assert "win-shop2-pokladna: nedostupný" in body
 
         with FakeFleetMachine(accept_keys=(key,)) as late:  # switched on late
             check.store({"win-shop2-pokladna": {"url": late.url, "key": key, "may_sleep": True}})
             check.run_at(gateway.base_url, _at("2026-11-17T09:30:00"))
-    assert check.down_item() is None  # the item is cleared
-    plain = [argv for argv in check.calls() if "--owner-notice" not in argv and "--clear-owner-notice" not in argv]
-    assert len(plain) == 1 and "win-shop2-pokladna" in _option(plain[0], "--body")  # reported, so back is news
+    assert check.told_boxes() == [] and check.tries() == 1
+    assert check.calls() == [] and check.u() == {}  # back to ok asks nobody for anything (#189)
 
 
 def test_waking_up_after_a_silent_night_is_not_news(tmp_path, monkeypatch, project, with_flag):
@@ -268,7 +266,7 @@ def test_waking_up_after_a_silent_night_is_not_news(tmp_path, monkeypatch, proje
 
     assert report.status["machines"]["win-shop2-pokladna"]["state"] == "ok"
     assert report.status["machines"]["win-shop2-pokladna"]["notified"] is True
-    assert check.calls() == []  # neither the evening nor the morning sent anything
+    assert check.calls() == [] and check.tries() == 0  # neither the evening nor the morning sent anything
 
 
 def test_without_the_flag_a_down_box_is_reported_even_before_ten(tmp_path, monkeypatch, project, with_flag):
@@ -276,7 +274,9 @@ def test_without_the_flag_a_down_box_is_reported_even_before_ten(tmp_path, monke
     check.store({"linux-cam4": {"url": closed_port_url(), "key": fresh_secret("k")}})
     with FakeFleetMachine(healthz=True) as gateway:
         check.run_at(gateway.base_url, _at("2026-11-17T02:00:00"))  # 03:00 local
-    assert "linux-cam4: nedostupný" in check.down_item()
+        check.run_at(gateway.base_url, _at("2026-11-17T02:30:00"))
+    [body] = check.told()
+    assert "linux-cam4: nedostupný" in body
 
 
 def test_plain_notices_skip_a_sleeping_box_too(tmp_path, monkeypatch):
@@ -328,10 +328,10 @@ def test_waking_up_after_the_flag_was_turned_off_overnight_is_not_news_either(
 
     record = report.status["machines"]["win-shop2-pokladna"]
     assert record["state"] == "ok" and record["notified"] is True and "may_sleep" not in record
-    assert check.calls() == []
+    assert check.calls() == [] and check.tries() == 0
 
 
-def test_turning_the_flag_off_while_asleep_reports_the_box_at_once(tmp_path, monkeypatch, project, with_flag):
+def test_turning_the_flag_off_while_asleep_reports_the_box(tmp_path, monkeypatch, project, with_flag):
     check = SleepCheck(tmp_path, monkeypatch, project)
     key = fresh_secret("k")
     with FakeFleetMachine(healthz=True) as gateway:
@@ -340,28 +340,29 @@ def test_turning_the_flag_off_while_asleep_reports_the_box_at_once(tmp_path, mon
             check.run_at(gateway.base_url, _at("2026-11-16T15:00:00"))  # ok during the day
             url = pokladna.url
         check.run_at(gateway.base_url, _at("2026-11-16T19:00:00"))  # closed: asleep
-        assert check.down_item() is None
+        check.run_at(gateway.base_url, _at("2026-11-16T19:30:00"))
+        assert check.told() == []
         check.store({"win-shop2-pokladna": {"url": url, "key": key}})  # set-sleep off
-        check.run_at(gateway.base_url, _at("2026-11-16T19:10:00"))
-    assert "win-shop2-pokladna: nedostupný" in check.down_item()
+        check.run_at(gateway.base_url, _at("2026-11-16T19:40:00"))
+    [body] = check.told()
+    assert "win-shop2-pokladna: nedostupný" in body
 
 
 def test_a_box_still_down_drops_out_at_midnight_and_is_reported_again_at_ten(tmp_path, monkeypatch, project, with_flag):
-    """The rule is per local day: a reported box that stays dead leaves the item at midnight and is back at 10:00."""
+    """The rule is per local day: a reported box that stays dead leaves the kind at midnight, news again at 10:00."""
     check = SleepCheck(tmp_path, monkeypatch, project)
     check.store({"win-shop2-pokladna": {"url": closed_port_url(), "key": fresh_secret("k"), "may_sleep": True}})
     with FakeFleetMachine(healthz=True) as gateway:
-        check.run_at(gateway.base_url, _at("2026-11-16T10:00:00"))  # 11:00 local, never up: reported
-        assert "win-shop2-pokladna" in check.down_item()
-        check.run_at(gateway.base_url, _at("2026-11-16T22:50:00"))  # 23:50 local: still reported
-        assert "win-shop2-pokladna" in check.down_item()
+        check.run_at(gateway.base_url, _at("2026-11-16T09:30:00"))  # 10:30 local, never up
+        check.run_at(gateway.base_url, _at("2026-11-16T10:00:00"))  # 11:00 local: reported
+        assert check.told_boxes() == ["win-shop2-pokladna"]
+        check.run_at(gateway.base_url, _at("2026-11-16T22:50:00"))  # 23:50 local: still in the kind
+        assert check.told_boxes() == ["win-shop2-pokladna"] and len(check.told()) == 1
         check.run_at(gateway.base_url, _at("2026-11-16T23:10:00"))  # 00:10 local: a new day, before ten
-        assert check.down_item() is None
+        assert check.told_boxes() == []
         check.run_at(gateway.base_url, _at("2026-11-17T09:10:00"))  # 10:10 local
-        assert "win-shop2-pokladna" in check.down_item()
-    sends = [_option(argv, "--owner-notice") for argv in check.calls() if "--owner-notice" in argv]
-    clears = [_option(argv, "--clear-owner-notice") for argv in check.calls() if "--clear-owner-notice" in argv]
-    assert sends == ["fleet-down", "fleet-down"] and clears == ["fleet-down"]
+        assert check.told_boxes() == ["win-shop2-pokladna"]
+    assert len(check.told()) == 2 and check.calls() == []
 
 
 def test_a_record_from_before_the_flag_counts_its_last_ok_run(tmp_path, monkeypatch, project, with_flag):
@@ -381,7 +382,7 @@ def test_a_record_from_before_the_flag_counts_its_last_ok_run(tmp_path, monkeypa
         report = check.run_at(gateway.base_url, _at("2026-11-17T17:30:00"))  # 18:30 local, closed
     record = report.status["machines"]["win-shop2-pokladna"]
     assert record["last_ok"] == "2026-11-17T08:00:00.000+00:00" and record["asleep"] is True
-    assert check.down_item() is None
+    assert check.tries() == 0
 
 
 def test_a_failed_run_s_stamp_is_never_taken_as_last_ok(tmp_path, monkeypatch, project, with_flag):
@@ -399,5 +400,7 @@ def test_a_failed_run_s_stamp_is_never_taken_as_last_ok(tmp_path, monkeypatch, p
     )
     with FakeFleetMachine(healthz=True) as gateway:
         report = check.run_at(gateway.base_url, _at("2026-11-17T10:00:00"))  # 11:00 local
-    assert "last_ok" not in report.status["machines"]["win-shop2-pokladna"]
-    assert "win-shop2-pokladna: nedostupný" in check.down_item()
+        assert "last_ok" not in report.status["machines"]["win-shop2-pokladna"]
+        check.run_at(gateway.base_url, _at("2026-11-17T10:30:00"))
+    [body] = check.told()
+    assert "win-shop2-pokladna: nedostupný" in body

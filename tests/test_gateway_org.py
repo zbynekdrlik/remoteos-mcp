@@ -333,15 +333,13 @@ def test_fleet_down_is_one_text_grouped_slovnormal_then_nlmedia_then_none():
     order = [line.split(":")[0].lstrip("• ") for line in lines[1:]]
     assert order == ["Slovnormal", "win-desk-pc", "win-office-server", "nlmedia", "linux-cam1", "bez organizácie",
                      "linux-odd"]
-    assert notice.fingerprint[0] == ["win-desk-pc", "unreachable", "slovnormal"]
 
 
-def test_a_machine_changing_org_changes_the_fleet_down_fingerprint():
-    before, after = (
-        fleet_notice.build_kind(fleet_notice.DOWN, {"machines": {"linux-a": _record("unreachable", org)}}, "dev1")
-        for org in (None, "nlmedia")
-    )
-    assert before.fingerprint != after.fingerprint
+def test_a_machine_changing_org_is_not_told_again():
+    record = {**_record("unreachable", "nlmedia")}
+    status = {"machines": {"linux-a": record}, fleet_notice.TOLD_KEY: {fleet_notice.DOWN: ["linux-a"]}}
+    told = []
+    assert fleet_notice.reconcile(status, None, told.append, "dev1") is None and told == []
 
 
 def test_a_cut_grouped_fleet_down_counts_only_hidden_boxes_and_never_ends_on_a_header():
