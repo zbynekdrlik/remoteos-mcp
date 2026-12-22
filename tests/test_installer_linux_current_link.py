@@ -258,10 +258,12 @@ class TestRollback:
             ("SWAPPED=1 MODIFIED=1 CHANGED=1", "kill -TERM $$"),
             ('ln -sfn "$target" "$link.tmp"', '[[ "$link" != "$VENV_CURRENT" ]] || kill -TERM $$'),
             ('set_link "${NEW_BUILD##*/}" "$VENV_CURRENT"', "kill -TERM $$"),
+            ('ln -sfn "$target" "$link.tmp"', '[[ "$link" != "$BOOT_NAME" ]] || kill -TERM $$'),
             ('ln -sfn "$target" "$link.tmp"', '[[ "$link" != "$VENV_LINK" ]] || kill -TERM $$'),
             ('say "Switched ${VENV_LINK} to ${NEW_BUILD}"', "kill -TERM $$"),
         ],
-        ids=["before-the-first-change", "current-s-temp", "current-switched", "link-s-temp", "all-switched"],
+        ids=["before-the-first-change", "current-s-temp", "current-switched", "boot-name-s-temp", "link-s-temp",
+             "all-switched"],
     )
     def test_a_signal_at_any_step_puts_the_layout_back(
         self, tmp_path: Path, layout: Layout, after: str, code: str

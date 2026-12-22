@@ -178,7 +178,11 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
     were dead. Never switch anything outside the store.
   - The first update from the old layout leaves the old build's name in the store as a link to
     `current` (`keep_boot_name`), because the boot's link still names it. On every such box, not
-    only where `findmnt` says overlay: a root judged wrong costs the agent.
+    only where `findmnt` says overlay: a root judged wrong costs the agent. `swap_venv` notes the
+    name in `<store>/.boot-name`: the run that switches may end before its prune, and the next one
+    finds the link switched already (review: a run-local variable lost the name).
+  - Not covered: an overlay whose lower holds a real venv directory (camera-box's). Its boot starts
+    that old version again; it runs, but the update does not last.
   - `prune_builds` keeps every link that leads to the live build; a box repaired by hand relies on it.
 - **The unit is camera-box's shape** (its verify checks the exact `ExecStart=` and
   `EnvironmentFile=` lines). desktop: `User=`, `DISPLAY=<display>`,

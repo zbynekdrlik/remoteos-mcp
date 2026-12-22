@@ -15,21 +15,25 @@ remove_legacy_system_copy() {
     fi
 }
 
-# The name in the store that VENV_LINK had before this run stays, as a link to VENV_CURRENT: on a
-# box whose root forgets its writes, the next boot's VENV_LINK names it again (#184). Not only on an
-# overlay: one link costs nothing, a root judged wrong costs the agent. Two renames, no signal between.
+# The name VENV_LINK had in the store before it led to VENV_CURRENT stays, as a link there: on a box
+# whose root forgets its writes, the next boot's VENV_LINK names it again (#184). Not only on an
+# overlay: one link costs nothing, a root judged wrong costs the agent. swap_venv noted the name in
+# the store, not in a variable: the run that switched may have ended before this step. No signal
+# falls between the two renames; after a SIGKILL or a power cut there, the next run finishes it.
 keep_boot_name() {
-    local path="$PREV_LINK_TARGET" aside
-    [[ "${path%/*}" == "$VENV_STORE" && -n "${path##*/}" && "$path" != "$VENV_CURRENT" ]] || return 0
-    [[ ! -L "$path" || "$(readlink "$path")" != "${VENV_CURRENT##*/}" ]] || return 0  # kept already
-    aside=$(mktemp -u "$VENV_STORE/.old.XXXXXX")  # prune_builds removes it
-    ln -sfn "${VENV_CURRENT##*/}" "$path.tmp"
-    trap '' HUP INT TERM
-    if [[ -e "$path" || -L "$path" ]]; then
-        mv -T "$path" "$aside"
+    local path aside
+    [[ -L "$BOOT_NAME" ]] || return 0
+    path="$VENV_STORE/$(readlink "$BOOT_NAME")"
+    if [[ -L "$path" || ! "$path" -ef "$VENV_LINK" ]]; then  # else it is the live build itself
+        trap '' HUP INT TERM
+        if [[ -d "$path" && ! -L "$path" ]]; then
+            aside=$(mktemp -u "$VENV_STORE/.old.XXXXXX")  # prune_builds removes it
+            mv -T "$path" "$aside"
+        fi
+        set_link "${VENV_CURRENT##*/}" "$path"
+        trap on_signal HUP INT TERM
     fi
-    mv -T "$path.tmp" "$path"
-    trap on_signal HUP INT TERM
+    rm -f "$BOOT_NAME"
 }
 
 # Remove everything in the store but the live build and the links that lead to it.

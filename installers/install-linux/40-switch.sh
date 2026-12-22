@@ -73,7 +73,8 @@ set_link() {
 # Point VENV_CURRENT, the link INSIDE the store, at NEW_BUILD. VENV_LINK leads to VENV_CURRENT and
 # is written only when it does not yet: a root that forgets its writes at a boot (an overlay; the
 # store persists) must not bring back a link to a pruned build (#184). A real venv directory at
-# VENV_LINK (camera-box's) is moved into the store. The state is read and the flags are set before
+# VENV_LINK (camera-box's) is moved into the store. The name it had there is noted in BOOT_NAME,
+# for this run's prune or a later run's (keep_boot_name). The state is read and the flags are set before
 # the first change, so a signal at any step can be undone.
 swap_venv() {
     [[ ! -L "$VENV_LINK" ]] || PREV_LINK_TARGET=$(readlink "$VENV_LINK")
@@ -84,6 +85,8 @@ swap_venv() {
         if [[ -d "$VENV_LINK" && ! -L "$VENV_LINK" ]]; then
             ADOPTED_DIR=$(mktemp -u "$VENV_STORE/adopted.XXXXXX")
             mv -T "$VENV_LINK" "$ADOPTED_DIR"
+        elif [[ "${PREV_LINK_TARGET%/*}" == "$VENV_STORE" && -n "${PREV_LINK_TARGET##*/}" ]]; then
+            set_link "${PREV_LINK_TARGET##*/}" "$BOOT_NAME"
         fi
         set_link "$VENV_CURRENT" "$VENV_LINK"
     fi
@@ -96,7 +99,10 @@ restore_venv() {
         [[ ! -L "$VENV_LINK" ]] || rm -f "$VENV_LINK"  # moved aside: the link is ours, or none yet
         mv -T "$ADOPTED_DIR" "$VENV_LINK"
     elif [[ -n "$PREV_LINK_TARGET" ]]; then
-        [[ "$PREV_LINK_TARGET" == "$VENV_CURRENT" ]] || set_link "$PREV_LINK_TARGET" "$VENV_LINK"
+        if [[ "$PREV_LINK_TARGET" != "$VENV_CURRENT" ]]; then
+            set_link "$PREV_LINK_TARGET" "$VENV_LINK"
+            rm -f "$BOOT_NAME"  # this run's; an earlier run's stays
+        fi
     elif [[ -L "$VENV_LINK" ]]; then
         rm -f "$VENV_LINK"  # there was no venv before
     fi
@@ -105,7 +111,7 @@ restore_venv() {
     elif [[ -L "$VENV_CURRENT" ]]; then
         rm -f "$VENV_CURRENT"
     fi
-    rm -f "$VENV_LINK.tmp" "$VENV_CURRENT.tmp"
+    rm -f "$VENV_LINK.tmp" "$VENV_CURRENT.tmp" "$BOOT_NAME.tmp"
     remove_new_build
 }
 

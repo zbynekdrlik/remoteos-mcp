@@ -551,7 +551,8 @@ set_link() {
 # Point VENV_CURRENT, the link INSIDE the store, at NEW_BUILD. VENV_LINK leads to VENV_CURRENT and
 # is written only when it does not yet: a root that forgets its writes at a boot (an overlay; the
 # store persists) must not bring back a link to a pruned build (#184). A real venv directory at
-# VENV_LINK (camera-box's) is moved into the store. The state is read and the flags are set before
+# VENV_LINK (camera-box's) is moved into the store. The name it had there is noted in BOOT_NAME,
+# for this run's prune or a later run's (keep_boot_name). The state is read and the flags are set before
 # the first change, so a signal at any step can be undone.
 swap_venv() {
     [[ ! -L "$VENV_LINK" ]] || PREV_LINK_TARGET=$(readlink "$VENV_LINK")
@@ -562,6 +563,8 @@ swap_venv() {
         if [[ -d "$VENV_LINK" && ! -L "$VENV_LINK" ]]; then
             ADOPTED_DIR=$(mktemp -u "$VENV_STORE/adopted.XXXXXX")
             mv -T "$VENV_LINK" "$ADOPTED_DIR"
+        elif [[ "${PREV_LINK_TARGET%/*}" == "$VENV_STORE" && -n "${PREV_LINK_TARGET##*/}" ]]; then
+            set_link "${PREV_LINK_TARGET##*/}" "$BOOT_NAME"
         fi
         set_link "$VENV_CURRENT" "$VENV_LINK"
     fi
@@ -574,7 +577,10 @@ restore_venv() {
         [[ ! -L "$VENV_LINK" ]] || rm -f "$VENV_LINK"  # moved aside: the link is ours, or none yet
         mv -T "$ADOPTED_DIR" "$VENV_LINK"
     elif [[ -n "$PREV_LINK_TARGET" ]]; then
-        [[ "$PREV_LINK_TARGET" == "$VENV_CURRENT" ]] || set_link "$PREV_LINK_TARGET" "$VENV_LINK"
+        if [[ "$PREV_LINK_TARGET" != "$VENV_CURRENT" ]]; then
+            set_link "$PREV_LINK_TARGET" "$VENV_LINK"
+            rm -f "$BOOT_NAME"  # this run's; an earlier run's stays
+        fi
     elif [[ -L "$VENV_LINK" ]]; then
         rm -f "$VENV_LINK"  # there was no venv before
     fi
@@ -583,7 +589,7 @@ restore_venv() {
     elif [[ -L "$VENV_CURRENT" ]]; then
         rm -f "$VENV_CURRENT"
     fi
-    rm -f "$VENV_LINK.tmp" "$VENV_CURRENT.tmp"
+    rm -f "$VENV_LINK.tmp" "$VENV_CURRENT.tmp" "$BOOT_NAME.tmp"
     remove_new_build
 }
 
@@ -931,21 +937,25 @@ remove_legacy_system_copy() {
     fi
 }
 
-# The name in the store that VENV_LINK had before this run stays, as a link to VENV_CURRENT: on a
-# box whose root forgets its writes, the next boot's VENV_LINK names it again (#184). Not only on an
-# overlay: one link costs nothing, a root judged wrong costs the agent. Two renames, no signal between.
+# The name VENV_LINK had in the store before it led to VENV_CURRENT stays, as a link there: on a box
+# whose root forgets its writes, the next boot's VENV_LINK names it again (#184). Not only on an
+# overlay: one link costs nothing, a root judged wrong costs the agent. swap_venv noted the name in
+# the store, not in a variable: the run that switched may have ended before this step. No signal
+# falls between the two renames; after a SIGKILL or a power cut there, the next run finishes it.
 keep_boot_name() {
-    local path="$PREV_LINK_TARGET" aside
-    [[ "${path%/*}" == "$VENV_STORE" && -n "${path##*/}" && "$path" != "$VENV_CURRENT" ]] || return 0
-    [[ ! -L "$path" || "$(readlink "$path")" != "${VENV_CURRENT##*/}" ]] || return 0  # kept already
-    aside=$(mktemp -u "$VENV_STORE/.old.XXXXXX")  # prune_builds removes it
-    ln -sfn "${VENV_CURRENT##*/}" "$path.tmp"
-    trap '' HUP INT TERM
-    if [[ -e "$path" || -L "$path" ]]; then
-        mv -T "$path" "$aside"
+    local path aside
+    [[ -L "$BOOT_NAME" ]] || return 0
+    path="$VENV_STORE/$(readlink "$BOOT_NAME")"
+    if [[ -L "$path" || ! "$path" -ef "$VENV_LINK" ]]; then  # else it is the live build itself
+        trap '' HUP INT TERM
+        if [[ -d "$path" && ! -L "$path" ]]; then
+            aside=$(mktemp -u "$VENV_STORE/.old.XXXXXX")  # prune_builds removes it
+            mv -T "$path" "$aside"
+        fi
+        set_link "${VENV_CURRENT##*/}" "$path"
+        trap on_signal HUP INT TERM
     fi
-    mv -T "$path.tmp" "$path"
-    trap on_signal HUP INT TERM
+    rm -f "$BOOT_NAME"
 }
 
 # Remove everything in the store but the live build and the links that lead to it.
@@ -1095,6 +1105,7 @@ main() {
     VENV_LINK="/opt/remoteos-mcp-venv"
     VENV_STORE="/opt/remoteos-mcp-venvs"
     VENV_CURRENT="$VENV_STORE/current"
+    BOOT_NAME="$VENV_STORE/.boot-name"
     LOCK_FILE="/run/remoteos-mcp-install.lock"
     CGROUP_FILE="/proc/self/cgroup"
     HEALTH_TRIES=12

@@ -124,8 +124,8 @@ reaches sudo's environment only; nothing is exported to curl or the rest of the 
   service uses, else `config.json` (Windows: then `remoteos.toml`), else a new one.
 - **Linux runs a dedicated venv**, the layout camera-box's provisioning uses too:
   `/opt/remoteos-mcp-venv` (a link that never changes, to `/opt/remoteos-mcp-venvs/current`, which
-  an update points at the new build; so a box whose root is an overlay and forgets its writes at a
-  boot still starts the new build, as long as `/opt/remoteos-mcp-venvs` persists) and
+  an update points at the new build: a root that forgets its writes at a boot, an overlay, must not
+  bring back a link to a removed build; `/opt/remoteos-mcp-venvs` itself has to persist) and
   `remoteos-mcp.service` (`User=` the desktop user with `DISPLAY` on a desktop box, headless
   otherwise). A new source is built next to the running one and swapped in; the new install must
   answer `/health` with its version, accept the key and refuse a request without it, or the box

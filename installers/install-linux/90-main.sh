@@ -9,6 +9,7 @@ main() {
     VENV_LINK="/opt/remoteos-mcp-venv"
     VENV_STORE="/opt/remoteos-mcp-venvs"
     VENV_CURRENT="$VENV_STORE/current"
+    BOOT_NAME="$VENV_STORE/.boot-name"
     LOCK_FILE="/run/remoteos-mcp-install.lock"
     CGROUP_FILE="/proc/self/cgroup"
     HEALTH_TRIES=12
