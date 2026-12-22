@@ -83,7 +83,7 @@ class TestLostConsoleDuringTheProof:
 class TestSignalMidSwap:
     @pytest.mark.parametrize(
         "after",
-        ['mv -T "$VENV_LINK" "$ADOPTED_DIR"', 'ln -sfn "$NEW_BUILD" "$tmp_link"', 'mv -Tf "$tmp_link" "$VENV_LINK"'],
+        ['mv -T "$VENV_LINK" "$ADOPTED_DIR"', 'ln -sfn "$target" "$link.tmp"', 'set_link "$VENV_CURRENT" "$VENV_LINK"'],
         ids=["dir-moved-aside", "between-the-renames", "link-swapped"],
     )
     def test_a_signal_inside_the_swap_puts_camera_box_s_venv_back(self, tmp_path: Path, after: str) -> None:
@@ -91,7 +91,7 @@ class TestSignalMidSwap:
         box.install_camera_box(K_ENV)
         unit_before = box.unit()
         venv_before = {k: v for k, v in box.snapshot().items() if k.startswith(str(box.venv_link))}
-        box.inject_after(after, "kill -HUP $$")
+        box.inject_after(after, '[[ -z "$ADOPTED_DIR" ]] || kill -HUP $$')  # not at `current`'s own switch
 
         result = box.run()
 
@@ -109,7 +109,7 @@ class TestSignalMidSwap:
         assert box.run().returncode == 0
         old_build = box.venv_target()
         box.add_source("main", "def5678", "0.7.0.dev33")
-        box.inject_after('ln -sfn "$NEW_BUILD" "$tmp_link"', "kill -TERM $$")
+        box.inject_after('ln -sfn "$target" "$link.tmp"', "kill -TERM $$")
 
         result = box.run()
 
@@ -558,7 +558,7 @@ class TestEnableOnlyNeverStops:
         assert box.run(REMOTEOS_MCP_POLICY="enable-only").returncode == 0
         unit_before, target_before = box.unit(), box.venv_target()
         box.add_source("main", "def5678", "0.7.0.dev33")
-        box.inject_after('mv -Tf "$tmp_link" "$VENV_LINK"', "kill -HUP $$")
+        box.inject_after('set_link "${NEW_BUILD##*/}" "$VENV_CURRENT"', "kill -HUP $$")
 
         result = box.run(REMOTEOS_MCP_POLICY="enable-only")
 

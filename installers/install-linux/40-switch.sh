@@ -62,21 +62,35 @@ invocation_id() {
     systemctl show -p InvocationID --value "$SERVICE_NAME" 2>/dev/null || true
 }
 
-# Point VENV_LINK at NEW_BUILD with one rename(2); a real venv directory there (camera-box's) is
-# moved into the store first. The flags are set FIRST, so a signal at any step can be undone.
+# set_link TARGET LINK: with one rename(2), through a temporary link NEXT TO it (the store may be a
+# mount of its own, and mv from another filesystem is a delete plus a create).
+set_link() {
+    local target="$1" link="$2"
+    ln -sfn "$target" "$link.tmp"
+    mv -Tf "$link.tmp" "$link"
+}
+
+# Point VENV_CURRENT, the link INSIDE the store, at NEW_BUILD. VENV_LINK leads to VENV_CURRENT and
+# is written only when it does not yet: a root that forgets its writes at a boot (an overlay; the
+# store persists) must not bring back a link to a pruned build (#184). A real venv directory at
+# VENV_LINK (camera-box's) is moved into the store. The name it had there is noted in BOOT_NAME,
+# for this run's prune or a later run's (keep_boot_name). The state is read and the flags are set before
+# the first change, so a signal at any step can be undone.
 swap_venv() {
-    TMP_LINK="$VENV_STORE/.link.$$"
+    [[ ! -L "$VENV_LINK" ]] || PREV_LINK_TARGET=$(readlink "$VENV_LINK")
+    [[ ! -L "$VENV_CURRENT" ]] || PREV_CURRENT_TARGET=$(readlink "$VENV_CURRENT")
     SWAPPED=1 MODIFIED=1 CHANGED=1
-    if [[ -L "$VENV_LINK" ]]; then
-        PREV_LINK_TARGET=$(readlink "$VENV_LINK")
-    elif [[ -d "$VENV_LINK" ]]; then
-        ADOPTED_DIR=$(mktemp -u "$VENV_STORE/adopted.XXXXXX")
-        mv -T "$VENV_LINK" "$ADOPTED_DIR"
+    set_link "${NEW_BUILD##*/}" "$VENV_CURRENT"
+    if [[ "$PREV_LINK_TARGET" != "$VENV_CURRENT" ]]; then
+        if [[ -d "$VENV_LINK" && ! -L "$VENV_LINK" ]]; then
+            ADOPTED_DIR=$(mktemp -u "$VENV_STORE/adopted.XXXXXX")
+            mv -T "$VENV_LINK" "$ADOPTED_DIR"
+        elif [[ "${PREV_LINK_TARGET%/*}" == "$VENV_STORE" && -n "${PREV_LINK_TARGET##*/}" ]]; then
+            set_link "${PREV_LINK_TARGET##*/}" "$BOOT_NAME"
+        fi
+        set_link "$VENV_CURRENT" "$VENV_LINK"
     fi
-    local tmp_link="$TMP_LINK"
-    ln -sfn "$NEW_BUILD" "$tmp_link"
-    mv -Tf "$tmp_link" "$VENV_LINK"
-    say "Switched ${VENV_LINK} -> ${NEW_BUILD}"
+    say "Switched ${VENV_LINK} to ${NEW_BUILD}"
 }
 
 # Undo swap_venv from whatever step it reached.
@@ -85,12 +99,19 @@ restore_venv() {
         [[ ! -L "$VENV_LINK" ]] || rm -f "$VENV_LINK"  # moved aside: the link is ours, or none yet
         mv -T "$ADOPTED_DIR" "$VENV_LINK"
     elif [[ -n "$PREV_LINK_TARGET" ]]; then
-        ln -sfn "$PREV_LINK_TARGET" "$TMP_LINK"
-        mv -Tf "$TMP_LINK" "$VENV_LINK"
-    elif [[ -L "$VENV_LINK" && "$(readlink "$VENV_LINK")" == "$NEW_BUILD" ]]; then
+        if [[ "$PREV_LINK_TARGET" != "$VENV_CURRENT" ]]; then
+            set_link "$PREV_LINK_TARGET" "$VENV_LINK"
+            rm -f "$BOOT_NAME"  # this run's; an earlier run's stays
+        fi
+    elif [[ -L "$VENV_LINK" ]]; then
         rm -f "$VENV_LINK"  # there was no venv before
     fi
-    rm -f "$TMP_LINK"
+    if [[ -n "$PREV_CURRENT_TARGET" ]]; then
+        set_link "$PREV_CURRENT_TARGET" "$VENV_CURRENT"
+    elif [[ -L "$VENV_CURRENT" ]]; then
+        rm -f "$VENV_CURRENT"
+    fi
+    rm -f "$VENV_LINK.tmp" "$VENV_CURRENT.tmp" "$BOOT_NAME.tmp"
     remove_new_build
 }
 
