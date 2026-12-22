@@ -766,7 +766,11 @@ restore_previous() {
     local path
     # The failed install runs from the build this deletes: / could not go back to ro.
     [[ -z "$ROOT_RO" || -z "$RESTARTED" ]] || systemctl stop "$SERVICE_NAME" >/dev/null 2>&1
-    open_window || { window_failed_in_rollback; return 0; }
+    if ! open_window; then
+        window_failed_in_rollback
+        echo "        [X] Nothing was put back: the failed new install is still in place, a boot starts it"
+        return 0
+    fi
     for path in "$UNIT_PATH" "$ENV_FILE" "$CONFIG_FILE"; do
         if [[ -e "$WORK_DIR/prev/${path##*/}" ]]; then
             cp -p "$WORK_DIR/prev/${path##*/}" "${path}.rollback"
