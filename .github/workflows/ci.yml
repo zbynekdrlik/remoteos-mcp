@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e '.[dev]'
-      - run: ruff check src/ tests/ tests_windows/ tests_ha_app/ tests_scheduler/ tests_ro_root/
+      - run: ruff check src/ tests/ tests_windows/ tests_ha_app/ tests_scheduler/ tests_ro_root/ tests_macos/
 
   test:
     runs-on: ubuntu-latest
@@ -118,6 +118,18 @@ jobs:
       - run: pip install -c constraints.txt -e '.[test]'
       - run: pytest tests_scheduler
 
+  # The Accessibility API against a real AppKit window (#37). Its own directory, which the Linux job
+  # never collects (testpaths = tests).
+  macos-desktop:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -c constraints.txt -e '.[test]'
+      - run: pytest tests_macos
+
   # The Home Assistant app (#162): its image built from this commit and run as the Supervisor runs it.
   # The Supervisor's own schema checks config.yaml. The idle memory is in the run's summary.
   ha-app:
@@ -173,7 +185,7 @@ jobs:
   # stable/canary resolver soaks, its `prerelease` mark is the hold switch. Never on a PR or dev.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint, test, pip-audit, shell, windows-powershell, run-once, ha-app]
+    needs: [lint, test, pip-audit, shell, windows-powershell, run-once, macos-desktop, ha-app]
     runs-on: ubuntu-latest
     permissions:
       contents: write
