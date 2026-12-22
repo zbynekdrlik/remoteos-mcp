@@ -73,7 +73,7 @@ class FakeHI:
         self.apps = {}
         self.at_point = None
         self.timeouts = []
-        self.pid = os.getpid()  # a running app
+        self.pid = 42
 
     def AXUIElementCreateSystemWide(self):
         return self.system
@@ -278,6 +278,7 @@ def test_a_hung_control_is_an_error_too_and_nothing_is_pressed(hi):
     front(hi, save)
     ref = _ref("Save")
     save.read_error = CANNOT_COMPLETE
+    hi.pid = os.getpid()  # it runs
     with pytest.raises(RuntimeError, match="did not answer the Accessibility API"):
         ax.click_element(ref, _Clicks())
     assert save.pressed == 0
@@ -423,6 +424,7 @@ def test_a_ref_of_an_app_that_ended_is_gone_and_of_a_silent_one_is_not(hi):
     front(hi, save)
     ref = _ref("Save")
     save.read_error = CANNOT_COMPLETE
+    hi.pid = os.getpid()  # it runs
     with pytest.raises(ax._NotAnswered, match="try again in a moment"):
         ax.click_element(ref, _Clicks())
     ended = subprocess.Popen([sys.executable, "-c", ""])
