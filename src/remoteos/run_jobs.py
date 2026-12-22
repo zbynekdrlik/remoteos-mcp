@@ -189,7 +189,7 @@ def status(job_id: str) -> Optional[dict]:
     if state == "lost":
         info["note"] = (
             "The job's process is gone without an exit code: it was killed, the machine restarted, or the "
-            "result could not be written (then the output's last line says why)."
+            "result could not be written (the output's last line may say why)."
         )
     return info
 

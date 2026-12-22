@@ -98,15 +98,17 @@ def _run_and_keep_the_result(folder: str) -> None:
 
     lock = os.open(path(LOCK), os.O_RDWR)  # open, so locked, until this process ends
     take_lock(lock, wait=True)
+    failed = "the command did not run"
     try:
         job = read_json(path(TAKEN))
         os.unlink(path(TAKEN))
         write_json(path(STARTED), {"started_at": time.time()})
+        failed = "the result was not kept"
         code = _run(job, path(OUTPUT))
         write_json(path(RESULT), {"exit_code": code, "ended_at": time.time()})
     except Exception as e:  # e.g. the disk is full: nobody reads this process's stderr, so say it there
         with contextlib.suppress(OSError), open(path(OUTPUT), "a", encoding="utf-8") as f:
-            f.write(f"remoteos: the result was not kept: {e}\n")
+            f.write(f"remoteos: {failed}: {e}\n")
 
 
 def main(folder: str, unregister: list[str]) -> int:
