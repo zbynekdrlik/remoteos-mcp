@@ -69,7 +69,7 @@ SHARED = ("Get-RemoteOSAccount", "Get-RemoteOSProfilePath", "Get-RemoteOSDesktop
 
 
 def _function(text: str, name: str) -> str:
-    found = re.findall(rf"^function {name}\(.*?^}}\n", text, re.S | re.M)
+    found = re.findall(rf"^function {name}\b.*?^}}\n", text, re.S | re.M)
     assert len(found) == 1, (name, len(found))
     return found[0]
 
