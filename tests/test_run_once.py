@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -188,6 +189,31 @@ def test_a_shell_that_cannot_start_is_a_finished_job_with_exit_127(box, monkeypa
     assert "remoteos: could not start /nowhere/bash" in info["output"]
 
 
+def test_a_command_no_process_can_be_started_with_is_a_finished_job_too(box):
+    info = _until(_start("echo a\0b"), "finished")  # Popen: ValueError, not OSError
+    assert info["exit_code"] == 127
+    assert "remoteos: could not start" in info["output"]
+
+
+def test_a_result_that_cannot_be_written_is_said_in_the_output(box):
+    job_id = _start('mkdir "$HOME/.remoteos-mcp/jobs/"run-*/result.json.part; exit 4')
+    info = _until(job_id, "lost")
+    assert "remoteos: the result was not kept" in info["output"]
+    assert "could not be written" in info["note"]
+
+
+def test_half_a_character_at_the_end_of_a_running_job_is_left_for_the_next_read(box, tmp_path):
+    go = tmp_path / "go"
+    job_id = _start(f"printf 'a\\305'; while [ ! -e '{go}' ]; do sleep 0.05; done; printf '\\276'")
+    deadline = time.monotonic() + 10
+    while (info := _status(job_id))["output_bytes"] != 2:
+        assert time.monotonic() < deadline, info
+        time.sleep(0.05)
+    assert info["output"] == "a"
+    go.touch()
+    assert _until(job_id, "finished")["output"] == "až"
+
+
 # --------------------------------------------------------------------------- what is kept, and for whom
 
 
@@ -236,6 +262,20 @@ def test_a_job_running_for_over_seven_days_is_kept(box, tmp_path):
 def test_a_scheduler_that_refuses_is_an_error_and_leaves_nothing(box, monkeypatch):
     monkeypatch.setenv("SHIM_FAILS", "sudo: a password is required")
     with pytest.raises(Exception, match="a password is required"):
+        system.TaskCreate("job", "true", "NOW")
+    assert list(run_jobs.jobs_dir().iterdir()) == []
+
+
+def test_a_job_that_cannot_be_prepared_leaves_nothing(box, monkeypatch):
+    real = job_runner.write_json
+
+    def _disk_full(path, value):
+        if path.endswith(job_runner.JOB):
+            raise OSError("No space left on device")
+        real(path, value)
+
+    monkeypatch.setattr(job_runner, "write_json", _disk_full)
+    with pytest.raises(Exception, match="No space left"):
         system.TaskCreate("job", "true", "NOW")
     assert list(run_jobs.jobs_dir().iterdir()) == []
 
@@ -331,6 +371,15 @@ def test_a_job_launchd_starts_again_runs_nothing_and_removes_itself(mac, tmp_pat
     assert ran.read_text() == "x\n"
     assert _lines_within(mac, 2)[-1] == f"launchctl remove com.remoteos.{job_id}"
     assert _status(job_id)["status"] == "lost"
+    # also when its folder is gone: launchd would otherwise start it again forever
+    shutil.rmtree(run_jobs.jobs_dir() / job_id)
+    assert subprocess.run(argv, timeout=20).returncode == 0
+    assert _lines_within(mac, 3)[-1] == f"launchctl remove com.remoteos.{job_id}"
+
+
+def test_a_removal_the_scheduler_refuses_is_logged_by_its_exit_code(caplog):
+    run_jobs.unregister(["/bin/sh", "-c", "echo secret-name >&2; exit 5"])
+    assert "exit 5" in caplog.text and "secret-name" not in caplog.text
 
 
 def test_windows_registers_an_unlimited_task_that_runs_the_runner_windowless(windows_python, tmp_path, monkeypatch):
@@ -361,7 +410,7 @@ def test_windows_registers_an_unlimited_task_that_runs_the_runner_windowless(win
 
 def test_the_runner_never_matches_what_the_windows_installer_kills(box):
     # install.ps1 Stop-RemoteOSServer: -m remoteos, start-remoteos
-    line = " ".join(run_jobs.runner_argv("python", Path("C:/Users/x/.remoteos-mcp/jobs/run-0")))
+    line = " ".join(run_jobs.runner_argv("python", Path("C:/Users/x/.remoteos-mcp/jobs/run-0"), []))
     assert "-m remoteos" not in line and "start-remoteos" not in line
 
 

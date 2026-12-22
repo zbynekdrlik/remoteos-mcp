@@ -11,6 +11,7 @@ import pytest
 
 from remoteos import run_jobs
 from remoteos.platform.command import powershell_argv, run_command
+from remoteos.platform.win import services
 from remoteos.tools import system, tasks
 
 SLOVAK = "Žltý kôň – €"
@@ -59,7 +60,12 @@ def _entries(job_id: str) -> str:
     return run_command(powershell_argv(f"@(Get-ScheduledTask -TaskName '*{job_id}*').Count"))
 
 
-def test_a_job_reports_its_output_and_exit_code_and_its_task_is_deleted():
+@pytest.mark.parametrize("session_zero", [False, True], ids=["as-the-runner", "server-in-session-0"])
+def test_a_job_reports_its_output_and_exit_code_and_its_task_is_deleted(session_zero, monkeypatch):
+    if session_zero:  # the S4U logon of a server in session 0, whatever session the CI runner has
+        script = services._RUN_ONCE_SCRIPT.replace("SessionId -eq 0", "SessionId -ge 0")
+        assert script != services._RUN_ONCE_SCRIPT
+        monkeypatch.setattr(services, "_RUN_ONCE_SCRIPT", script)
     job_id = _start(f'"{SLOVAK}"; cmd /c "echo from cmd"; Write-Error "chyba"; exit 3')
     info = _until(job_id, _finished)
     assert info["exit_code"] == 3
