@@ -279,7 +279,7 @@ def test_the_scheduled_tasks_are_read_and_changed_without_the_cmdlets():
     # One broken entry makes Get-ScheduledTask fail for the whole PC (#148)
     for script in SKILL.glob("*.ps1"):
         assert not re.search(r"(Get|Disable)-ScheduledTask", script.read_text()), script.name
-    assert "New-Object -ComObject Schedule.Service" in (SKILL / "optimize.ps1").read_text()
+    assert "New-Object -ComObject Schedule.Service" in (SKILL / "settings-lib.ps1").read_text()
 
 
 @pytest.mark.parametrize("name", ["optimize", "cleanup", "onedrive"])
