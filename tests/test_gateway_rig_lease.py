@@ -549,6 +549,31 @@ def test_the_task_sees_the_release_and_ends_with_the_gateway(stack):
     assert stack.lease.reads == reads
 
 
+def test_a_stop_that_the_http_library_swallows_still_ends_the_task(rig, monkeypatch):
+    """About one stop in 2000 (measured): the read returns normally although its task was cancelled, and
+    the gateway's shutdown then waited for the task for good."""
+
+    async def go():
+        reading = asyncio.Event()
+
+        async def fetch(url: str) -> bytes:
+            swallows = not reading.is_set()  # only the first one, so a failure here still ends
+            reading.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                if not swallows:
+                    raise
+            return b"{}"
+
+        monkeypatch.setattr(rig.reader, "_fetch", fetch)
+        async with rig.reader.lifespan():
+            await reading.wait()
+
+    monkeypatch.setattr(rig_lease, "READ_S", 60)
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
 def test_serve_starts_the_reader(rig, monkeypatch):
     import uvicorn
     from click.testing import CliRunner
