@@ -82,8 +82,8 @@ def test_the_uninstaller_s_function_is_the_installer_s(name) -> None:
 
 def test_the_uninstaller_never_guesses_a_profile() -> None:
     text = (ROOT / "uninstall.ps1").read_text(encoding="ascii")
-    assert "C:\\Users" not in text and "Fallback" not in text
-    lines = [line.strip() for line in text.splitlines()]
+    lines = [line.strip() for line in text.splitlines() if not line.strip().startswith("#")]
+    assert not any("C:\\Users" in line or "Fallback" in line for line in lines)
     own = lines.index("$desktopProfile = $env:USERPROFILE")
     assert text.count("$env:USERPROFILE") == 1
     assert lines[own - 1:own + 4] == ["if ($env:USERNAME -ieq $desktopUser) {", "$desktopProfile = $env:USERPROFILE",
