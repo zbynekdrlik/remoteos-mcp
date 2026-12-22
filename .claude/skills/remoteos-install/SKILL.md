@@ -155,7 +155,7 @@ ssh user@box 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\user\
 
 ## Repository structure
 
-- `install.ps1` / `uninstall.ps1` — Windows installer scripts (`install.ps1` and `install-linux.sh` are generated from `installers/`: `scripts/build_installers.py`)
+- `install.ps1` / `uninstall.ps1` — Windows installer scripts (`install.ps1`, `uninstall.ps1` and `install-linux.sh` are generated from `installers/`: `scripts/build_installers.py`)
 - `install.sh` / `uninstall.sh` — macOS installer scripts
 - `install-linux.sh` / `uninstall-linux.sh` — Linux installer scripts
 - `src/remoteos/` — the Python package (forked from dddabtc/winremote-mcp, MIT license)

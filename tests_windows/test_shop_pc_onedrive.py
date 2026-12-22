@@ -1,8 +1,8 @@
 """The shop PC skill's onedrive.ps1 (#148) in Windows PowerShell 5.1: the checks, the uninstall, and later runs.
 
 OneDrive is a fake profile: its folders are below the test's own folder, its registry below the test's own key, and
-its processes, signature and uninstaller are fakes. No test reads or changes the runner's OneDrive. Unproven: what the
-real uninstaller does, how long it takes, its exit codes, and what it leaves behind.
+its processes, scheduled tasks, signature and uninstaller are fakes. No test reads or changes the runner's OneDrive.
+Unproven: what the real uninstaller does, how long it takes, its exit codes, and what it leaves behind.
 
 These parts are real: the signature check (read-only, on other programs), a process's owner, and the start of a locked
 program through run_child: its exit code, a normal end of the script, and a call that times out. The programs are
@@ -41,6 +41,7 @@ $global:UserFolders = @{ UserProfile = PROFILE; LocalApplicationData = PROFILE +
     DesktopDirectory = PROFILE + '\Desktop'; MyDocuments = PROFILE + '\Documents'; MyPictures = PROFILE + '\Pictures' }
 $global:Mine = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $global:Procs = @()
+$global:TaskNames = @()
 $global:Returned = 0
 $global:Ends = $true
 $global:Clock = 0
@@ -49,8 +50,18 @@ $global:Signer = 'Microsoft Corporation'
 function New-FakeProcess($Name, $Owner) { [pscustomobject]@{ Name = $Name; Owner = $Owner; ProcessId = 4242 } }
 function Get-CimInstance { param($ClassName, $Filter)
     if ($Filter -like 'ProcessId*') { $global:Procs | Where-Object { $Filter -eq "ProcessId=$($_.ProcessId)" } }
-    else { $global:Procs } }
+    else { $global:Procs | Where-Object { $Filter -like "*Name='$($_.Name)'*" } } }
 function Invoke-CimMethod { param($InputObject, $MethodName) [pscustomobject]@{ Sid = $InputObject.Owner } }
+# Task Scheduler's COM objects, one folder: the reader itself is tested with optimize.ps1
+function New-FakeTaskList($Items) {
+    $list = [pscustomobject]@{ Items = @($Items); Count = @($Items).Count }
+    $list | Add-Member ScriptMethod Item { param($n) $this.Items[$n - 1] } -PassThru }
+function New-FakeTaskRoot {
+    $root = [pscustomobject]@{ Path = '\' }
+    $root | Add-Member ScriptMethod GetFolders { param($flags) New-FakeTaskList @() }
+    $root | Add-Member ScriptMethod GetTasks { param($flags)
+        New-FakeTaskList @($global:TaskNames | ForEach-Object {
+            [pscustomobject]@{ Name = $_; Path = "\$_"; Enabled = $true; State = 3 } }) } -PassThru }
 function Start-Sleep { }
 function Stop-Process { throw 'nothing is stopped' }
 function Get-AuthenticodeSignature { param($LiteralPath)
@@ -63,7 +74,8 @@ function Drop-Entry { Remove-Item 'ROOT\ENTRY' -Recurse }
 function Drop-Program { [IO.Directory]::Delete((PROFILE + '\AppData\Local\Microsoft\OneDrive'), $true) }
 function Drop-Process { $global:Procs = @() }
 function Drop-Autostart { Remove-ItemProperty 'ROOT\RUN' OneDrive }
-function Uninstall { Drop-Entry; Drop-Program; Drop-Process; Drop-Autostart }
+function Drop-Tasks { $global:TaskNames = @() }
+function Uninstall { Drop-Entry; Drop-Program; Drop-Process; Drop-Autostart; Drop-Tasks }
 function Start-Process { param($FilePath, $ArgumentList, [switch]$PassThru)
     [Console]::Out.WriteLine("START <$FilePath> <$ArgumentList>")
     $process = [pscustomobject]@{ Handle = 1; ExitCode = $global:Returned }
@@ -108,8 +120,8 @@ class Pc:
         script = redirect(settings_script("onedrive.ps1", mode, text), self.root)
         real = "[Environment]::GetFolderPath($Name, 'DoNotVerify')"
         assert script.count(real) == script.count(HELPERS_END) == 1
-        script = script.replace(real, "$global:UserFolders[$Name]").replace(
-            HELPERS_END, "function Get-Age { $global:Clock }\n" + helpers + HELPERS_END)
+        ours = "function Get-Age { $global:Clock }\nfunction Get-TaskRoot { New-FakeTaskRoot }\n"
+        script = script.replace(real, "$global:UserFolders[$Name]").replace(HELPERS_END, ours + helpers + HELPERS_END)
         fakes = FAKES.replace("PROFILE", q(self.profile)).replace("ROOT\\ENTRY", f"{self.root}\\{ENTRY}").replace(
             "ROOT\\RUN", f"{self.root}\\{RUN}") + breaks + "\n"
         path = self.tmp / "run.ps1"
@@ -159,7 +171,9 @@ def test_no_onedrive_is_ok(pc, as_text):
 
 @pytest.mark.parametrize("exit_code", [0, -2147219813])
 @pytest.mark.parametrize("command", [
-    "%s /uninstall", '"%s" /uninstall', "%s  /uninstall", "%s  /uninstall ", '"%s"  /uninstall ', '"%s" /uninstall   '])
+    "%s /uninstall", '"%s" /uninstall', "%s  /uninstall", "%s  /uninstall ", '"%s"  /uninstall ', '"%s" /uninstall   ',
+    # Newer builds (seen 10.12.2026: with quotes and two spaces)
+    '"%s"  /uninstall  /removeonedrive', "%s /uninstall /removeonedrive", '"%s" /uninstall   /removeonedrive  '])
 def test_it_is_uninstalled_and_what_is_left_decides_not_the_exit_code(pc, command, exit_code):
     pc.install(command)
     pc.set(ACCOUNTS + r"\Personal", {"UserFolder": (str(pc.folder), winreg.REG_SZ)})  # a leftover, not a sign-in
@@ -167,7 +181,8 @@ def test_it_is_uninstalled_and_what_is_left_decides_not_the_exit_code(pc, comman
     (pc.folder / "sub" / "file.txt").write_text("stays")
     code, out = pc.run(OURS + f"$global:Returned = {exit_code}\n")
     assert code == 0 and "removed OneDrive" in out and out.count("START") == 1, out
-    assert f"START <{pc.setup}> </uninstall>" in out and "LOCKED" in out and "CHANGED" not in out
+    registered = command[command.index("/uninstall"):].rstrip()
+    assert f"START <{pc.setup}> <{registered}>" in out and "LOCKED" in out and "CHANGED" not in out
     assert f"info: the OneDrive uninstaller ended with exit code {exit_code}" in out
     assert out.strip().splitlines()[-1] == "RESULT: OK, 3 settings read back"
     assert (pc.folder / "sub" / "file.txt").read_text() == "stays" and not pc.setup.exists()
@@ -196,6 +211,87 @@ def test_an_uninstaller_that_still_runs_at_the_end_is_a_failure(pc):
     pc.install()
     code, out = pc.run("function Drop-Process { $global:Procs = @(New-FakeProcess 'OneDriveSetup.exe' 'x') }\n")
     assert code == 1 and "FAILED OneDrive: still there: OneDriveSetup.exe" in out and pc.saved("*.done") == [], out
+
+
+REST = "OneDriveStandaloneUpdater.exe"
+SYNC = "OneDrive.Sync.Service.exe"
+KEEP_FILES = r"""function Drop-Program {
+    foreach ($one in [IO.Directory]::GetFiles((PROFILE + '\AppData\Local\Microsoft\OneDrive'), '*', 'AllDirectories')) {
+        if ('KEPT' -ne [IO.Path]::GetFileName($one)) { [IO.File]::Delete($one) } } }
+"""
+
+
+def _newer(pc) -> None:
+    """The newer build: its command, its two other programs, and (with NEWER) its process and tasks."""
+    pc.install('"%s"  /uninstall  /removeonedrive')
+    (pc.local / REST).write_bytes(b"fake")
+    (pc.setup.parent / SYNC).write_bytes(b"fake")
+
+
+NEWER = OURS + f"""$global:Procs += New-FakeProcess '{SYNC}' $global:Mine
+$global:TaskNames = "OneDrive Reporting Task-$global:Mine", "OneDrive Standalone Update Task-$global:Mine", 'Other'
+"""
+
+
+def test_the_newer_build_is_removed_when_nothing_of_it_is_left(pc):
+    _newer(pc)
+    code, out = pc.run(NEWER)
+    assert code == 0 and "removed OneDrive" in out and len(pc.saved("*.done")) == 1, out
+
+
+@pytest.mark.parametrize(("keeps", "says"), [
+    (KEEP_FILES.replace("KEPT", REST), f"the file {REST}"), (KEEP_FILES.replace("KEPT", SYNC), f"the file {SYNC}"),
+    (f"function Drop-Process {{ $global:Procs = @(New-FakeProcess '{SYNC}' $global:Mine) }}\n", f"the process {SYNC}"),
+    (f"function Drop-Process {{ $global:Procs = @(New-FakeProcess '{REST}' $global:Mine) }}\n", f"the process {REST}"),
+    ("function Drop-Tasks { $global:TaskNames = @($global:TaskNames[0]) }\n", "the task OneDrive Reporting"),
+    ("function Drop-Tasks { $global:TaskNames = @($global:TaskNames[1]) }\n", "the task OneDrive Standalone Update"),
+    # Nothing says whose it is
+    ("function Drop-Tasks { $global:TaskNames = @('OneDrive Standalone Update Task v2') }\n",
+     "the task OneDrive Standalone Update (account unknown)")])
+def test_what_the_newer_build_leaves_behind_is_named_and_a_run_after_its_removal_is_ok(pc, keeps, says):
+    _newer(pc)
+    pc.files("a")
+    code, out = pc.run(NEWER + keeps.replace("PROFILE", q(pc.profile)))
+    assert code == 1 and f"FAILED OneDrive: still there: {says}. " in out and "step 6e (b)" in out, out
+    assert "S-1-5" not in out and pc.saved("*.done") == [], out
+    [snapshot] = pc.saved("onedrive-*.json")
+    for left in (pc.local / REST, pc.setup.parent / SYNC):  # by hand
+        left.unlink(missing_ok=True)
+    code, out = pc.run()
+    assert code == 0 and "removed OneDrive" in out and "START" not in out, out
+    assert pc.saved("onedrive-*.json") == [snapshot] and len(pc.saved("*.done")) == 1
+
+
+def test_only_leftovers_and_no_uninstall_entry_are_named_and_not_an_ok(pc):
+    # An earlier uninstall by hand: there is no first snapshot
+    pc.local.mkdir(parents=True)
+    (pc.local / REST).write_bytes(b"fake")
+    code, out = pc.run("$global:TaskNames = @(\"OneDrive Reporting Task-$global:Mine\")\n")
+    assert code == 1
+    left = f"the file {REST}, the task OneDrive Reporting"
+    _refused(pc, out, "its uninstall command is missing", left, "step 6e (b)")
+
+
+def test_what_belongs_to_another_user_or_to_everybody_does_not_count(pc):
+    code, out = pc.run(f"$global:Procs = @('{SYNC}', '{REST}' | ForEach-Object {{ New-FakeProcess $_ 'S-1-5-21-1' }})\n"
+                       "$global:TaskNames = 'OneDrive Reporting Task-S-1-5-21-1', "
+                       "'OneDrive Standalone Update Task-S-1-5-21-1', 'OneDrive Per-Machine Standalone Update Task', "
+                       "'My OneDrive Reporting Task'\n")
+    assert code == 0 and "it was not installed" in out, out
+
+
+@pytest.mark.parametrize("name", [SYNC, REST])
+def test_a_newer_program_of_an_unknown_user_is_a_failure(pc, name):
+    pc.install()
+    code, out = pc.run(f"function Drop-Process {{ $global:Procs = @(New-FakeProcess '{name}' $null) }}\n")
+    assert code == 1 and "still there: a process of an unknown user" in out, out
+
+
+def test_tasks_that_cannot_be_read_stop_it_and_the_error_is_not_printed(pc):
+    pc.install()
+    code, out = pc.run(helpers="function Get-TaskRoot { throw 'PRIVATE-MARKER' }\n")
+    assert code == 1 and "PRIVATE-MARKER" not in out, out
+    _refused(pc, out, "the scheduled tasks could not be read")
 
 
 def test_what_goes_away_a_little_later_is_waited_for(pc):
@@ -327,6 +423,10 @@ def test_a_link_or_cloud_folder_that_appears_during_the_run_is_no_ok(pc):
 
 @pytest.mark.parametrize("command", [
     "%s", " %s /uninstall", "%s/uninstall", "%s /Uninstall", "%s /uninstall /silent", "%s /uninstall  x",
+    "%s /removeonedrive", "%s /removeonedrive /uninstall", "%s /uninstall/removeonedrive",
+    "%s /uninstall /RemoveOneDrive",
+    "%s /uninstall\t/removeonedrive", "%s /uninstall /removeonedrive /silent", "%s /uninstall /removeonedrive\n",
+    "%s /uninstall /removeonedrive /removeonedrive", "%s /uninstall /removeonedrives", "%s /uninstall removeonedrive",
     '"%s /uninstall', '%s" /uninstall', '"%s /uninstall"', "%s\t/uninstall", "%s /uninstall\t",
     "%s /allusers /uninstall", "cmd.exe /c %s /uninstall", r"C:\Windows\SysWOW64\OneDriveSetup.exe /uninstall",
     r"LOCAL\OneDriveSetup.exe /uninstall", r"LOCAL\24.1\x\OneDriveSetup.exe /uninstall",
@@ -346,16 +446,23 @@ def test_an_uninstall_command_with_a_variable_is_never_run(pc):
     _refused(pc, out, "uninstall command is not the expected one")
 
 
-def test_a_missing_uninstaller_or_entry_stops_it(pc):
+def test_a_missing_uninstaller_stops_it(pc):
     pc.install()
     pc.setup.unlink()
     code, out = pc.run()
     assert code == 1
-    _refused(pc, out)
-    powershell(f"Remove-Item {q(pc.root + chr(92) + ENTRY)} -Recurse")
+    _refused(pc, out, "its uninstaller is not there")
+
+
+@pytest.mark.parametrize("gone", ["key", "value"])
+def test_a_missing_uninstall_entry_is_not_an_unexpected_command(pc, gone):
+    pc.install()
+    entry = q(pc.root + chr(92) + ENTRY)
+    powershell(f"Remove-Item {entry} -Recurse" if gone == "key" else f"Remove-ItemProperty {entry} UninstallString")
     code, out = pc.run()
-    assert code == 1
-    _refused(pc, out, "uninstall command is not the expected one")
+    assert code == 1 and "not the expected one" not in out, out
+    # It names the case, what is left, and where the steps by hand are
+    _refused(pc, out, "its uninstall command is missing", "OneDrive.exe, the autostart", "step 6e (b)")
 
 
 @pytest.mark.parametrize("user", [True, False])
@@ -545,6 +652,39 @@ def test_more_than_one_first_snapshot_stops_the_run(pc, installed):
     assert pc.saved("onedrive-*") == [other, snapshot]
 
 
+@pytest.mark.parametrize("installed", [True, False])
+@pytest.mark.parametrize("first", ["another user's", "ours", "unreadable"])
+def test_the_owner_of_every_first_snapshot_is_checked(pc, first, installed):
+    pc.install()
+    assert pc.run("$global:Ends = $false\n")[0] == 1
+    [ours] = pc.saved("onedrive-*.json")
+    data = json.loads(ours.read_text(encoding="utf-8"))
+    theirs = ours.with_name("onedrive-29990101-000000-abcdef.json")
+    if first == "another user's":
+        theirs = theirs.with_name("onedrive-20000101-000000-abcdef.json")
+    theirs.write_text(json.dumps({**data, "user": "S-1-5-21-1"}), encoding="utf-8")
+    if first == "unreadable":
+        ours.write_text("{")
+    before = {path: path.read_bytes() for path in pc.saved("onedrive-*")}
+    if not installed:
+        _ends_by_itself(pc)
+    code, out = pc.run()
+    # Only the other user's file is named: "more than one" would send the owner to the wrong case
+    assert code == 1 and "START" not in out and f"from this user ({theirs.name})" in out, out
+    assert "more than one" not in out and "S-1-5-21" not in out and "RESULT: OK" not in out, out
+    assert {path: path.read_bytes() for path in pc.saved("onedrive-*")} == before
+
+
+def test_another_user_s_finished_snapshot_does_not_count(pc):
+    pc.install()
+    assert pc.run()[0] == 0
+    [snapshot] = pc.saved("onedrive-*.json")
+    data = json.loads(snapshot.read_text(encoding="utf-8"))
+    snapshot.write_text(json.dumps({**data, "user": "S-1-5-21-1"}), encoding="utf-8")
+    code, out = pc.run()
+    assert code == 0 and "it was not installed" in out, out
+
+
 @pytest.mark.parametrize("lost", [False, True])
 def test_a_run_after_one_that_ran_out_of_time_compares_with_the_first_snapshot(pc, lost):
     pc.install()
@@ -642,7 +782,8 @@ def test_the_text_of_an_unexpected_error_is_never_printed(pc, breaks, helpers):
     assert code == 1 and "RESULT: OK" not in out and pc.saved("*.done") == [], out
     assert MARKER not in out and pc.profile.name not in "".join(
         line for line in out.splitlines() if not line.startswith("START ")), out
-    assert "an unexpected error (" in out
+    # A case that the script does not cover: what to do is part of the line
+    assert "an unexpected error (IOException): not covered here, so remove nothing by hand and tell the owner" in out
 
 
 # --- real parts -----------------------------------------------------------------------------------------
@@ -684,8 +825,7 @@ def program(tmp_path):
 def _start_script(program: Path, arguments: str, end: int) -> str:
     """The script's own start and wait, with another program."""
     text = PREFIX
-    for old, new in {"-ArgumentList '/uninstall'": f"-ArgumentList {q(arguments)}",
-                     "$latestEnd = 120": f"$latestEnd = {end}",
+    for old, new in {"$latestEnd = 120": f"$latestEnd = {end}",
                      "@(Get-OneDriveLeft).Count": "0",  # never the runner's OneDrive
                      "$null = $process.Handle": "$null = $process.Handle; "
                      f"[IO.File]::WriteAllText({q(str(program) + '.pid')}, \"$($process.Id)\")"}.items():
@@ -694,7 +834,7 @@ def _start_script(program: Path, arguments: str, end: int) -> str:
     return text + f"""
 $lock = [IO.File]::Open({q(program)}, 'Open', 'Read', 'Read')
 try {{ [IO.File]::WriteAllText({q(program)}, 'x'); 'CHANGED' }} catch {{ 'LOCKED' }}
-Invoke-Apply 'OneDrive' {{ Invoke-Uninstaller {q(program)} }}
+Invoke-Apply 'OneDrive' {{ Invoke-Uninstaller {q(program)} {q(arguments)} }}
 "exit code <$exitCode>"
 Write-Result 'OneDrive' {{ }}
 Exit-WithResult

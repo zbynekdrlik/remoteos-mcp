@@ -279,7 +279,7 @@ def test_the_scheduled_tasks_are_read_and_changed_without_the_cmdlets():
     # One broken entry makes Get-ScheduledTask fail for the whole PC (#148)
     for script in SKILL.glob("*.ps1"):
         assert not re.search(r"(Get|Disable)-ScheduledTask", script.read_text()), script.name
-    assert "New-Object -ComObject Schedule.Service" in (SKILL / "optimize.ps1").read_text()
+    assert "New-Object -ComObject Schedule.Service" in (SKILL / "settings-lib.ps1").read_text()
 
 
 @pytest.mark.parametrize("name", ["optimize", "cleanup", "onedrive"])
@@ -380,6 +380,25 @@ def test_the_skill_says_how_each_open_onedrive_failure_can_end():
     for word in ("bad signature", "unexpected command", "another user's snapshot", "stays open",
                  "can be read and has no `user` or another one", "(c) does not apply"):
         assert word in step[end:end + 700], word
+
+
+def test_the_skill_says_what_the_newer_onedrive_leaves_and_how_it_is_removed_by_hand():
+    step = _step("**6e. OneDrive.**", "7. **Copilot.**")
+    source = (SKILL / "onedrive.ps1").read_text()
+    for word in ("OneDrive.Sync.Service.exe", "OneDriveStandaloneUpdater.exe", "/removeonedrive"):
+        assert word in step and word in source, word
+    for word in ("`Reporting`", "`Standalone Update`", "its uninstall command is missing", "more than one form",
+                 "every snapshot without a `.done` file", "not covered here", "the scheduled tasks could not be read",
+                 "no official source"):
+        assert word in step, word
+    partly = step.split("**(b) Only partly removed", 1)[1].split("**(c)", 1)[0]
+    order = [partly.index(word) for word in (
+        "approves", "only these are left", "End the process", "Delete the tasks", "Delete the files",
+        "run `onedrive` again. Without a first snapshot")]
+    assert order == sorted(order)
+    for word in ("no first snapshot", "ends with this user's SID", "`(account unknown)`"):
+        assert word in partly, word
+    assert "step 6e (b)" in source and "Unregister" not in source and "DeleteTask" not in source
 
 
 def test_the_skill_asks_about_onedrive_before_optimize_turns_its_autostart_off():

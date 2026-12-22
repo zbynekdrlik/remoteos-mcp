@@ -41,6 +41,6 @@ Package: `remoteos-mcp` (forked from dddabtc/winremote-mcp, MIT). GitHub: zbynek
 - **Never run ad-hoc `pip install` to upgrade.** Always use the OS-appropriate one-liner installer.
 - **Never commit `.mcp.json`** — it contains bearer tokens. Symlink from `~/.claude/mcp-configs/`.
 - **Deploy policy:** `python3 airuleset.py push` is not used here; after source changes push to git, then upgrade each target through MCP: the `SelfUpgrade` tool (`remoteos-call <box> SelfUpgrade`). SSH is break-glass only (a first install, a box whose server is down).
-- **`install-linux.sh` and `install.ps1` are generated:** edit `installers/<name>/`, then run `python3 scripts/build_installers.py`; a test proves the committed files match.
+- **`install-linux.sh`, `install.ps1` and `uninstall.ps1` are generated:** edit `installers/<name>/`, then run `python3 scripts/build_installers.py`; a test proves the committed files match.
 - **A version bump changes two files:** `pyproject.toml` and `homeassistant/remoteos_mcp/config.yaml` (a test compares them).
 - **Local tests run in a dedicated venv**, never the user site-packages (on dev1 its fastmcp is broken and `.venv-test` is stale): `python3 -m venv <scratch>/venv && <scratch>/venv/bin/pip install -c constraints.txt -e '.[test,dev]'`, then `<scratch>/venv/bin/pytest` and `ruff check src/ tests/`.

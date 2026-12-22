@@ -218,3 +218,44 @@ function Exit-WithResult {
     exit 0
 }
 
+# Tasks only through COM, never the cmdlets (#148). An error in a COM property is only a $null
+function Get-TaskValue($From, $Name) {
+    $value = $From.$Name
+    if ($null -eq $value) { throw "got no $Name" }
+    $value
+}
+
+function Get-TaskItems($List) {
+    $count = Get-TaskValue $List 'Count'
+    for ($i = 1; $i -le $count; $i++) {
+        $item = $List.Item($i)
+        if ($null -eq $item) { throw "got no item $i" }
+        $item
+    }
+}
+
+function Get-TaskRoot {
+    $service = New-Object -ComObject Schedule.Service
+    [void]$service.Connect()
+    $service.GetFolder('\')
+}
+
+function Get-FolderTasks($Folder) {
+    $script:at = $Folder.Path
+    $list = $Folder.GetTasks(1)  # also hidden ones
+    foreach ($task in Get-TaskItems $list) {
+        $name = Get-TaskValue $task 'Name'
+        if ($name -like 'OneDrive*') {
+            @{ name = $name; path = Get-TaskValue $task 'Path'
+               enabled = Get-TaskValue $task 'Enabled'; state = Get-TaskValue $task 'State' }
+        }
+    }
+    $list = $Folder.GetFolders(0)
+    foreach ($one in Get-TaskItems $list) { Get-FolderTasks $one }
+}
+
+function Get-OneDriveTasks {
+    $script:at = 'connecting'
+    try { Get-FolderTasks (Get-TaskRoot) }
+    catch { throw "the scheduled tasks could not be read ($at): $($_.Exception.GetType().Name): $($_.Exception.Message)" }
+}

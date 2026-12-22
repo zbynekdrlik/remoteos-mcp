@@ -359,14 +359,22 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
        uninstaller has a link or cloud folder, or is not the full name. Any link or cloud folder inside a OneDrive
        folder stops it too: what is inside one would not be counted. Do not remove or change that folder for this.
      - It is installed for all users (an uninstall entry in HKLM). The script never removes that.
-     - An unexpected command, a missing uninstaller, or no valid signature of Microsoft Corporation. The command
-       must be exactly this user's `OneDriveSetup.exe` in its version folder with `/uninstall`. The lock and the
-       signature check cover only the setup file, not other files in its folder.
+     - `its uninstall command is not the expected one`, a missing uninstaller, or no valid signature of Microsoft
+       Corporation. The command must be exactly this user's `OneDriveSetup.exe` in its version folder. It has more than one form:
+       `/uninstall`, or `/uninstall /removeonedrive` (newer builds). Nothing else may follow. It is started with
+       the arguments that are registered. The lock and the signature check cover only the setup file, not other
+       files in its folder.
+     - `its uninstall command is missing`: something of OneDrive is left, but Windows has no uninstall command for it.
+       The line names what is left. That is not an unexpected command: see (b).
      - `OneDriveSetup.exe` already runs.
-     - The first snapshot cannot be used, there is more than one, or nothing proves that it is from this user. Or
+     - `the scheduled tasks could not be read`: run it once more. If it stays, 6e stays open, also when the line comes
+       after the uninstall: tell the owner. Never repair or delete a task entry for this. `optimize` names the folder.
+     - The first snapshot cannot be used, there is more than one, or nothing proves that it is from this user. The
+       script checks the owner of every snapshot without a `.done` file, and names another user's first. Or
        OneDrive is still there, and one of its folders is not in the first snapshot. Never add that folder to it.
      - `not tried`: the run was too slow or the clock changed, so run it again. It says nothing about the folders.
-     - `an unexpected error (<type>)`: only the type is printed, because its text can hold a private path.
+     - `an unexpected error (<type>): not covered here`: only the type is printed, because its text can hold a
+       private path. None of the cases below fits it: remove nothing by hand and show the owner the line.
    - **No exception for an unexpected command or a bad signature.** Somebody may have changed the program. Do not run
      anything from that folder by hand. Step 6e stays open, also if the owner wants to keep OneDrive: tell him
      privately and find the cause first.
@@ -375,8 +383,14 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      only (a), (b) or (c) below can apply.
    - **The result.** The exit code alone proves nothing: on two PCs the uninstaller returned -2147219813 although
      OneDrive was gone. The script prints the code. What is left decides: the uninstall entry, `OneDrive.exe`, the
-     autostart, this user's process and any `OneDriveSetup.exe`. Another user's OneDrive process does not count, but a
-     process of an unknown user is a failure. If everything was already gone, it is OK.
+     autostart, this user's process and any `OneDriveSetup.exe`. Of a newer build also `OneDrive.Sync.Service.exe` and
+     `OneDriveStandaloneUpdater.exe` (process or file) and the user's `Reporting` and `Standalone Update` tasks. Another
+     user's OneDrive process or task does not count, but a process of an unknown user or a task without an account in
+     its name is a failure. If everything was already gone, it is OK.
+   - **A newer build leaves some of these behind** (seen 10.12.2026), so `still there` is to be expected there. Tell the
+     owner that when you ask for his OK for 6e, and ask him at the same time for the repair plan in (b). Tell him also
+     that its command has `/removeonedrive`, for which no official source was looked up: the count of the folders would
+     show a loss only afterwards.
    - **The folders.** The script compares the number of entries of each folder with the first snapshot. The same number
      does not prove that the contents are the same. Any difference is a failure, and a later run never clears it,
      even if the number is the same again. Step 6e then stays open, see (a). Never delete or change the snapshot, its
@@ -399,10 +413,20 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
      him review them. Only if he then approves it, record "OneDrive removed, folder difference reviewed, owner's
      exception" in the ticket and the details in the private file. Then 6e can be ticked, but the result is never OK.
      Keep the snapshot and its `.changed` file: every later run fails again, and that is correct.
-   - **(b) Only partly removed** (after a run that may have started the uninstaller, and the next run cannot finish it).
+   - **(b) Only partly removed** (after a run that may have started the uninstaller, and the next run cannot finish it, or
+     `its uninstall command is missing` in any run).
      Step 6e stays open until the owner approves a repair plan for that PC, it is done, and its result is checked: the
-     entry, program, autostart, this user's process and any `OneDriveSetup.exe` are gone. Then run `onedrive` again. It
-     still compares the folders with the first snapshot, so (a) or (c) can come after it.
+     entry, program, autostart, this user's process, any `OneDriveSetup.exe` and the rest of a newer build are gone. Then
+     run `onedrive` again. It still compares the folders with the first snapshot, so (a) or (c) can come after it.
+     The plan is known when the line names nothing but `OneDrive.Sync.Service.exe`, `OneDriveStandaloneUpdater.exe` and the
+     two tasks. When only these are left, no account is signed in (as above) and no `OneDriveSetup.exe` runs:
+     1. End the process or processes that the line names, only this user's.
+     2. Delete the tasks that it names, only those whose name ends with this user's SID, through `Schedule.Service` (`DeleteTask` on the task's folder).
+     3. Delete the files that it names, only these two names, in `%LOCALAPPDATA%\Microsoft\OneDrive` and its version
+        folders. Never touch a `OneDrive` folder in the user's profile: his files are there.
+     4. Then run `onedrive` again. Without a first snapshot it says `it was not installed`: there was no first snapshot to
+        compare the folders with, so tell the owner that they were not checked.
+     For anything else that is left, also a task with `(account unknown)`, there is no ready plan.
    - **(c) The first snapshot cannot be used, or there is more than one.** Then nothing can prove that the folders are
      unchanged. Tell the owner that. Keep every file, and never make a new first snapshot, choose one of them or add a
      `.done` file. Step 6e stays open until he makes a separate decision for that PC and you record it ("OneDrive: first
@@ -595,7 +619,7 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
     RustDesk running with the same ID, a Shell as each granted project, the cash register software installed,
     the settings from steps 6, 6a and 6b kept (also the screen-off timeouts, the screensaver, site notifications and
     the allowed sites, and tips), the removed apps not back and the kept apps still there, no Edge desktop shortcut
-    (except one with a recorded exception from step 6c), OneDrive not back (entry, program, process and autostart;
+    (except one with a recorded exception from step 6c), OneDrive not back (entry, program, process and autostart, and what a newer build leaves;
     except when the owner decided to keep it), its folders still there (or the recorded exception from step 6e),
     and, in a new screenshot of only the taskbar, no Edge, Store, Mail or Outlook pin and every other pin there. Also: the
     keyboard Slovak at the sign-in screen and in the session, removed remote access programs not back, and Copilot

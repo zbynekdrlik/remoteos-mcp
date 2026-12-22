@@ -84,12 +84,7 @@ if (-not $installLock) {
 $desktopUser = $null
 try {
     $sessions = query user 2>&1
-    foreach ($line in $sessions) {
-        if ($line -match "console" -and $line -match "Active") {
-            $desktopUser = ($line.Trim() -split "\s+")[0].TrimStart(">")
-            break
-        }
-    }
+    $desktopUser = Get-RemoteOSDesktopUser @($sessions | ForEach-Object { "$_" })
 } catch {}
 if (-not $desktopUser) { $desktopUser = $env:USERNAME }
 

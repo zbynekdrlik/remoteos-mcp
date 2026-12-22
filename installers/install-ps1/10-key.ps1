@@ -2,33 +2,8 @@
 # Precedence: an explicit REMOTEOS_MCP_AUTH_KEY, the running start script's, config.json, remoteos.toml's
 # [server] auth_key, the old winremote config, else new. The server reads REMOTEOS_AUTH_KEY, never --auth-key.
 
-function Get-RemoteOSAccount([string]$User) {
-    # The account as a SID. The computer name comes first: where computer and user share a name
-    # (ABLETON-FOH), the bare name does not translate. A domain user only resolves bare.
-    foreach ($name in @("$env:COMPUTERNAME\$User", $User)) {
-        try {
-            return (New-Object System.Security.Principal.NTAccount($name)).Translate([System.Security.Principal.SecurityIdentifier])
-        } catch { continue }
-    }
-    throw "the account $User does not exist on this box"
-}
-
 function Get-RemoteOSAccountName([string]$User) {
     return (Get-RemoteOSAccount $User).Translate([System.Security.Principal.NTAccount]).Value
-}
-
-function Get-RemoteOSProfilePath([string]$User,
-        [string]$ProfileListRoot = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList') {
-    # The account's profile folder from its SID (#167), never C:\Users\<name>: a folder may be named
-    # otherwise (a renamed account, a .DOMAIN or .000 suffix). No account, no entry or no folder = $null,
-    # never another account's profile. The registry provider expands a REG_EXPAND_SZ on read; a REG_SZ
-    # holding %VAR% is expanded here.
-    try { $sid = (Get-RemoteOSAccount $User).Value } catch { return $null }
-    $entry = Get-ItemProperty -LiteralPath (Join-Path $ProfileListRoot $sid) -Name ProfileImagePath -ErrorAction SilentlyContinue
-    if (-not $entry -or -not $entry.ProfileImagePath) { return $null }
-    $path = [Environment]::ExpandEnvironmentVariables([string]$entry.ProfileImagePath)
-    if (-not (Test-Path -LiteralPath $path -PathType Container)) { return $null }
-    return $path
 }
 
 function Test-RemoteOSKey([string]$Key) {

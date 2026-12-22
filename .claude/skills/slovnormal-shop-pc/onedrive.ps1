@@ -15,6 +15,9 @@ $accountsKey = 'HKCU:\Software\Microsoft\OneDrive\Accounts'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $late = 'not tried, the run took too long: run it again'
 $linked = 'a folder is a link or cloud folder'
+$newer = 'OneDrive.Sync.Service.exe', 'OneDriveStandaloneUpdater.exe'  # a newer build can leave these two
+$keep = 'do not delete or change it, tell the owner'
+$byHand = 'This script does not remove it: see step 6e (b)'
 $exitCode = $null
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $ageAtStart = ((Get-Date) - $times[0]).TotalSeconds
@@ -26,7 +29,7 @@ function Get-SafeText($Record) {
     # Only our own texts (throw 'text'): the text of another error can hold a private path
     $type = $Record.Exception.GetType().Name
     if ($type -ceq 'RuntimeException') { return "$($Record.Exception.Message)" }
-    return "an unexpected error ($type)"
+    return "an unexpected error ($type): not covered here, so remove nothing by hand and tell the owner"
 }
 
 function Invoke-Safe([scriptblock]$Body) { try { & $Body } catch { throw (Get-SafeText $_) } }
@@ -36,6 +39,8 @@ function Get-UserFolder([string]$Name) {
     if (-not $path) { throw 'Windows does not name one of the folders' }
     return $path
 }
+
+function Get-ProgramFolder { (Get-UserFolder 'LocalApplicationData').TrimEnd('\') + '\Microsoft\OneDrive' }
 
 function Get-PathAttributes([string]$Path) {
     # -> nothing only when it is not there; any other error is an error
@@ -55,11 +60,12 @@ function Get-RealPath([string]$Path) {
 }
 
 function Get-OneDriveProcesses {
-    foreach ($one in @(Get-CimInstance Win32_Process -Filter "Name='OneDrive.exe' OR Name='OneDriveSetup.exe'")) {
+    $which = "Name='OneDrive.exe' OR Name='OneDriveSetup.exe' OR Name='$($newer -join "' OR Name='")'"
+    foreach ($one in @(Get-CimInstance Win32_Process -Filter $which)) {
         if ($one.Name -eq 'OneDriveSetup.exe') { 'OneDriveSetup.exe'; continue }  # of any user
         $owner = $null
         try { $owner = (Invoke-CimMethod -InputObject $one -MethodName GetOwnerSid).Sid } catch { $owner = $null }
-        if ($owner -eq $me) { 'the process' }
+        if ($owner -eq $me) { if ($one.Name -eq 'OneDrive.exe') { 'the process' } else { "the process $($one.Name)" } }
         if (-not $owner) {
             # It can have ended since the list: it is ignored only when a second look finds nothing
             $again = @(Get-CimInstance Win32_Process -Filter "ProcessId=$($one.ProcessId)")
@@ -68,13 +74,33 @@ function Get-OneDriveProcesses {
     }
 }
 
+function Get-NewerPrograms {
+    # Their files, also in a version folder. In one call: the folders can go away while this looks
+    $places = @(Get-ProgramFolder)
+    try { $places += [IO.Directory]::GetDirectories($places[0]) } catch [IO.DirectoryNotFoundException] { return }
+    foreach ($program in $newer) {
+        if (@($places | Where-Object { $null -ne (Get-PathAttributes "$_\$program") }).Count) { "the file $program" }
+    }
+}
+
+function Get-UpdateTasks {
+    # A newer build can leave these two. Their names end with the account's SID
+    try { $all = @(Get-OneDriveTasks) } catch { throw 'the scheduled tasks could not be read' }
+    foreach ($one in $all) {
+        if ($one.name -notmatch '^(OneDrive (Reporting|Standalone Update))\b') { continue }
+        $label = "the task $($Matches[1])"
+        if ($one.name -notmatch '-(S-1-[0-9-]+)\z') { "$label (account unknown)" } elseif ($Matches[1] -eq $me) { $label }
+    }
+}
+
 function Get-OneDriveLeft {
     # -> what is still there for this user (nothing = it is gone)
     if (Test-Path -LiteralPath $entryKey) { 'the uninstall entry' }
-    $program = (Get-UserFolder 'LocalApplicationData') + '\Microsoft\OneDrive\OneDrive.exe'
-    if ($null -ne (Get-PathAttributes $program)) { 'OneDrive.exe' }
+    if ($null -ne (Get-PathAttributes ((Get-ProgramFolder) + '\OneDrive.exe'))) { 'OneDrive.exe' }
     if ((Get-RegValue $runKey 'OneDrive').exists) { 'the autostart' }
     Get-OneDriveProcesses
+    Get-NewerPrograms
+    Get-UpdateTasks
 }
 
 function Get-AccountKeys {
@@ -121,17 +147,18 @@ function Get-EntryCount([string]$Path, [int]$Limit) {
 }
 
 function Get-OneDriveSetup {
-    # -> this user's uninstaller, only when the whole command is the expected one (spaces at its end are fine)
+    # -> this user's uninstaller, only when the whole command is one of two forms (/removeonedrive: newer builds)
     $command = Get-RegValue $entryKey 'UninstallString'
-    $base = [regex]::Escape((Get-UserFolder 'LocalApplicationData').TrimEnd('\') + '\Microsoft\OneDrive\')
-    $pattern = '^("?)((?i:' + $base + ')[0-9]+(\.[0-9]+)+\\(?i:OneDriveSetup\.exe))\1 +/uninstall *\z'
+    if (-not $command.exists) { throw "its uninstall command is missing, but this is left: $($left -join ', '). $byHand" }
+    $base = [regex]::Escape((Get-ProgramFolder) + '\')
+    $pattern = '^("?)((?i:' + $base + ')[0-9]+(\.[0-9]+)+\\(?i:OneDriveSetup\.exe))\1 +(?<arguments>/uninstall( +/removeonedrive)?) *\z'
     if ($command.kind -ne 'String' -or $command.value -cnotmatch $pattern) {
-        throw 'its uninstall command is not the expected one'
+        throw 'its uninstall command is not the expected one: do not run it by hand, tell the owner'
     }
-    $setup = $Matches[2]
-    if ($null -eq (Get-PathAttributes $setup)) { throw 'its uninstaller is not there' }
-    [void](Get-RealPath $setup)
-    return $setup
+    $found = @{ file = $Matches[2]; arguments = $Matches['arguments'] }
+    if ($null -eq (Get-PathAttributes $found.file)) { throw 'its uninstaller is not there: tell the owner' }
+    [void](Get-RealPath $found.file)
+    return $found
 }
 
 function Get-SignatureProblem([string]$File) {
@@ -143,24 +170,31 @@ function Get-SignatureProblem([string]$File) {
 }
 
 function Get-FirstSnapshot {
-    # -> file and folders of the only snapshot without a .done file, or nothing. It must be from this user.
-    $names = @(Get-ChildItem -LiteralPath (Get-SnapshotFolder) -Force | ForEach-Object { $_.Name })
+    # -> file and folders of the only snapshot without a .done file, or nothing. Another user's is named first:
+    # his uninstall may not be finished
+    $place = Get-SnapshotFolder
+    $names = @(Get-ChildItem -LiteralPath $place -Force | ForEach-Object { $_.Name })
     $open = @($names | Where-Object { $_ -like 'onedrive-*.json' -and $names -notcontains "$_.done" })
     if (-not $open.Count) { return }
-    if ($open.Count -gt 1) { throw 'there is more than one first snapshot: do not delete or change them, tell the owner' }
-    $name = $open[0]
-    $file = Join-Path (Get-SnapshotFolder) $name
-    $good = $false
-    try {
-        $data = ConvertFrom-Json ([IO.File]::ReadAllText($file))
-        $counts = @($data.folders | Where-Object { $_ })
-        $wrong = @($counts | Where-Object { $_.path -isnot [string] -or -not $_.path -or $_.entries -isnot [int] })
-        $good = $data.format -eq 1 -and $null -ne $data.folders -and -not $wrong.Count
-    } catch { $good = $false }
-    if (-not $good) { throw "the first snapshot cannot be used ($name): do not delete or change it, tell the owner" }
-    if ($data.user -isnot [string] -or $data.user -cne $me) {
-        throw "nothing proves that the first snapshot is from this user ($name): do not delete or change it, tell the owner"
+    $foreign = @()
+    $broken = @()
+    foreach ($name in $open) {
+        $file = Join-Path $place $name
+        $data = $null
+        $good = $false
+        try {
+            $data = ConvertFrom-Json ([IO.File]::ReadAllText($file))
+            $counts = @($data.folders | Where-Object { $_ })
+            $wrong = @($counts | Where-Object { $_.path -isnot [string] -or -not $_.path -or $_.entries -isnot [int] })
+            $good = $data.format -eq 1 -and $null -ne $data.folders -and -not $wrong.Count
+        } catch { $good = $false }
+        $object = $data -is [Management.Automation.PSCustomObject]
+        if ($object -and ($data.user -isnot [string] -or $data.user -cne $me)) { $foreign += $name }
+        elseif (-not $good) { $broken += $name }
     }
+    if ($foreign.Count) { throw "nothing proves that the first snapshot is from this user ($($foreign -join ', ')): $keep" }
+    if ($broken.Count) { throw "the first snapshot cannot be used ($($broken -join ', ')): $keep" }
+    if ($open.Count -gt 1) { throw "there is more than one first snapshot: $keep" }
     return @{ file = $file; folders = $counts }
 }
 
@@ -179,10 +213,10 @@ function Get-FolderProblem($First, [int]$Limit) {
     return 'its folders are not as in the first snapshot: ask the owner'
 }
 
-function Invoke-Uninstaller([string]$File) {
+function Invoke-Uninstaller([string]$File, [string]$Arguments) {
     # Nobody can change the locked file until it has started. Then it is let go: the uninstaller removes it.
     try {
-        $process = Start-Process -FilePath $File -ArgumentList '/uninstall' -PassThru
+        $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
         $null = $process.Handle  # without it, the exit code can be lost
     } finally { $lock.Dispose() }
     $wait = [math]::Min($latestEnd, [math]::Max(0, $latestEnd - (Get-Age)))
@@ -225,8 +259,8 @@ try {
             if ($problem) { throw $problem }
         } else { $counts = @(foreach ($path in $roots) { @{ path = $path; entries = Get-EntryCount $path $latestStart } }) }
         $setup = Get-OneDriveSetup
-        $lock = [IO.File]::Open($setup, 'Open', 'Read', 'Read')  # only this file, not others in its folder
-        $problem = Get-SignatureProblem $setup
+        $lock = [IO.File]::Open($setup.file, 'Open', 'Read', 'Read')  # only this file, not others in its folder
+        $problem = Get-SignatureProblem $setup.file
         if ($problem) { throw $problem }
         foreach ($key in @(Get-AccountKeys)) {
             if ($key.GetValueNames() | Where-Object { 'UserEmail', 'UserCID', 'cid' -contains $_ }) {
@@ -250,7 +284,7 @@ try {
 if ($first) { "snapshot: $($first.file)" }
 
 # --- 2. Apply ---
-if ($left.Count) { Invoke-Apply 'OneDrive' { Invoke-Safe { Invoke-Uninstaller $setup } } }
+if ($left.Count) { Invoke-Apply 'OneDrive' { Invoke-Safe { Invoke-Uninstaller $setup.file $setup.arguments } } }
 
 # --- 3. Read back, then print ---
 # The exit code alone decides nothing: in the field it was not 0 after an uninstall that had worked
@@ -259,7 +293,7 @@ $good = 'ok OneDrive: it was not installed'
 if ($first) { $good = 'removed OneDrive' }
 Write-Result 'OneDrive' {
     $now = @(Invoke-Safe { Get-OneDriveLeft })
-    if ($now.Count) { "still there: $($now -join ', ')" }
+    if ($now.Count) { "still there: $($now -join ', ')$(if (-not $applyErrors.Count) { ". $byHand" })" }
     elseif ($applyErrors.ContainsKey('OneDrive')) { 'it is gone' }
 } $good
 if ($first) {

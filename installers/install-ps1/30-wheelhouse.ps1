@@ -56,26 +56,6 @@ function Test-RemoteOSWheelhouseRootTrusted([string]$Root) {
     return $true
 }
 
-function Test-RemoteOSLink([string]$Path) {
-    # Fail closed: a path that exists but cannot be read counts as a link
-    try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
-    catch [System.Management.Automation.ItemNotFoundException] { return $false }
-    catch { return $true }
-    return [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
-}
-
-function Remove-RemoteOSTree([string]$Path) {
-    # Never through a planted link (5.1's Remove-Item -Recurse enters a junction): a link goes alone, a
-    # directory entry by entry (.NET Framework's recursive Delete throws on a junction inside)
-    if (Test-RemoteOSLink $Path) { [System.IO.Directory]::Delete($Path); return }
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    foreach ($entry in ([System.IO.DirectoryInfo]$Path).GetFileSystemInfos()) {
-        if ($entry -is [System.IO.DirectoryInfo]) { Remove-RemoteOSTree $entry.FullName }
-        else { $entry.Attributes = 'Normal'; $entry.Delete() }
-    }
-    [System.IO.Directory]::Delete($Path)
-}
-
 function Protect-RemoteOSWheelhouseRoot([string]$Root, [string]$User) {
     # The wheelhouses feed an ELEVATED pip: owned by Administrators, SYSTEM + Administrators full, the user
     # read. A link, or a root made by someone else, is removed first. -> $null or an error

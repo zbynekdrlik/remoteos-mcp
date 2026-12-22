@@ -25,7 +25,7 @@ def test_the_committed_installers_equal_their_parts():
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("name", ["install-linux.sh", "install.ps1"])
+@pytest.mark.parametrize("name", ["install-linux.sh", "install.ps1", "uninstall.ps1"])
 def test_every_installer_is_generated_and_says_so(name):
     parts_dir, patterns = build_installers.INSTALLERS[name]
     parts = [p for pattern in patterns for p in sorted((ROOT / parts_dir).glob(pattern))]
