@@ -425,7 +425,8 @@ def test_a_task_that_cannot_be_read_back_is_a_failure(pc):
 def test_the_real_task_helpers_find_disable_and_read_back_one_hidden_task():
     """Real Task Scheduler. The name match is replaced, so the runner's own OneDrive tasks never match."""
     found = [re.findall(rf"^function {name}\b.*?^}}\n", SCRIPT, re.S | re.M) for name in (
-        "Get-TaskValue", "Get-TaskItems", "Get-TaskRoot", "Get-FolderTasks", "Get-OneDriveTasks", "Disable-OneDriveTask")]
+        "Get-TaskValue", "Get-TaskItems", "Get-TaskRoot", "Get-FolderTasks", "Get-OneDriveTasks",
+        "Disable-OneDriveTask")]
     assert [len(one) for one in found] == [1] * 6 and SCRIPT.count("-like 'OneDrive*'") == 1
     helpers = "".join(one[0] for one in found)
     outer = "remoteos-test-" + secrets.token_hex(8)
