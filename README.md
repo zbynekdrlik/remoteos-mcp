@@ -530,10 +530,11 @@ end it. `GetTaskStatus("run-1a2b3c4d")` then gives:
 - `output`: the last 20,000 bytes of stdout and stderr together, also while it runs. `output_truncated`
   says there is more, `output_file` is the whole file.
 
-The command runs in the same shell, as the same user and with the same environment as Shell. Windows uses a
-scheduled task (deleted when the job ends; BelowNormal priority, like Shell), Linux a transient systemd unit
-`remoteos-run-…`, macOS a job submitted to launchd. A machine without systemd (the Home Assistant app)
-answers with an error that says what to do instead. An error from TaskCreate means nothing ran.
+CancelTask does not know these jobs; stop one with KillProcess. The command runs in the same shell, as the
+same user and with the same environment as Shell. Windows uses a scheduled task (deleted when the job ends;
+BelowNormal priority, like Shell), Linux a transient systemd unit `remoteos-run-…`, macOS a job submitted to
+launchd. A machine without systemd (the Home Assistant app) answers with an error that says what to do
+instead. An error from TaskCreate means nothing ran.
 
 A job's folder, `~/.remoteos-mcp/jobs/run-…`, is readable by its owner only, because output can hold secrets.
 Jobs that ended more than 7 days ago are deleted when the next one starts.

@@ -41,8 +41,8 @@ def jobs_dir() -> Path:
     return Path.home() / ".remoteos-mcp" / "jobs"
 
 
-def runner_argv(python: str, folder: Path) -> list[str]:
-    return [python, "-I", "-S", os.path.abspath(job_runner.__file__), str(folder)]
+def runner_argv(python: str, folder: Path, remove: list[str]) -> list[str]:
+    return [python, "-I", "-S", os.path.abspath(job_runner.__file__), str(folder), *remove]
 
 
 def start(
@@ -62,19 +62,23 @@ def start(
     Returns only after the runner took the job. Otherwise the job is withdrawn, so an error means that
     the command did not run and never will.
     """
+    job = {"argv": list(argv), "cwd": os.getcwd(), "env": dict(os.environ) if env is None else env}
     root = jobs_dir()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     _remove_old(root)
     job_id = f"run-{secrets.token_hex(4)}"
     folder = root / job_id
-    folder.mkdir(mode=0o700)
-    (folder / job_runner.LOCK).touch()
     remove = unregister(job_id)
-    job_runner.write_json(str(folder / job_runner.META), {"name": name, "unregister": remove})
-    job = {"argv": list(argv), "cwd": os.getcwd(), "env": dict(os.environ) if env is None else env}
-    job_runner.write_json(str(folder / job_runner.JOB), job)
+    folder.mkdir(mode=0o700)
     try:
-        launch(job_id, runner_argv(python or sys.executable, folder))
+        (folder / job_runner.LOCK).touch()
+        job_runner.write_json(str(folder / job_runner.META), {"name": name, "unregister": remove})
+        job_runner.write_json(str(folder / job_runner.JOB), job)
+    except OSError:
+        shutil.rmtree(folder, ignore_errors=True)  # the write's own error is the one to report
+        raise
+    try:
+        launch(job_id, runner_argv(python or sys.executable, folder, remove))
         _wait_until_started(folder)
     except Exception as e:
         if _withdraw(folder, remove):
@@ -111,11 +115,14 @@ def _withdraw(folder: Path, remove: list[str]) -> bool:
 
 
 def unregister(command: list[str]) -> None:
-    """Remove a job from the scheduler; one that is already gone is no error."""
+    """Remove a job from the scheduler; best effort. A job that is already gone fails here too, and no
+    scheduler's exit code tells that from a refusal."""
     if not command:
         return
     try:
-        run_child(command, _UNREGISTER_TIMEOUT_S)
+        code = run_child(command, _UNREGISTER_TIMEOUT_S).returncode
+        if code:
+            log.warning("removing a run-once job from the scheduler: exit %s (it may be gone already)", code)
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
         log.warning("removing a run-once job from the scheduler failed (%s)", type(e).__name__)
 
@@ -166,7 +173,7 @@ def status(job_id: str) -> Optional[dict]:
         result = None if running else _read(folder / job_runner.RESULT)
         state = "running" if running else "finished" if result else "lost"
     started = (_read(folder / job_runner.STARTED) or {}).get("started_at")
-    output, size = _tail(folder / job_runner.OUTPUT)
+    output, size = _tail(folder / job_runner.OUTPUT, growing=state == "running")
     info = {
         "task_id": job_id,
         "name": meta["name"],
@@ -180,7 +187,10 @@ def status(job_id: str) -> Optional[dict]:
         "output_file": str(folder / job_runner.OUTPUT),
     }
     if state == "lost":
-        info["note"] = "The job's process is gone without an exit code: it was killed, or the machine restarted."
+        info["note"] = (
+            "The job's process is gone without an exit code: it was killed, the machine restarted, or the "
+            "result could not be written (then the output's last line says why)."
+        )
     return info
 
 
@@ -188,8 +198,12 @@ def _iso(seconds: Optional[float]) -> Optional[str]:
     return None if seconds is None else datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds")
 
 
-def _tail(path: Path) -> tuple[str, int]:
-    """The last ``OUTPUT_TAIL_BYTES`` of the output as text, and the size of all of it."""
+def _tail(path: Path, growing: bool) -> tuple[str, int]:
+    """The last ``OUTPUT_TAIL_BYTES`` of the output as text, and the size of all of it.
+
+    A UTF-8 character that the cut, or a job still writing (``growing``), leaves incomplete is dropped:
+    on Windows one such byte would make ``decode_output`` read its whole line in the OEM page.
+    """
     try:
         with open(path, "rb") as f:
             size = f.seek(0, os.SEEK_END)
@@ -197,8 +211,15 @@ def _tail(path: Path) -> tuple[str, int]:
             raw = f.read(OUTPUT_TAIL_BYTES)
     except FileNotFoundError:
         return "", 0
-    if size > OUTPUT_TAIL_BYTES:  # up to 3 bytes left of a UTF-8 character that was cut in two
+    if size > OUTPUT_TAIL_BYTES:
         for _ in range(3):
             if raw[:1] and 0x80 <= raw[0] < 0xC0:
                 raw = raw[1:]
+    if growing:
+        for back in range(1, min(3, len(raw)) + 1):
+            lead = raw[-back]
+            if lead >= 0xC0:  # the first byte of a character of 2, 3 or 4 bytes
+                if back < 2 + (lead >= 0xE0) + (lead >= 0xF0):
+                    raw = raw[:-back]
+                break
     return decode_output(raw, stream="job output"), size

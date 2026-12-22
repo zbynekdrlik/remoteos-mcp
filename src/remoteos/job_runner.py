@@ -1,7 +1,8 @@
 """The wrapper of a run-once job (#127): the process the OS scheduler starts, outside the server.
 
-``python -I -S job_runner.py <job folder>`` runs the command of ``JOB`` and leaves its result in the
-folder. ``run_jobs.py`` makes the folder, starts this through the scheduler and reads the result.
+``python -I -S job_runner.py <job folder> [<unregister> …]`` runs the command of ``JOB``, leaves its result
+in the folder and then runs ``<unregister> …``, which removes the job from the scheduler. ``run_jobs.py``
+makes the folder, starts this through the scheduler and reads the result.
 
 - Standard library only, everything imported at the top: an upgrade may replace the installed packages,
   or the whole venv, while the job runs.
@@ -13,6 +14,7 @@ folder. ``run_jobs.py`` makes the folder, starts this through the scheduler and 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -27,7 +29,7 @@ else:
 # The files of a job folder. JOB (argv, cwd, env) is taken by whoever renames or deletes it first: this
 # runner, or a server that gave up waiting for it. It is gone once the job runs, because the environment
 # may hold secrets.
-META = "meta.json"  # name, unregister (the argv that removes the job from the scheduler)
+META = "meta.json"  # name, unregister (for a server that clears up after a lost job)
 JOB = "job.json"
 TAKEN = "taken.json"
 LOCK = "lock"
@@ -82,7 +84,7 @@ def _run(job: dict, output: str) -> int:
             stderr=subprocess.STDOUT,
             **quiet_child(),
         )
-    except OSError as e:
+    except (OSError, ValueError) as e:  # ValueError: a NUL in the command
         os.write(fd, f"remoteos: could not start {job['argv'][0]}: {e}\n".encode())
         return EXIT_COULD_NOT_START
     finally:
@@ -90,23 +92,30 @@ def _run(job: dict, output: str) -> int:
     return child.wait()
 
 
-def main(folder: str) -> int:
+def _run_and_keep_the_result(folder: str) -> None:
     def path(name: str) -> str:
         return os.path.join(folder, name)
 
-    unregister = read_json(path(META))["unregister"]
+    lock = os.open(path(LOCK), os.O_RDWR)  # open, so locked, until this process ends
+    take_lock(lock, wait=True)
     try:
-        os.rename(path(JOB), path(TAKEN))
-    except FileNotFoundError:
-        pass  # withdrawn, or launchd started a killed job again: never run the command twice
-    else:
-        lock = os.open(path(LOCK), os.O_RDWR)  # open until this process ends
-        take_lock(lock, wait=True)
         job = read_json(path(TAKEN))
         os.unlink(path(TAKEN))
         write_json(path(STARTED), {"started_at": time.time()})
         code = _run(job, path(OUTPUT))
         write_json(path(RESULT), {"exit_code": code, "ended_at": time.time()})
+    except Exception as e:  # e.g. the disk is full: nobody reads this process's stderr, so say it there
+        with contextlib.suppress(OSError), open(path(OUTPUT), "a", encoding="utf-8") as f:
+            f.write(f"remoteos: the result was not kept: {e}\n")
+
+
+def main(folder: str, unregister: list[str]) -> int:
+    try:
+        os.rename(os.path.join(folder, JOB), os.path.join(folder, TAKEN))
+    except FileNotFoundError:
+        pass  # withdrawn, or launchd started a killed job again: never run the command twice
+    else:
+        _run_and_keep_the_result(folder)
     # last: `launchctl remove` ends this very process
     if unregister:
         subprocess.call(
@@ -120,4 +129,4 @@ def main(folder: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(sys.argv[1], sys.argv[2:]))

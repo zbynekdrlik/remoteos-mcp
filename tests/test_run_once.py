@@ -196,7 +196,7 @@ def test_a_command_no_process_can_be_started_with_is_a_finished_job_too(box):
 
 
 def test_a_result_that_cannot_be_written_is_said_in_the_output(box):
-    job_id = _start('mkdir "$HOME/.remoteos-mcp/jobs/"run-*/result.json.part; exit 4')
+    job_id = _start('cd "$HOME"/.remoteos-mcp/jobs/run-* && mkdir result.json.part; exit 4')
     info = _until(job_id, "lost")
     assert "remoteos: the result was not kept" in info["output"]
     assert "could not be written" in info["note"]

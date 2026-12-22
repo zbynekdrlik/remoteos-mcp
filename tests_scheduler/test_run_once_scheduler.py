@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 
+import psutil
 import pytest
 
 from remoteos import run_jobs
@@ -69,7 +70,7 @@ def test_a_killed_job_is_lost_and_does_not_run_again(tmp_path):
     assert _registered(job_id)
     assert run_jobs.status(job_id)["status"] == "running"
     shell = int(ran.read_text())
-    subprocess.run(["pkill", "-KILL", "-f", f"job_runner.py .*{job_id}"], check=True)
+    psutil.Process(shell).parent().kill()  # the runner
     _until(lambda: not _registered(job_id))  # launchd starts the runner again: it only removes itself
     assert run_jobs.status(job_id)["status"] == "lost"
     assert ran.read_text() == f"{shell}\n"
