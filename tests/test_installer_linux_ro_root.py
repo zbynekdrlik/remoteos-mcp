@@ -367,6 +367,17 @@ class TestAWindowThatDoesNotClose:
         assert "the failed new install is still in place, a boot starts it" in output(result)
         assert_closed(box)
 
+    def test_a_switch_that_wrote_nothing_does_not_claim_a_new_install(self, make_box) -> None:
+        """The build's window opened, the switch's and the undo's did not: a boot starts the old version."""
+        box = make_box("ours")
+        old = box.venv_target()
+        box.configure(root={"refuse_rw": [2, 3]})
+        result = box.run(REMOTEOS_MCP_POLICY="enable-only")
+        assert result.returncode == 1, output(result)
+        assert box.venv_target() == old and box.state()["active"] and not restarted(box)
+        assert "still in place" not in output(result)
+        assert_closed(box)
+
     def test_a_root_somebody_else_closed_is_opened_again_for_the_rollback(self, make_box) -> None:
         """camera-box's own window ends while ours is open: the flag says open, the root says ro."""
         box = make_box("ours")
