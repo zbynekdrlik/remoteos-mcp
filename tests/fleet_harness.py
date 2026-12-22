@@ -174,12 +174,16 @@ class FakeFleetMachine:
         self._server.server_close()
 
 
+_CLOSED_PORTS: list[socket.socket] = []
+
+
 def closed_port_url() -> str:
-    """An http url on 127.0.0.1 where nothing listens: connect is refused at once."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    return f"http://127.0.0.1:{port}/mcp"
+    """An http url on 127.0.0.1 where nothing listens: connect is refused at once. The port stays bound
+    to the end of this process, so no server of a parallel test can get it meanwhile."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    _CLOSED_PORTS.append(sock)
+    return f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
 
 
 def write_private_json(path: Path, data: dict) -> Path:
