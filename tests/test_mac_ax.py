@@ -1,11 +1,13 @@
 """ElementTree / ClickElement / TypeElement on macOS (#37), and the permission checks, over a fake AX.
 
 ``HIServices`` and ``CoreFoundation`` are faked with the calls pyobjc gives (signatures read from
-the macOS wheel's ``_metadata.py``); the walk, refs and module are real. No real Mac ran this yet.
+the macOS wheel's ``_metadata.py``); the walk, refs and module are real. The real API: tests_macos/.
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import time
 import types
@@ -71,6 +73,7 @@ class FakeHI:
         self.apps = {}
         self.at_point = None
         self.timeouts = []
+        self.pid = os.getpid()  # a running app
 
     def AXUIElementCreateSystemWide(self):
         return self.system
@@ -115,7 +118,7 @@ class FakeHI:
         return (OK, self.at_point) if self.at_point is not None else (NO_VALUE, None)
 
     def AXUIElementGetPid(self, element, _):
-        return OK, 42
+        return OK, self.pid
 
 
 def _failing_children(fake, window, error):
@@ -409,6 +412,22 @@ def test_an_element_that_left_is_gone(hi, change):
         save.attributes["AXRole"] = "AXStaticText"
     else:
         save.attributes["AXTitle"] = "Delete"  # a reused table row
+    with pytest.raises(StaleRef, match="is gone: call ElementTree again"):
+        ax.click_element(ref, _Clicks())
+    assert save.pressed == 0
+
+
+def test_a_ref_of_an_app_that_ended_is_gone_and_of_a_silent_one_is_not(hi):
+    """macOS answers "cannot complete" for both (seen on the CI runner, #37)."""
+    save = button()
+    front(hi, save)
+    ref = _ref("Save")
+    save.read_error = CANNOT_COMPLETE
+    with pytest.raises(ax._NotAnswered, match="try again in a moment"):
+        ax.click_element(ref, _Clicks())
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    ended.wait()
+    hi.pid = ended.pid
     with pytest.raises(StaleRef, match="is gone: call ElementTree again"):
         ax.click_element(ref, _Clicks())
     assert save.pressed == 0
