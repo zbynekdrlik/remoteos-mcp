@@ -14,6 +14,9 @@ For each ``[projects.<name>]`` of ``projects.toml``:
   ``fleet`` entry then fails the project (it would be left with no MCP access).
 - **direct mode** (remoteos-mcp; only the gateway's own account on its own host): the entries
   carry the key store's url + key, so the project can debug a machine when the gateway is down.
+  The rig boxes (``[rig_lease.machines]``, #165) are the exception: the gateway enforces the lease
+  there, so their entries are gateway entries, with a consumer whose allow-list is exactly those boxes.
+  Take the table out and sync again to get direct entries for them (the gateway is down).
 
 Only fleet entries change. An entry is the sync's own when its url is one sync writes (a
 gateway url, or — in direct mode — the key store's url, or the url ``sync-direct.json`` records
@@ -257,7 +260,8 @@ class ProjectPlan:
     target: Target
     old_text: str | None = field(repr=False)  # holds tokens / keys
     new_text: str = field(repr=False)
-    token: str | None = field(default=None, repr=False)  # gateway mode
+    routed: tuple[str, ...] = ()  # the machines it reaches through the gateway: its allow-list
+    token: str | None = field(default=None, repr=False)  # None: it reaches no machine that way
     new_token: bool = False
     held_hashes: frozenset[str] = frozenset()  # sha256 of every bearer token the file holds NOW
     lines: list[str] = field(default_factory=list)  # what changes in the file (masked)
@@ -285,8 +289,10 @@ def plan_project(
     remove`` / ``rename`` add the urls they retire before their first change), None when there is
     no record for it yet."""
     parsed = parse_config(old_text)
-    plan = ProjectPlan(project=project, target=target, old_text=old_text, new_text="")
-    consumer = registry.consumers.get(project.consumer) if project.mode == MODE_GATEWAY else None
+    plan = ProjectPlan(
+        project=project, target=target, old_text=old_text, new_text="", routed=manifest.routed(project)
+    )
+    consumer = registry.consumers.get(project.consumer) if plan.routed else None
     own_hashes = set(consumer.sha256) if consumer is not None and consumer.managed_by == SYNC_MANAGER else set()
 
     def owned(name: str, value: object) -> bool:
@@ -306,7 +312,7 @@ def plan_project(
         token = bearer_value(authorization_header(value) or "")
         return token is not None and token_sha256(token) in own_hashes
 
-    if project.mode == MODE_GATEWAY:
+    if plan.routed:
         if consumer is not None and consumer.managed_by != SYNC_MANAGER:
             raise SyncError(
                 f"consumer {project.consumer} already exists and is not managed by sync-configs — refusing to "
@@ -320,6 +326,7 @@ def plan_project(
             for entry in parsed.entries
             if (token := bearer_value(authorization_header(entry.value) or "")) is not None
         )
+    if project.mode == MODE_GATEWAY:
         # fleet_only (#153): the fleet server alone; the allow-list is still ``machines``.
         machine_entries = () if project.fleet_only else project.machines
         desired = {m: gateway_entry(manifest.machine_url(m), plan.token) for m in machine_entries}
@@ -339,8 +346,11 @@ def plan_project(
                 " fleet server (rename that entry to get it)"
             )
     else:
-        desired = {m: direct_entry(keystore[m]) for m in project.machines}
-        plan.direct_urls = {m: keystore[m].url for m in project.machines}
+        desired = {
+            m: gateway_entry(manifest.machine_url(m), plan.token) if m in plan.routed else direct_entry(keystore[m])
+            for m in project.machines
+        }
+        plan.direct_urls = {m: keystore[m].url for m in project.machines if m not in plan.routed}
         if recorded is None:  # first run: today's entries at the key store's urls become owned
             plan.seed = {
                 e.name: url
@@ -377,8 +387,8 @@ def plan_project(
             plan.lines.append(f"  + {_describe(machine, desired[machine], plan)}")
     if kept:
         plan.lines.append(f"  = {len(kept)} other entr{'y' if len(kept) == 1 else 'ies'} unchanged: {', '.join(kept)}")
-    for machine in project.machines:
-        if project.mode == MODE_GATEWAY and machine not in registry.exposed:
+    for machine in plan.routed:
+        if machine not in registry.exposed:
             plan.notes.append(
                 f"  ! {machine} is not exposed — its requests get 404 until `remoteos-gateway expose {machine}`"
             )
@@ -460,6 +470,12 @@ def validate_run(manifest: Manifest, keystore: dict[str, MachineEntry], *, local
         raise SyncError(
             "manifest machines missing from the key store: " + ", ".join(missing)
             + " — add them with `remoteos-gateway machine set-key <name> --url <url>`; nothing was changed"
+        )
+    rig = sorted(set(manifest.rig_lease.machines.values()) - set(keystore)) if manifest.rig_lease is not None else []
+    if rig:
+        raise SyncError(
+            f"[rig_lease.machines] names machines missing from the key store: {', '.join(rig)} — a box under a wrong"
+            " name has no protection; nothing was changed"
         )
     unset = missing_orgs(keystore, sorted({m for p in manifest.projects.values() for m in p.machines}))
     if unset:
@@ -544,7 +560,7 @@ def sync_configs(
                     if project.name in record:  # nothing known changed: keep what was recorded
                         new_record[project.name] = record[project.name]
                     echo(f"{head}\n  FAILED: {exc}")
-                    _narrow_allow_list(registry, project)
+                    _narrow_allow_list(registry, project, manifest.routed(project))
                     saver.commit()
                     logger.warning("sync-configs: project %s FAILED: %s", project.name, exc)
                     continue
@@ -582,7 +598,7 @@ def sync_configs(
                     echo(f"  written (backup: {written.get('backup') or 'none — new file'})")
                 logger.info("sync-configs: project %s in place (%s)", project.name, target.label)
 
-            gateway_consumers = {p.consumer for p in manifest.projects.values() if p.mode == MODE_GATEWAY}
+            gateway_consumers = {p.consumer for p in manifest.projects.values() if manifest.routed(p)}
             for name, consumer in sorted(registry.consumers.items()):
                 if consumer.managed_by != SYNC_MANAGER or name in gateway_consumers:
                     continue
@@ -636,11 +652,11 @@ def _save_direct_record(
 def _consumer_change(registry: Registry, plan: ProjectPlan) -> str | None:
     """What the sync changes on the project's consumer, as one masked line (None: nothing)."""
     project = plan.project
-    if project.mode != MODE_GATEWAY or plan.token is None:
+    if plan.token is None:
         return None
     consumer = registry.consumers.get(project.consumer)
     digest = token_sha256(plan.token)
-    machines = list(project.machines)
+    machines = list(plan.routed)
     if consumer is not None and consumer.sha256 == [digest] and consumer.machines == machines:
         return None
     token = "<new token>" if plan.new_token else mask_secret(plan.token)
@@ -659,8 +675,7 @@ def _apply(plan: ProjectPlan, registry: Registry, saver: _Saver, today: str) -> 
     """
     project = plan.project
     consumer = None
-    if project.mode == MODE_GATEWAY:
-        assert plan.token is not None
+    if plan.token is not None:
         consumer = registry.consumers.get(project.consumer)
         if consumer is None:
             consumer = Consumer(added=today, managed_by=SYNC_MANAGER)
@@ -670,7 +685,7 @@ def _apply(plan: ProjectPlan, registry: Registry, saver: _Saver, today: str) -> 
             if other is not consumer and digest in other.sha256:  # pragma: no cover - a 256-bit collision
                 raise TargetError(f"the token for {project.consumer} is already registered for {name}")
         consumer.managed_by = SYNC_MANAGER
-        consumer.machines = list(project.machines)
+        consumer.machines = list(plan.routed)
         if digest not in consumer.sha256:
             # Keep exactly ONE previous hash next to the new one — the one the file HOLDS right
             # now (its running sessions use it; the coming write may fail or may have landed), else
@@ -686,8 +701,8 @@ def _apply(plan: ProjectPlan, registry: Registry, saver: _Saver, today: str) -> 
     return written
 
 
-def _narrow_allow_list(registry: Registry, project: Project) -> None:
+def _narrow_allow_list(registry: Registry, project: Project, routed: tuple[str, ...]) -> None:
     """A failed project keeps its consumer, but never broader than the manifest."""
     consumer = registry.consumers.get(project.consumer)
     if consumer is not None and consumer.managed_by == SYNC_MANAGER:
-        consumer.machines = [m for m in consumer.machines if m in project.machines]
+        consumer.machines = [m for m in consumer.machines if m in routed]
