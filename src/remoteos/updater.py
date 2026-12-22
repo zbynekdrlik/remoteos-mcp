@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from remoteos import __version__, ha_app, release_channel
+from remoteos import __version__, ha_app, release_channel, ro_window
 from remoteos.platform import is_macos, is_windows
 from remoteos.release_channel import Channels, Release, ReleaseFetchError, choose, version_key
 
@@ -99,7 +99,9 @@ def attempts_at(state_path: Path, tag: str) -> int:
 
 
 def _record_attempts(state_path: Path, tag: str, attempts: int) -> None:
-    state_path.write_text(json.dumps({"tag": tag, "attempts": attempts}) + "\n", encoding="utf-8")
+    """Raises OSError when it cannot be written, or when a read-only root did not go back to ro."""
+    with ro_window.write_window():
+        state_path.write_text(json.dumps({"tag": tag, "attempts": attempts}) + "\n", encoding="utf-8")
 
 
 def inside_server_service(cgroup_file: str = CGROUP_FILE) -> bool:

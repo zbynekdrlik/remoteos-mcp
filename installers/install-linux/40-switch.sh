@@ -116,9 +116,13 @@ restore_venv() {
 }
 
 # Put the previous unit, key files and venv back (restart policy: and restart them). Never exits;
-# never stops on a failed write (SIGPIPE ignored and set +e: the console may be gone).
+# never stops on a failed write (SIGPIPE ignored and set +e: the console may be gone). 1 = the
+# read-only root's write window failed, so nothing was (re)started.
 restore_previous() {
     local path
+    # The failed install runs from the build this deletes: / could not go back to ro.
+    [[ -z "$ROOT_RO" || -z "$RESTARTED" ]] || systemctl stop "$SERVICE_NAME" >/dev/null 2>&1
+    open_window || return 1
     for path in "$UNIT_PATH" "$ENV_FILE" "$CONFIG_FILE"; do
         if [[ -e "$WORK_DIR/prev/${path##*/}" ]]; then
             cp -p "$WORK_DIR/prev/${path##*/}" "${path}.rollback"
@@ -134,10 +138,21 @@ restore_previous() {
     fi
     systemctl daemon-reload || true
     [[ -n "$WAS_PENDING" ]] || rm -f "$PENDING_FILE"  # the marker goes back to its pre-run state
+    close_window || return 1
     if [[ "$POLICY" == enable-only ]]; then
         echo "        Rolled back to the previous unit, key files and venv (enable-only: the running service was not touched)"
     else
         systemctl restart "$SERVICE_NAME" || true
+    fi
+    return 0
+}
+
+# After a restore_previous that returned 1. The files say what the window let it write.
+window_failed_in_rollback() {
+    if [[ -n "$RESTARTED" ]]; then
+        echo "        [X] The rollback did not finish: ${SERVICE_NAME} is stopped and was not started. Free the root filesystem and rerun this installer"
+    else
+        echo "        [X] The rollback did not finish: nothing was started or stopped, the agent runs as before. Free the root filesystem and rerun this installer"
     fi
 }
 
@@ -154,6 +169,10 @@ poll_running_install() {
 # stop_unproven WHY: nothing proven runs, so nothing runs (it may be an agent with auth off).
 stop_unproven() {
     systemctl stop "$SERVICE_NAME" >/dev/null 2>&1
+    if ! open_window; then
+        echo "        [X] $1: ${SERVICE_NAME} is stopped but could not be disabled, so a boot starts it again; fix the cause and rerun"
+        return 0
+    fi
     systemctl disable "$SERVICE_NAME" >/dev/null 2>&1
     [[ ! -e "$PENDING_FILE" ]] || invocation_id >"$PENDING_FILE"  # after the disable: still pending
     echo "        [X] $1: ${SERVICE_NAME} is stopped and disabled; fix the cause and rerun. Logs: journalctl -u ${SERVICE_NAME} -n 50"
@@ -240,8 +259,9 @@ prove_health() {
 undo_switch() {
     if [[ "$POLICY" == enable-only && -n "$HAD_UNIT" ]]; then
         echo "        Rolling back to the previous files..."
-        restore_previous
+        restore_previous || window_failed_in_rollback
     elif [[ "$POLICY" == enable-only ]]; then
+        open_window
         systemctl disable "$SERVICE_NAME" >/dev/null 2>&1
         echo "        Nothing to go back to: ${SERVICE_NAME} is disabled (enable-only: nothing was started)"
     elif [[ -z "$PREV_PROVEN" ]]; then
@@ -249,7 +269,7 @@ undo_switch() {
     else
         if [[ -n "$MODIFIED" ]]; then
             echo "        Rolling back to the previous install..."
-            restore_previous
+            restore_previous || { window_failed_in_rollback; return 0; }
         fi
         poll_running_install await
         if [[ -z "$PREV_PROVEN" ]]; then
@@ -257,7 +277,7 @@ undo_switch() {
         elif [[ -n "$MODIFIED" ]]; then
             echo "        Rolled back: the previous install runs again and proved itself; the old system copy was kept"
         else
-            rm -f "$PENDING_FILE"
+            open_window && rm -f "$PENDING_FILE"
             echo "        Nothing was switched: the proven install that was running is left as it ran"
         fi
     fi
@@ -266,6 +286,8 @@ undo_switch() {
 
 # This run's build (nothing points at it: no swap yet, or undone) and a store this run created.
 remove_new_build() {
+    [[ -n "$NEW_BUILD" ]] || return 0
+    open_window || return 0
     rm -rf "$NEW_BUILD"
     [[ -z "$STORE_CREATED" ]] || rmdir "$VENV_STORE" 2>/dev/null || true
 }
@@ -289,7 +311,7 @@ arm() {
 disarm() {
     ARMED=""
     trap on_signal HUP INT TERM
-    trap - PIPE
+    [[ -n "$ROOT_RO" ]] || trap - PIPE
 }
 
 on_signal() {
@@ -299,13 +321,14 @@ on_signal() {
 }
 
 # Whatever ends the run while ARMED (a failed step, a signal, a lost console: SIGPIPE is
-# ignored, so a write fails and set -e exits) rolls the switch back. fd 3/4 = the console.
+# ignored, so a write fails and set -e exits) rolls the switch back. fd 3/4 = the console. Last, an
+# open write window is closed: on a read-only root SIGPIPE is ignored from the start for this.
 on_exit() {
     local rc=$?
     trap '' PIPE HUP INT TERM
+    set +e
     if [[ -n "$ARMED" ]]; then
         ARMED=""
-        set +e
         exec 1>&3 2>&4
         if [[ -n "$INTERRUPTED" ]]; then
             echo "        [X] Interrupted while switching to the new install"
@@ -318,6 +341,7 @@ on_exit() {
         remove_new_build  # a signal or a failure before the swap
     fi
     [[ -z "$WRITE_TMP" ]] || rm -f "$WRITE_TMP"
+    close_window || rc=1
     rm -rf "$WORK_DIR"
     exit "$rc"
 }
@@ -337,6 +361,7 @@ switch_to_new_install() {
         HEALTH_FAILURE="${SERVICE_NAME}.service is not enabled (is-enabled: '${enabled}'): $(tr '\n' ' ' <"$WORK_DIR/enable.log")"
         health_failed
     fi
+    close_window  # before any start; a failure rolls back
     if [[ "$POLICY" == enable-only ]]; then
         say "Enabled for the next boot (enable-only: not started)"
         return 0
@@ -349,6 +374,7 @@ switch_to_new_install() {
     fi
     if [[ -n "$CHANGED" ]]; then
         say "Restarting ${SERVICE_NAME}..."
+        RESTARTED=1
         systemctl restart "$SERVICE_NAME" || true
     else
         say "Nothing changed; making sure ${SERVICE_NAME} runs"

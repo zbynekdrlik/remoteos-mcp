@@ -79,7 +79,7 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
 - `install.sh` resolves no short sha, so `macos_plan` refuses one. raw caches `main` for minutes: an
   upgrade right after a merge may run the previous installer against the new source; pass a sha.
 - The runners' `curl` has `--max-time 120`: a transient unit or a launchd job has no runtime limit.
-- `systemd-run` answers 0 once the unit is queued, so a read-only `/var/log` or a held install lock
+- `systemd-run` answers 0 once the unit is queued, so a held install lock (or a failed download)
   still replies "started": `/health` decides, as the reply says.
 
 ## The updater (#65): `src/remoteos/updater.py`
@@ -183,7 +183,7 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
     finds the link switched already (review: a run-local variable lost the name).
   - Not covered: an overlay whose lower holds a real venv directory (camera-box's). Its boot starts
     that old version again; it runs, but the update does not last.
-  - `prune_builds` keeps every link that leads to the live build; a box repaired by hand relies on it.
+  - `prune_builds` keeps links to the live build, and a build in use (#174); a box repaired by hand relies on it.
 - **The unit is camera-box's shape** (its verify checks the exact `ExecStart=` and
   `EnvironmentFile=` lines). desktop: `User=`, `DISPLAY=<display>`,
   `XDG_RUNTIME_DIR=/run/user/<uid>`, `After=… graphical-session.target`. headless: the cams.
@@ -200,9 +200,9 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
     a non-root `User=` the server trusts its environment first, and a forced `:0` would make it
     treat Wayland as X11.
   - `REMOTEOS_MCP_POLICY=enable-only` (camera-box's cams: `remoteos_mcp_install root headless
-    enable-only`): install, write, enable, never start or prove. The old builds ARE pruned (a
-    venv run through the link has `sys.prefix` = the link path, so a running process already
-    imports from the new build; an old build protects nothing). The old system-python copy
+    enable-only`): install, write, enable, never start or prove. The old builds ARE pruned but
+    for one a live process has files of (#174; a venv run through the link has `sys.prefix` = the
+    link path, so a running process already imports from the new build). The old system-python copy
     stays while a legacy process may still import from it: it goes after a restart run's
     proof, or at a no-op enable-only run whose running install is proven (it runs our unit's
     venv; review round 14 — a cam never gets a restart run). Default `restart`.

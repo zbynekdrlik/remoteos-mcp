@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from remoteos import ha_app
+from remoteos import ha_app, ro_window
 from remoteos.errors import failure
 from remoteos.platform import is_macos, is_windows
 from remoteos.platform.command import run_child
@@ -78,7 +78,9 @@ def _installer_url(ref: str, name: str) -> str:
 
 def linux_plan(ref: str, stamp: str, euid: int) -> UpgradePlan:
     unit = f"remoteos-mcp-upgrade-{stamp}"
-    log_path = f"/var/log/{unit}.log"
+    # systemd cannot open a log on a read-only root, and an open one would keep the installer's write
+    # window from closing (#174): there it goes to /run and is gone after a boot.
+    log_path = f"{'/run' if ro_window.is_on_read_only_root('/var/log') else '/var/log'}/{unit}.log"
     # No `$` or `%` in the line: systemd expands them in a command. The ref was checked.
     script = f"set -o pipefail; {_CURL} {_installer_url(ref, 'install-linux.sh')} | bash"
     argv = (

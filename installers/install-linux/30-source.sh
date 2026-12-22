@@ -122,11 +122,44 @@ ensure_system_gi() {
     fi
 }
 
-# Build a fresh venv for SOURCE_ID next to the running one; sets NEW_BUILD and PKG_VER. pip runs
-# build code, so under an env ALLOWLIST: no GH_TOKEN, no key, nothing the caller exported.
-build_venv() {
-    local log="$WORK_DIR/pip.log" pv out
+# run_pip PYTHON ARGS...: pip runs build code, so under an env ALLOWLIST: no GH_TOKEN, no key,
+# nothing the caller exported.
+run_pip() {
+    local py="$1" pv
     local -a pip_env
+    shift
+    mkdir -p "$WORK_DIR/pip-tmp"
+    pip_env=(PATH="$PATH" HOME="$PIP_HOME" LANG="${LANG:-C.UTF-8}" TMPDIR="$WORK_DIR/pip-tmp")
+    for pv in http_proxy https_proxy no_proxy all_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY \
+        SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE CURL_CA_BUNDLE \
+        PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_TRUSTED_HOST PIP_CERT PIP_CONFIG_FILE; do
+        [[ -z "${!pv:-}" ]] || pip_env+=("${pv}=${!pv}")
+    done
+    env -i "${pip_env[@]}" PIP_CONSTRAINT="$SRC_DIR/constraints.txt" PIP_DISABLE_PIP_VERSION_CHECK=1 \
+        "$py" -m pip "$@"
+}
+
+# A read-only root: everything the build needs from the network, before the write window. A throwaway
+# venv's pip builds the wheels of the source and of every dependency into WORK_DIR.
+fetch_wheels() {
+    local log="$WORK_DIR/pip.log"
+    "$PYTHON" -m venv "$WORK_DIR/fetch-venv" >"$log" 2>&1 \
+        || build_failed "python3 -m venv failed (python3-venv is missing?), and on a read-only root this installer runs no package manager" "$log"
+    say "Downloading the wheels (constraints.txt of the same source)..."
+    run_pip "$WORK_DIR/fetch-venv/bin/python" wheel --no-cache-dir --wheel-dir "$WORK_DIR/wheels" "$SRC_DIR" \
+        >"$log" 2>&1 || build_failed "pip wheel failed" "$log"
+}
+
+# Build a fresh venv for SOURCE_ID next to the running one; sets NEW_BUILD and PKG_VER. On a read-only
+# root: in a write window of its own, from the wheels fetch_wheels brought.
+build_venv() {
+    local log="$WORK_DIR/pip.log" out
+    local -a what=("$SRC_DIR")
+    if [[ -n "$ROOT_RO" ]]; then
+        fetch_wheels
+        what=(--no-index --no-deps "$WORK_DIR/wheels"/*.whl)
+    fi
+    open_window
     if [[ ! -d "$VENV_STORE" ]]; then
         mkdir -p "$VENV_STORE"
         STORE_CREATED=1
@@ -136,7 +169,9 @@ build_venv() {
     chmod 755 "$NEW_BUILD"
     say "Building a fresh venv: ${NEW_BUILD}"
     if ! "$PYTHON" -m venv "$NEW_BUILD" >"$WORK_DIR/venv.log" 2>&1; then
-        command -v apt-get &>/dev/null || build_failed "python3 -m venv failed" "$WORK_DIR/venv.log"
+        if [[ -n "$ROOT_RO" ]] || ! command -v apt-get &>/dev/null; then
+            build_failed "python3 -m venv failed" "$WORK_DIR/venv.log"
+        fi
         say "python3 -m venv failed; installing python3-venv..."
         apt-get update -qq >>"$WORK_DIR/venv.log" 2>&1 || true
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv >>"$WORK_DIR/venv.log" 2>&1 || true
@@ -145,16 +180,8 @@ build_venv() {
         "$PYTHON" -m venv "$NEW_BUILD" >>"$WORK_DIR/venv.log" 2>&1 \
             || build_failed "python3 -m venv failed" "$WORK_DIR/venv.log"
     fi
-    mkdir -p "$WORK_DIR/pip-tmp"
-    pip_env=(PATH="$PATH" HOME="$PIP_HOME" LANG="${LANG:-C.UTF-8}" TMPDIR="$WORK_DIR/pip-tmp")
-    for pv in http_proxy https_proxy no_proxy all_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY \
-        SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE CURL_CA_BUNDLE \
-        PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_TRUSTED_HOST PIP_CERT PIP_CONFIG_FILE; do
-        [[ -z "${!pv:-}" ]] || pip_env+=("${pv}=${!pv}")
-    done
     say "pip install (constraints.txt of the same source)..."
-    if ! env -i "${pip_env[@]}" PIP_CONSTRAINT="$SRC_DIR/constraints.txt" PIP_DISABLE_PIP_VERSION_CHECK=1 \
-        "$NEW_BUILD/bin/python" -m pip install --no-cache-dir "$SRC_DIR" >"$log" 2>&1; then
+    if ! run_pip "$NEW_BUILD/bin/python" install --no-cache-dir "${what[@]}" >"$log" 2>&1; then
         build_failed "pip install failed" "$log"
     fi
     PKG_VER=$(venv_version "$NEW_BUILD")
@@ -165,17 +192,28 @@ build_venv() {
     fi
     printf '%s\n' "$SOURCE_ID" >"$NEW_BUILD/.remoteos-mcp-source"
     [[ "$MODE" != desktop ]] || link_system_gi "$NEW_BUILD" || true
+    close_window
     say "Built v${PKG_VER}"
 }
 
 # A desktop box gets the desktop tools' backends (headless boxes, the cams, stay stub-only):
 # ffmpeg = ScreenRecord (#8), pyatspi/gir/gi = the AT-SPI tree (#7), xrandr = frames (#28),
 # tesseract-ocr-slk = OCR's default slk+eng (#36).
+# A read-only root gets no package manager: there a missing one ends the run.
 install_desktop_tools() {
-    if command -v apt-get &>/dev/null; then
+    local pkg missing=""
+    local -a packages=(xdotool scrot xclip wmctrl tesseract-ocr tesseract-ocr-slk ffmpeg
+        x11-xserver-utils python3-pyatspi gir1.2-atspi-2.0 python3-gi)
+    if command -v apt-get &>/dev/null && [[ -n "$ROOT_RO" ]]; then
+        for pkg in "${packages[@]}"; do
+            dpkg-query -W -f='${db:Status-Status}\n' "$pkg" 2>/dev/null | grep -qx installed || missing+=" $pkg"
+        done
+        [[ -z "$missing" ]] \
+            || fail "missing desktop packages:${missing}. On a read-only root this installer runs no package manager: install them first (apt-get install${missing}) — nothing was changed on this box"
+        say "Desktop tools: all installed"
+    elif command -v apt-get &>/dev/null; then
         apt-get update -qq || true
-        apt-get install -y -qq xdotool scrot xclip wmctrl tesseract-ocr tesseract-ocr-slk ffmpeg \
-            x11-xserver-utils python3-pyatspi gir1.2-atspi-2.0 python3-gi \
+        apt-get install -y -qq "${packages[@]}" \
             || say "[!] Some desktop tools failed to install; desktop control may be limited"
         say "Desktop tools ready (xdotool scrot xclip wmctrl xrandr tesseract-ocr ffmpeg AT-SPI)"
     else

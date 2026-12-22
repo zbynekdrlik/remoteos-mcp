@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e '.[dev]'
-      - run: ruff check src/ tests/ tests_windows/ tests_ha_app/
+      - run: ruff check src/ tests/ tests_windows/ tests_ha_app/ tests_ro_root/
 
   test:
     runs-on: ubuntu-latest
@@ -32,6 +32,8 @@ jobs:
           python-version: "3.12"
       - run: pip install -e '.[test]'
       - run: pytest
+      # A real read-only root (#174): a tmpfs as `/` in a mount namespace of its own, never the runner's.
+      - run: sudo tests_ro_root/run.sh "$(command -v python)"
 
   # Known vulnerabilities in the pinned dependency set (#39). pip-audit evaluates the markers for
   # its own interpreter, so each leg audits one slice: Python 3.12 on Linux, Windows and macOS
@@ -73,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck --version
-      - run: shellcheck install-linux.sh install.sh enroll-linux.sh enroll.sh uninstall*.sh scripts/*.sh .claude/skills/*/*.sh homeassistant/*/*.sh
+      - run: shellcheck install-linux.sh install.sh enroll-linux.sh enroll.sh uninstall*.sh scripts/*.sh tests_ro_root/*.sh .claude/skills/*/*.sh homeassistant/*/*.sh
       - name: macOS installer tests under bash 3.2
         run: >-
           docker run --rm -v "$PWD":/w:ro bash:3.2 sh -c '

@@ -63,7 +63,8 @@ def installed(box: LinuxBox) -> str:
     return box.state()["service"]["version"]
 
 
-def assert_closed(box: LinuxBox) -> None:
+def assert_closed(box: LinuxBox, *, opened: bool = True) -> None:
+    assert bool(box.mounts()) == opened, "a run that never opened a window proves nothing here"
     assert box.root_mode() == "ro"
     assert not box.window_mark.exists()
     assert box.written_while_ro() == []
@@ -206,7 +207,7 @@ class TestAFailedRun:
         box.configure(**FAILURES[phase])
         result = box.run()
         assert result.returncode == 1, output(result)
-        assert_closed(box)
+        assert_closed(box, opened=phase not in ("the download", "the wheels"))
         assert box.state()["active"] and installed(box) == SOURCE_VERSION
         assert box.venv_target() == old and builds(box) == [old]
 

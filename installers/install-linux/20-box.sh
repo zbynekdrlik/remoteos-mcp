@@ -22,6 +22,8 @@ pick_python() {
 
 find_python() {
     pick_python && return 0
+    [[ -z "$ROOT_RO" ]] \
+        || fail "Python 3.11+ is missing, and on a read-only root this installer runs no package manager: install it first — nothing was changed on this box"
     say "Python 3.11+ not found. Trying the package manager..."
     if command -v apt-get &>/dev/null; then
         apt-get install -y python3 python3-venv || true

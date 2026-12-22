@@ -32,6 +32,12 @@ if grep -q "/${SERVICE_NAME}\.service" "$CGROUP_FILE" 2>/dev/null; then
     echo "  [X] This run is inside ${SERVICE_NAME}.service (the agent's own Shell): stopping it would kill the run — nothing was changed. Run it over SSH."
     exit 1
 fi
+# A read-only root (a camera-box cam): every step below would fail after the service is stopped.
+ROOT_OPTIONS=$(findmnt -no OPTIONS / 2>/dev/null) || ROOT_OPTIONS=$(awk '$2 == "/" { print $4 }' /proc/mounts)
+if [[ ",${ROOT_OPTIONS##*$'\n'}," == *,ro,* ]]; then
+    echo "  [X] The root filesystem is read-only — nothing was changed. Make it writable (mount -o remount,rw /), run this again, then: sync -f / && mount -o remount,ro /"
+    exit 1
+fi
 
 # --- [1/7] Stop service ---
 echo "  [1/7] Stopping service..."
