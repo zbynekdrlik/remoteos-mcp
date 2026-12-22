@@ -35,7 +35,8 @@ The common rules are in `shop-pc-scripts.md`.
     missing data, stops the run.
   - Only the number of entries is compared, not their content.
   - It holds the user's SID. Another SID, none, or more than one snapshot without a `.done` file stops the run, also
-    when OneDrive is gone. Otherwise another user's run could mark it as done: a false OK.
+    when OneDrive is gone. Otherwise another user's run could mark it as done: a false OK. The owner is checked in
+    every such file, before "more than one" and "cannot be used", which would lead to another case of the skill.
   - While OneDrive is still there, a folder that is not in the first snapshot stops the run. Snapshots are never merged.
   - These rare cases only stop the run. How one can end is the owner's decision in the skill (step 6e, (a) to (c)), and
     the script has no code for it.
@@ -48,8 +49,17 @@ The common rules are in `shop-pc-scripts.md`.
   the last check before the snapshot, because somebody can sign in while the folders are counted.
 - **Paths:** `GetFullPath` expands 8.3 names that exist; one that still has `~1` is refused. So is a link anywhere on the
   way. `GetAttributes` tells "not there" from "cannot be read"; `Test-Path` and `Directory.Exists` do not.
-- **The command:** both forms seen in the field are accepted: with or without quotes, two spaces before `/uninstall`, and
-  spaces at the end. Nothing else may follow. The script starts the file itself, never the command text.
+- **The command:** the forms seen in the field are accepted: with or without quotes, two spaces before `/uninstall`,
+  spaces at the end, and `/uninstall  /removeonedrive` (per-user build 26.213, 10.12.2026). Nothing else may follow: the
+  step runs elevated, and an unknown switch could delete the user's files. The script starts the file itself with the
+  registered arguments, never the command text. No official source for `/removeonedrive` was looked up: the folder count is the
+  only check of it. A missing command has its own text, because nobody changed one there.
+- **A newer build's leftovers count (`Get-NewerPrograms`, `Get-UpdateTasks`), and the script never removes them.** Seen on
+  that build: `OneDrive.Sync.Service.exe` still running, `OneDriveStandaloneUpdater.exe`, the tasks `Reporting` and
+  `Standalone Update`. So the first run there ends with FAILED, the person follows (b), and the next run gives the OK. A
+  task belongs to another account only when its name ends with that account's SID; one without a SID counts, as
+  `(account unknown)`; the per-machine updater task is not this user's. The tasks come from the reader in `settings-lib.ps1`; its error text is replaced, because it can
+  hold more than our own words.
 - **The lock covers only the setup file.** `FileShare.Read` keeps it unchanged from the signature check until the start.
   Other files in its folder, such as DLLs that it loads, are neither locked nor checked: a program of the same user
   could change them. It is let go after the start, because the uninstaller removes itself.
@@ -59,6 +69,7 @@ The common rules are in `shop-pc-scripts.md`.
 - **Only our own error texts are printed, before and after the start** (`Get-SafeText`, `Invoke-Safe`; `throw 'text'` =
   `RuntimeException`). Others can hold a private path, so only their type is printed. A new call in section 2 or 3
   goes through `Invoke-Safe`, because `Invoke-Apply` and `Write-Result` print an error's text.
+- **It is right at the command's length margin**, like optimize.ps1: the next addition needs a split.
 - **Unproven without a real PC:** the real uninstaller under this script (its time, exit codes, leftovers, its start
   while locked, and whether it starts a helper outside its own process tree), what is left after it was ended partway,
   how long everything takes on a slow PC, and links or cloud files in a real OneDrive folder.

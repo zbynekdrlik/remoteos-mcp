@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import os
+import shutil
 
+from remoteos import run_jobs
+from remoteos.identity import LINUX_SHELL
 from remoteos.platform.command import run_command as _run
+from remoteos.platform.linux.shell_env import shell_env
 
 
 def _shell_quote(s: str) -> str:
@@ -103,6 +107,29 @@ WantedBy=timers.target
     reload_out = _run(["systemctl", "daemon-reload"], check=True)
     enable_out = _run(["systemctl", "enable", "--now", timer_name], check=True)
     return f"Created {service_path} and {timer_path}\n{reload_out}\n{enable_out}"
+
+
+def run_once(name: str, command: str) -> str:
+    """Run ``command`` once, now, in a transient systemd unit of its own, as Shell would run it (#127).
+
+    The unit belongs to the system manager, which needs root (the sudoers drop-in) and drops to the
+    server's own user. ``KillMode=process``: what the command left running on purpose (``setsid -f``)
+    outlives the job, as it outlives a Shell call.
+    """
+    if shutil.which("systemd-run") is None:
+        raise RuntimeError(
+            "schedule NOW needs systemd, which this machine does not have (e.g. the Home Assistant app). "
+            "Start the command detached from Shell instead: setsid -f <command> >/path/to/log 2>&1"
+        )
+    euid = os.geteuid()
+
+    def launch(job_id: str, runner: list[str]) -> None:
+        unit = ["systemd-run", "--quiet", "--collect", f"--unit=remoteos-{job_id}", "--property=KillMode=process"]
+        if euid != 0:
+            unit = ["sudo", "-n", *unit, f"--uid={euid}"]
+        _run([*unit, "--", *runner], check=True)
+
+    return run_jobs.start(name, [LINUX_SHELL, "-c", command], launch, env=shell_env())
 
 
 def task_delete(name: str) -> str:

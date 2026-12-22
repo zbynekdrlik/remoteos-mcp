@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from remoteos import run_jobs
 from remoteos.app import ToolAnnotations, mcp
 from remoteos.errors import failure, reports_errors
 from remoteos.taskmanager import manager as task_manager
@@ -26,12 +27,21 @@ def CancelTask(task_id: str) -> str:
 def GetTaskStatus(task_id: str = "") -> str:
     """Get status of a specific task or list recent tasks.
 
+    A run-once job (``run-…``, from TaskCreate with schedule="NOW") reports ``status`` (running,
+    finished, or lost: its process is gone without an exit code), ``exit_code``, ``started_at`` and
+    ``ended_at`` (UTC), and ``output``: the last 20,000 bytes of stdout and stderr together, also while
+    it runs. ``output_truncated`` says there is more; ``output_file`` holds all of it.
+
     Args:
-        task_id: If provided, get status of this task. If empty, list recent tasks.
+        task_id: If provided, get status of this task or run-once job. If empty, list recent tasks
+            (not the run-once jobs).
     """
     import json
 
     if task_id:
+        job = run_jobs.status(task_id)
+        if job is not None:
+            return json.dumps(job, indent=2, ensure_ascii=False)
         info = task_manager.get_task(task_id)
         if info is None:
             raise failure(f"Task {task_id} not found")

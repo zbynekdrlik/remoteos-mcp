@@ -203,13 +203,3 @@ def test_the_uninstaller_is_gated_before_its_first_change_and_ascii():
         assert gate < text.index(change)
     assert "Remove-Item -Recurse -" not in text
     assert "$env:USERPROFILE\\" not in text
-
-
-def test_the_uninstaller_s_link_safe_delete_is_the_installer_s():
-    def function(text: str, name: str) -> str:
-        return re.search(rf"function {name}\(.*?\n}}\n", text, re.S).group(0)
-
-    ours = (ROOT / "uninstall.ps1").read_text(encoding="utf-8")
-    theirs = (ROOT / "install.ps1").read_text(encoding="utf-8")
-    for name in ("Test-RemoteOSLink", "Remove-RemoteOSTree"):
-        assert function(ours, name) == function(theirs, name)

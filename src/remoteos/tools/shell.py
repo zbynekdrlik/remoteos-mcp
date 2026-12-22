@@ -32,7 +32,8 @@ def timeout_message(timeout: int) -> str:
         f"Command timed out after {timeout}s and was stopped: the rest of the command did not run "
         "(work it had already handed to a service or a detached process may still be running). "
         "Pass a larger timeout (Shell has no upper limit). For work longer than a call can wait, "
-        "start it detached or with TaskCreate and check its result with a later call."
+        'start it with TaskCreate(name="…", command="…", schedule="NOW") and read its result with '
+        'GetTaskStatus("run-…") in a later call.'
     )
 
 
@@ -59,7 +60,9 @@ def Shell(command: str, timeout: int = SHELL_DEFAULT_TIMEOUT_S, cwd: str = "") -
 
     On Windows the command runs unchanged in a console switched to UTF-8 before PowerShell
     starts, so PowerShell's output comes back as exact Unicode; error records, exit codes and
-    ``param(...)`` are plain PowerShell's. On macOS/Linux the output is read in the locale's
+    ``param(...)`` are plain PowerShell's. The command, and every program it starts, runs at
+    BelowNormal priority on Windows: start an application with App(action="launch"), which gives
+    it Normal. On macOS/Linux the output is read in the locale's
     encoding. On Linux the command also gets the server user's own session variables the
     service lacks (XDG_RUNTIME_DIR, the D-Bus session bus, DISPLAY), so ``systemctl --user``
     works. Start a GUI program detached (``setsid -f prog >/dev/null 2>&1``): a plain
@@ -77,9 +80,9 @@ def Shell(command: str, timeout: int = SHELL_DEFAULT_TIMEOUT_S, cwd: str = "") -
             command really needs (an installer, a driver query, many firewall rules). When it
             runs out the command is stopped part-way and the rest never runs, so a change that
             is not idempotent stays half done. A gateway or client in between may end a call
-            earlier (the dev1 gateway after about an hour): start such long work detached
-            (``Start-Process`` on Windows, ``setsid -f cmd >log 2>&1`` elsewhere) or with
-            TaskCreate, and check its result with a later call.
+            earlier (the dev1 gateway after about an hour): start such long work with
+            TaskCreate(name="…", command="…", schedule="NOW") and read its output and exit code
+            with GetTaskStatus("run-…") in a later call.
         cwd: Working directory (spaces and quotes are fine; ~ and $VAR, or %VAR%
             on Windows, are expanded). If provided, the command runs inside that
             directory; a path that is not an existing directory is an error and

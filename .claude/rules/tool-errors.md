@@ -97,7 +97,7 @@ paths:
   an omitted `timeout` is not a declared runtime, so the sweep's own limit applies. The timeout
   reply (`timeout_message`) is a contract agents act on: it says the command was stopped, the rest
   did not run (work handed to a service or a detached process may go on), and to pass a larger
-  timeout (no server maximum) or start long work detached / with TaskCreate. Never call it a limit.
+  timeout (no server maximum) or start long work with TaskCreate(…, schedule="NOW") (#127). Never call it a limit.
 - **The stale-task sweep** (`_cleanup_old`, `STALE_AFTER_S` = 300) cancels a RUNNING task, and
   a cancelled task's reply is an error. A call that declares its runtime through a numeric
   argument in `taskmanager._RUNTIME_ARGS` (Shell's `timeout`, Wait's `seconds`) extends its

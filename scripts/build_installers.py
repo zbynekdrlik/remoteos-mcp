@@ -3,8 +3,8 @@
 
 `curl ... | sudo bash` and `irm ... | iex` deliver ONE file, and camera-box installs pinned older
 refs, so an installer cannot load a second file at run time. The parts live in `installers/`;
-this script concatenates them, in file-name order, into the committed `install-linux.sh` and
-`install.ps1`. Edit the parts, run this, commit both. `--check` changes nothing and exits 1 when
+this script concatenates them, in file-name order, into the committed `install-linux.sh`,
+`install.ps1` and `uninstall.ps1`. Edit the parts, run this, commit both. `--check` changes nothing and exits 1 when
 a committed file differs from its parts (`tests/test_installer_generated.py` runs it).
 
 The permanent enrollment wrappers (#101) `enroll.ps1`, `enroll-linux.sh` and `enroll.sh` (the
@@ -26,6 +26,8 @@ VALUES = "installers/enroll-values.conf"
 INSTALLERS = {
     "install-linux.sh": ("installers/install-linux", ("*.sh",)),
     "install.ps1": ("installers/install-ps1", ("*.ps1",)),
+    # The functions both Windows scripts need are one part of the installer (#167)
+    "uninstall.ps1": ("installers/uninstall-ps1", ("00-*.ps1", "../install-ps1/05-shared.ps1", "90-*.ps1")),
     "enroll.ps1": ("installers/enroll-ps1", ("*.ps1",)),
     "enroll-linux.sh": ("installers/enroll-sh", ("00-linux.sh", "50-*.sh")),
     "enroll.sh": ("installers/enroll-sh", ("00-macos.sh", "50-*.sh")),

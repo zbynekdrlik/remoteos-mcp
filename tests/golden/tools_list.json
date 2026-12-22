@@ -1000,7 +1000,7 @@
    "readOnlyHint": null,
    "title": "App"
   },
-  "description": "Launch, switch to, or resize an application.",
+  "description": "Launch, switch to, or resize an application.\n\nOn Windows a launched application runs at Normal priority; one started from Shell gets\nShell's BelowNormal.",
   "execution": null,
   "icons": null,
   "inputSchema": {
@@ -1067,7 +1067,7 @@
    "readOnlyHint": null,
    "title": "Shell"
   },
-  "description": "Execute a shell command (PowerShell on Windows, zsh on macOS, bash on Linux).\n\nOn Windows the command runs unchanged in a console switched to UTF-8 before PowerShell\nstarts, so PowerShell's output comes back as exact Unicode; error records, exit codes and\n``param(...)`` are plain PowerShell's. On macOS/Linux the output is read in the locale's\nencoding. On Linux the command also gets the server user's own session variables the\nservice lacks (XDG_RUNTIME_DIR, the D-Bus session bus, DISPLAY), so ``systemctl --user``\nworks. Start a GUI program detached (``setsid -f prog >/dev/null 2>&1``): a plain\n``prog &`` keeps the output open, so the call runs to its timeout and the program is\nstopped with it. A prompt (ssh, sudo -A, a locked keyring) may open a dialog on the screen\ninstead of failing: run it non-interactively (``ssh -o BatchMode=yes``,\n``env -u DBUS_SESSION_BUS_ADDRESS``).\n\nThe text reply is stdout, ``[STDERR] \u2026`` and ``[Exit code: N]``; the structured content has\nthe exact ``stdout``, ``stderr`` and ``exit_code``, for a client that must not parse text.",
+  "description": "Execute a shell command (PowerShell on Windows, zsh on macOS, bash on Linux).\n\nOn Windows the command runs unchanged in a console switched to UTF-8 before PowerShell\nstarts, so PowerShell's output comes back as exact Unicode; error records, exit codes and\n``param(...)`` are plain PowerShell's. The command, and every program it starts, runs at\nBelowNormal priority on Windows: start an application with App(action=\"launch\"), which gives\nit Normal. On macOS/Linux the output is read in the locale's\nencoding. On Linux the command also gets the server user's own session variables the\nservice lacks (XDG_RUNTIME_DIR, the D-Bus session bus, DISPLAY), so ``systemctl --user``\nworks. Start a GUI program detached (``setsid -f prog >/dev/null 2>&1``): a plain\n``prog &`` keeps the output open, so the call runs to its timeout and the program is\nstopped with it. A prompt (ssh, sudo -A, a locked keyring) may open a dialog on the screen\ninstead of failing: run it non-interactively (``ssh -o BatchMode=yes``,\n``env -u DBUS_SESSION_BUS_ADDRESS``).\n\nThe text reply is stdout, ``[STDERR] \u2026`` and ``[Exit code: N]``; the structured content has\nthe exact ``stdout``, ``stderr`` and ``exit_code``, for a client that must not parse text.",
   "execution": null,
   "icons": null,
   "inputSchema": {
@@ -1084,7 +1084,7 @@
     },
     "timeout": {
      "default": 120,
-     "description": "Timeout in seconds (default 120). Shell has no upper limit: pass what the\ncommand really needs (an installer, a driver query, many firewall rules). When it\nruns out the command is stopped part-way and the rest never runs, so a change that\nis not idempotent stays half done. A gateway or client in between may end a call\nearlier (the dev1 gateway after about an hour): start such long work detached\n(``Start-Process`` on Windows, ``setsid -f cmd >log 2>&1`` elsewhere) or with\nTaskCreate, and check its result with a later call.",
+     "description": "Timeout in seconds (default 120). Shell has no upper limit: pass what the\ncommand really needs (an installer, a driver query, many firewall rules). When it\nruns out the command is stopped part-way and the rest never runs, so a change that\nis not idempotent stays half done. A gateway or client in between may end a call\nearlier (the dev1 gateway after about an hour): start such long work with\nTaskCreate(name=\"\u2026\", command=\"\u2026\", schedule=\"NOW\") and read its output and exit code\nwith GetTaskStatus(\"run-\u2026\") in a later call.",
      "type": "integer"
     }
    },
@@ -2326,7 +2326,7 @@
    "readOnlyHint": null,
    "title": "TaskCreate"
   },
-  "description": "Create a scheduled task.",
+  "description": "Create a scheduled task, or run one long job now (schedule=\"NOW\").\n\nNOW is for work longer than a Shell call can wait (an installer, a driver, a big copy): the\ncommand runs once, at once, in the same shell as the Shell tool, but outside this server, so a\nrestart or an upgrade of the server does not end it. The reply names its id, ``run-\u2026``; read the\nstate, exit code and output with GetTaskStatus(\"run-\u2026\"). No scheduled task stays behind; the\nresult is kept for at least 7 days. On Linux it needs systemd.",
   "execution": null,
   "icons": null,
   "inputSchema": {
@@ -2337,11 +2337,11 @@
      "type": "string"
     },
     "name": {
-     "description": "Task name.",
+     "description": "Task name. For NOW only a label in the status.",
      "type": "string"
     },
     "schedule": {
-     "description": "Schedule type (ONCE, DAILY, WEEKLY, MONTHLY, ONSTART, ONLOGON, ONIDLE).",
+     "description": "NOW, or a schedule type (ONCE, DAILY, WEEKLY, MONTHLY, ONSTART, ONLOGON, ONIDLE).",
      "type": "string"
     }
    },
@@ -2839,7 +2839,7 @@
    "readOnlyHint": true,
    "title": null
   },
-  "description": "Get status of a specific task or list recent tasks.",
+  "description": "Get status of a specific task or list recent tasks.\n\nA run-once job (``run-\u2026``, from TaskCreate with schedule=\"NOW\") reports ``status`` (running,\nfinished, or lost: its process is gone without an exit code), ``exit_code``, ``started_at`` and\n``ended_at`` (UTC), and ``output``: the last 20,000 bytes of stdout and stderr together, also while\nit runs. ``output_truncated`` says there is more; ``output_file`` holds all of it.",
   "execution": null,
   "icons": null,
   "inputSchema": {
@@ -2847,7 +2847,7 @@
    "properties": {
     "task_id": {
      "default": "",
-     "description": "If provided, get status of this task. If empty, list recent tasks.",
+     "description": "If provided, get status of this task or run-once job. If empty, list recent tasks\n(not the run-once jobs).",
      "type": "string"
     }
    },

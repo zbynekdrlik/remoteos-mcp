@@ -514,10 +514,30 @@ outlives its timeout is stopped part-way (with everything it started) and the re
 runs, so a change that is not idempotent stays half done; work it had already handed to a service
 (an `msiexec` install) or a detached process may go on. The error says so ("Command timed out
 after Ns and was stopped: … Pass a larger timeout …"). A gateway or client in between can end a
-call earlier (the dev1 gateway after about an hour): start such work detached (`Start-Process` on
-Windows, `setsid -f cmd >log 2>&1` elsewhere) or with TaskCreate, and read its result with a later
-call. The default also bounds how long a stuck call (a prompt, a plain `prog &`) holds one of the
+call earlier (the dev1 gateway after about an hour): start such work as a
+[run-once job](#long-jobs-taskcreate-now) instead. The default also bounds how long a stuck call (a prompt, a plain `prog &`) holds one of the
 3 Shell slots a machine runs at once.
+
+### Long jobs: TaskCreate NOW
+
+`TaskCreate(name="driver", command="…", schedule="NOW")` runs a command once, at once, outside the server
+(#127), and answers with an id. An installer that restarts the agent, or an upgrade of the agent, does not
+end it. `GetTaskStatus("run-1a2b3c4d")` then gives:
+
+- `status`: `running`, `finished`, or `lost` (the process is gone without an exit code: killed, or the
+  machine restarted);
+- `exit_code`, `started_at`, `ended_at` (UTC);
+- `output`: the last 20,000 bytes of stdout and stderr together, also while it runs. `output_truncated`
+  says there is more, `output_file` is the whole file.
+
+CancelTask does not know these jobs; stop one with KillProcess. The command runs in the same shell, as the
+same user and with the same environment as Shell. Windows uses a scheduled task (deleted when the job ends;
+BelowNormal priority, like Shell), Linux a transient systemd unit `remoteos-run-…`, macOS a job submitted to
+launchd. A machine without systemd (the Home Assistant app) answers with an error that says what to do
+instead. An error from TaskCreate means nothing ran.
+
+A job's folder, `~/.remoteos-mcp/jobs/run-…`, is readable by its owner only, because output can hold secrets.
+Jobs that ended more than 7 days ago are deleted when the next one starts.
 
 ## How the onboarding works
 
@@ -1269,7 +1289,8 @@ irm https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/uninstall.ps
   approves every client, so OAuth WITHOUT `--oauth-client-secret` lets anyone obtain a token
   (accepted next to the auth key): never turn it on without a secret (the server warns at start)
 - **App (Windows):** the name and the arguments are taken literally since #39: `$env:VAR` or
-  `$(...)` in them is no longer expanded by PowerShell
+  `$(...)` in them is no longer expanded by PowerShell. The application runs at Normal priority
+  (#122); one started from Shell inherits the agent's BelowNormal and loses the CPU to other programs
 - **`remoteos.toml` booleans** are real TOML booleans or the strings `true`/`false`/`1`/`0`/
   `yes`/`no`; anything else stops the server with an error naming the key (#39)
 - **Dependency audit (#39):** CI runs `pip-audit -r constraints.txt` (Python 3.12 on Linux,
