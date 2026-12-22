@@ -35,7 +35,7 @@ NEVER run ad-hoc `pip install` or other manual commands. The installer is the si
 - Windows: `schtasks /Run /TN RemoteOSMCP-Upgrade` (registered by `install.ps1`, elevated, for the desktop user, who must be logged in), ref in `upgrade-ref.txt`, log `upgrade.log`, both next to `config.json`.
 - macOS: `launchctl submit` of a job that removes itself at the end, log `~/.remoteos-mcp/upgrade-<ts>.log`.
 - `SelfUpgrade did not start`: the box was installed before 0.7.0.dev39 (no drop-in, no task). Run its installer once.
-- camera-box cams (read-only root) stay on camera-box's provisioning.
+- A box with a read-only root works too (#174); its log is in `/run/` (gone after a boot) when `/var/log` is on that root.
 
 **SSH is break-glass:** the one-liners below over SSH, only to reinstall or recover a box whose server is down. Never through the agent's own MCP Shell: on Linux that run is inside `remoteos-mcp.service`, whose restart would kill it half-way, so the installer (and the uninstaller) refuses with "nothing was changed".
 
@@ -133,7 +133,14 @@ Verify after a run (from dev1 and on the box):
 - `visudo refused the sudoers line`: nothing was changed; the service account's name does not fit a sudoers line. `visudo (the sudo package) is missing`: install sudo, rerun.
 - Every restart run on an unchanged box ends `an authenticated initialize answered 401` + `Nothing was switched`: the running process holds another key than the key files (they were changed under it). `sudo systemctl restart remoteos-mcp` once, then rerun to prove it.
 
-**Gotcha — camera-box cams run a read-only rootfs by design** (camera-box's `scripts/lib/ro-root.sh`; its provisioning opens an rw window and runs this installer inside it). The installer refuses a read-only root and changes nothing: update a cam through camera-box's provisioning, never by editing its `/etc/fstab`. On any other box, `mount -o remount,rw /` for the run. Both Linux and macOS installers also verify after restart that the `/health` endpoint reports the version just installed — a stale pre-existing install is caught and reported as failure.
+**Gotcha — a read-only root by design** (camera-box's cams and media boxes, #174): the installer and the updater open a write window themselves and close it; never edit the box's `/etc/fstab`. Messages:
+- `The root filesystem is NOT read-only after this run's write window`: the lines below it name who writes to `/` or holds a deleted file there. End that process, run the installer again (it closes the window). The agent was not started with the root writable.
+- `The rollback did not finish: remoteos-mcp is stopped`: the same cause during a rollback, and the box has no agent until a re-run over SSH.
+- `missing desktop packages`, `python3-venv is missing`, `the OpenSSH server is missing`: no package is installed on such a root. Install it in a window by hand (or camera-box's provisioning), then rerun.
+- `Old build kept, a running process uses it`: normal, the next run removes it.
+- The uninstaller refuses such a root and prints the commands.
+
+Both Linux and macOS installers also verify after restart that the `/health` endpoint reports the version just installed — a stale pre-existing install is caught and reported as failure.
 
 The pip gotchas below are history of the system-python layout. They still apply to macOS (and Windows) and explain the old Linux boxes; a Linux install now runs pip only in a fresh venv.
 

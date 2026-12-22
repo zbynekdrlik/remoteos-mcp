@@ -153,7 +153,13 @@ reaches sudo's environment only; nothing is exported to curl or the rest of the 
   Windows: the elevated task `RemoteOSMCP-Upgrade`, log `upgrade.log` next to `config.json`, ref in
   `upgrade-ref.txt` beside it. macOS: `launchctl submit`, log in `~/.remoteos-mcp/`.
   A box installed before 0.7.0.dev39 has neither the drop-in nor the task: its first upgrade to
-  this version needs the installer once more. A camera-box cam (read-only root) stays on camera-box's provisioning.
+  this version needs the installer once more.
+- **A box with a read-only root (#174)** (`/` mounted `ro`: a camera-box cam, a media box) is installed and
+  upgraded like any other. The installer downloads everything first, makes the root writable only while it
+  changes files, puts it back to read-only, checks that, and only then restarts the agent. A root that does
+  not go back fails the run and names the processes that hold it. No package is installed there: a missing
+  one (python3-venv, a desktop tool) is named before anything changes. SelfUpgrade's log is in `/run` when
+  `/var/log` is on that root. `uninstall-linux.sh` refuses such a box and says what to run first.
 - **SSH is break-glass:** for a first install, or a box whose server is down. Never run an
   installer through the agent's own Shell: on Linux that run is inside `remoteos-mcp.service`,
   whose restart would kill it, so it is refused.

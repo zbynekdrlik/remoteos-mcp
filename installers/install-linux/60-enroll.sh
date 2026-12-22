@@ -22,6 +22,12 @@ check_enroll_inputs() {
         || fail "REMOTEOS_ENROLL needs the restart policy: enrollment proves the running server — nothing was changed on this box"
 }
 
+# With the root's mode known: a read-only root gets no package manager.
+check_enroll_box() {
+    [[ -z "$ENROLL_URL" || -z "$ROOT_RO" ]] || type -P sshd >/dev/null \
+        || fail "the OpenSSH server is missing, and on a read-only root this installer runs no package manager: install it first — nothing was changed on this box"
+}
+
 # The OpenSSH server, up at every boot. Debian's unit is ssh, RHEL's sshd.
 enable_ssh_server() {
     if ! type -P sshd >/dev/null; then
@@ -35,7 +41,7 @@ enable_ssh_server() {
         fi
         type -P sshd >/dev/null || fail "the OpenSSH server could not be installed"
     fi
-    systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 \
+    enable_now ssh || enable_now sshd \
         || fail "the ssh service could not be enabled"
     if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
         ufw allow 22/tcp comment "remoteos-mcp enrollment" 2>/dev/null \
@@ -105,7 +111,10 @@ enroll_box() {
     [[ -n "$ENROLL_URL" ]] || return 0
     echo "  Enrolling this box..."
     post_enrollment
+    open_window
     enable_ssh_server
     install_ssh_key
+    close_window
+    start_enabled || fail "the ssh service did not start"
 }
 
