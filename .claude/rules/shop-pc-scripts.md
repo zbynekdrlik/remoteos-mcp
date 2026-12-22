@@ -117,7 +117,7 @@ paths:
 - **`VisualFXSetting` is only the dialog's choice.** The effects are `SystemParametersInfo` values, and so is
   the screensaver (get 0x10, set 0x11; set as well as `ScreenSaveActive`; what the registry value alone does to the running session was not measured). Power
   values come from powrprof, because `powercfg /q` is localized and can hide settings.
-- **Scheduled tasks only through COM (`Schedule.Service`), never `Get-ScheduledTask` / `Disable-ScheduledTask` (#148).**
+- **Scheduled tasks only through COM (`Schedule.Service`; the reader is in settings-lib.ps1), never `Get-ScheduledTask` / `Disable-ScheduledTask` (#148).**
   On a Windows 10 PC with task entries in the registry but no task file, `Get-ScheduledTask` failed for every task
   ("The system cannot find the file specified"), also with `-TaskPath` / `-TaskName`. COM listed every folder. Which
   entry broke the cmdlet is not known. Never repair or delete such entries for this. List with `GetTasks(1)` (hidden
