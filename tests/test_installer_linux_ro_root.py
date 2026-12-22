@@ -357,6 +357,16 @@ class TestAWindowThatDoesNotClose:
         assert_closed(box)  # the last try, at the end of the run
         assert ["start", "remoteos-mcp-updater.timer"] in box.calls("systemctl")
 
+    def test_a_rollback_that_cannot_write_says_what_a_boot_starts(self, make_box) -> None:
+        """The new version failed its proof, its files stay: stopped, but a boot runs it."""
+        box = make_box("ours")
+        box.configure(**FAILURES["the proof"], root={"refuse_rw": [3]})
+        result = box.run()
+        assert result.returncode == 1, output(result)
+        assert not box.state()["active"] and box.state()["enabled"] and installed(box) == NEXT[1]
+        assert "the failed new install is still in place, a boot starts it" in output(result)
+        assert_closed(box)
+
     def test_a_root_somebody_else_closed_is_opened_again_for_the_rollback(self, make_box) -> None:
         """camera-box's own window ends while ours is open: the flag says open, the root says ro."""
         box = make_box("ours")

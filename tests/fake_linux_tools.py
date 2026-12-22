@@ -248,6 +248,9 @@ def deleted_but_in_use(tops: list[str]) -> list[str]:
 def mount(cfg: dict, args: list[str]) -> int:
     assert args in (["-o", "remount,rw", "/"], ["-o", "remount,ro", "/"]), args
     options, mode = cfg.get("root", {}), args[1].removeprefix("remount,")
+    if root_mode(cfg) == "ro":  # before a new baseline (ro again) or the window's own writes (rw)
+        for path in written_while_ro(cfg):
+            _append(cfg["root_violations"], {"path": path})
     if mode == "rw":
         opens = Path(cfg["root_mode"]).with_name("root.opens")
         n = int(opens.read_text()) + 1 if opens.exists() else 1
@@ -256,9 +259,6 @@ def mount(cfg: dict, args: list[str]) -> int:
         if refuse is True or (refuse and n in refuse):
             print("mount: /: cannot remount /dev/sda2 read-write, is write-protected.", file=sys.stderr)
             return 32
-        if root_mode(cfg) == "ro":
-            for path in written_while_ro(cfg):
-                _append(cfg["root_violations"], {"path": path})
         Path(cfg["root_mode"]).write_text("rw")
         return 0
     if options.get("lie"):

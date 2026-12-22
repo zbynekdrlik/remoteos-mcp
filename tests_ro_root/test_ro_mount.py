@@ -128,6 +128,17 @@ def test_a_signal_inside_a_window_closes_it(box, line):
     assert box.state()["active"]
 
 
+def test_a_root_somebody_else_closed_is_opened_again_for_the_rollback(box):
+    """camera-box's own window ends inside ours: the rollback's writes would fail with EROFS."""
+    old = box.venv_target()
+    box.configure(service={"enable_fails": True})
+    box.inject_after('write_if_changed "$UNIT_PATH" 644 "unit" <<<"$(unit_text)"', "mount -o remount,ro /")
+    result = box.run()
+    assert result.returncode == 1, output(result)
+    assert root_mode() == "ro"
+    assert box.venv_target() == old and installed(box) == SOURCE_VERSION
+
+
 def test_a_writer_keeps_the_root_writable_and_the_run_fails_naming_it(box, tmp_path):
     """Another program writes to / while the window is open: no agent is started, and it is named."""
     writer = tmp_path / "writer.pid"
