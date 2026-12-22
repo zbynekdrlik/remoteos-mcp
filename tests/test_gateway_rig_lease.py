@@ -19,13 +19,13 @@ from fastmcp.client.auth import BearerAuth
 from fleet_harness import LoopbackServer, RealMachine, closed_port_url, fresh_secret, write_private_json
 from gateway_harness import FakeMachine
 from measure_harness import Clock
-from remoteos.gateway.rig_lease import RigLease
 from rig_lease_harness import LeaseServer, answer, held, holder
 
 from remoteos.gateway import rig_lease
 from remoteos.gateway.accesslog import AccessLog, read_access_log
 from remoteos.gateway.app import create_app
 from remoteos.gateway.registry import LiveConfig, load_registry, token_sha256
+from remoteos.gateway.rig_lease import RigLease
 
 STRIH, STREAM, OTHER = "linux-strih-t", "linux-stream-t", "linux-not-on-the-rig"
 ALIAS = "strih-hostname"
@@ -317,7 +317,7 @@ def test_the_log_says_once_when_the_lease_becomes_unknown_and_once_when_it_is_ba
 def test_the_log_names_a_new_holder_once(rig, caplog):
     rig.read()
     caplog.clear()
-    caplog.set_level(logging.INFO, logger="remoteos.gateway.rig_lease")
+    caplog.set_level(logging.INFO)  # every logger: no library may write a line per read either
     for _ in range(3):
         rig.read(answer(strih_snv=held(holder())))
     assert [r.getMessage() for r in caplog.records] == ["rig lease: strih-snv is held by zbynekdrlik/camera-box"]

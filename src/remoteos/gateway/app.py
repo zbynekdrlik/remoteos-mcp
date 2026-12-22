@@ -27,6 +27,10 @@ request is sent once more on a fresh connection first (``Gateway._send_upstream`
 
 Measurement windows (#151, ``measure.py``) change nothing above: a request that is sent on to a box
 another account holds is only FLAGGED, in the access log and the service log, and counted.
+
+The rig lease (#165, ``rig_lease.py``) does refuse: right before step 5, a ``tools/call`` to a broadcast
+box that ANOTHER project holds is answered with a tool error naming the holder (HTTP 200, so the agent
+reads it), and nothing is sent to the box. Every other request passes.
 """
 
 from __future__ import annotations
@@ -56,6 +60,7 @@ from remoteos.gateway.accesslog import AccessLog
 from remoteos.gateway.fleet import FLEET_MCP_PATH, FleetEndpoint
 from remoteos.gateway.measure import Measurement
 from remoteos.gateway.registry import LiveConfig, Registry, is_valid_machine_name
+from remoteos.gateway.rig_lease import RigLease
 from remoteos.gateway.unreachable import cause_of, describe
 
 logger = logging.getLogger("remoteos.gateway")
@@ -162,6 +167,8 @@ class RpcSummary:
     method: str | None = None
     tool: str | None = None
     request_id: Any = None
+    call_ids: tuple[Any, ...] = ()  # the id of every ``tools/call`` in the body (#165)
+    batch: bool = False
 
 
 def summarize_rpc(body: bytes) -> RpcSummary:
@@ -180,6 +187,8 @@ def summarize_rpc(body: bytes) -> RpcSummary:
         return RpcSummary(
             method="batch:" + ",".join(methods) if methods else "batch",
             tool=",".join(tools) or None,
+            call_ids=tuple(call_id for p in parts for call_id in p.call_ids),
+            batch=True,
         )
     return RpcSummary(method="<non-object>")
 
@@ -195,7 +204,8 @@ def _summarize_one(message: dict) -> RpcSummary:
     request_id = message.get("id")
     if not isinstance(request_id, (str, int)) or isinstance(request_id, bool):
         request_id = None
-    return RpcSummary(method=method, tool=tool, request_id=request_id)
+    call_ids = (request_id,) if method == "tools/call" else ()
+    return RpcSummary(method=method, tool=tool, request_id=request_id, call_ids=call_ids)
 
 
 def jsonrpc_error(status_code: int, message: str, request_id: Any = None) -> JSONResponse:
@@ -203,6 +213,14 @@ def jsonrpc_error(status_code: int, message: str, request_id: Any = None) -> JSO
         {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": message}},
         status_code=status_code,
     )
+
+
+def tool_refusal(rpc: RpcSummary, text: str) -> JSONResponse:
+    """A tool result with ``isError`` for every ``tools/call`` of *rpc*: the agent reads it like any
+    failed tool, where a bare HTTP error would be a broken server to its client."""
+    result = {"content": [{"type": "text", "text": text}], "isError": True}
+    replies = [{"jsonrpc": "2.0", "id": call_id, "result": result} for call_id in rpc.call_ids]
+    return JSONResponse(replies if rpc.batch else replies[0])
 
 
 # Outcomes that are normal operation; every other outcome is logged at WARNING.
@@ -224,6 +242,7 @@ class _Entry:
     outcome: str = "client_disconnect"  # overwritten by every path that knows better
     recorded: bool = False
     windows: list[dict[str, str]] = field(default_factory=list)  # the measurement flags (#151)
+    rig_lease: dict[str, Any] | None = None  # the other project's hold this call met (#165)
     end_call: Callable[[], None] = lambda: None  # the request to the box is over (#151's counter)
 
 
@@ -272,8 +291,10 @@ class Gateway:
         retry_client: httpx2.AsyncClient | None = None,
         measurement: Measurement | None = None,
         status_file: Path | None = None,
+        rig_lease: RigLease | None = None,
     ) -> None:
         self.measurement = measurement
+        self.rig_lease = rig_lease
         # check's machines-status.json: only read to say when an unreachable box last answered (#158)
         self.status_file = status_file
         self.config = config
@@ -346,6 +367,18 @@ class Gateway:
                 flag["kind"],
             )
 
+    def rig_lease_refusal(self, entry: _Entry, rpc: RpcSummary, registry: Registry) -> JSONResponse | None:
+        """The answer to a tool call for a box that another project holds (#165), or None: send it on.
+        Both paths come through here, ``/<machine>/mcp`` and the fleet server's ``Call``."""
+        if self.rig_lease is None or not rpc.call_ids:
+            return None
+        hold = self.rig_lease.held_against(entry.consumer, registry, entry.machine)
+        if hold is None:
+            return None
+        entry.rig_lease = {"resource": hold.resource, "holder": hold.holder, "overridden": False}
+        self.finish(entry, 200, "refused_rig_lease")
+        return tool_refusal(rpc, hold.refusal())
+
     def record_refusal(self, consumer: str, machine: str, tool: str, status: int, outcome: str) -> None:
         """A fleet tool refused a machine: the same audit line a refused ``/<machine>/mcp`` gets."""
         entry = self.begin(machine if is_valid_machine_name(machine) else "<invalid>", "POST")
@@ -387,6 +420,10 @@ class Gateway:
             entry.status, entry.outcome = 503, "upstream_not_configured"
             self._record(entry)
             return jsonrpc_error(503, f"Machine '{entry.machine}' is not configured on the gateway", rpc.request_id)
+
+        refused = self.rig_lease_refusal(entry, rpc, registry)
+        if refused is not None:
+            return refused
 
         url = upstream.url
         if request.url.query:
@@ -537,6 +574,7 @@ class Gateway:
                 "outcome": entry.outcome,
                 "duration_ms": duration_ms,
                 **({"measure_window": entry.windows} if entry.windows else {}),
+                **({"rig_lease": entry.rig_lease} if entry.rig_lease else {}),
             }
         )
         level = logging.INFO if entry.outcome in _QUIET_OUTCOMES else logging.WARNING
@@ -592,11 +630,20 @@ def create_app(
     upstream_client: httpx2.AsyncClient | None = None,
     measurement: Measurement | None = None,
     status_file: Path | None = None,
+    rig_lease: RigLease | None = None,
 ) -> Starlette:
     """Build the gateway app. Tests inject *upstream_client* (an in-process transport), which
-    then also carries the stale-connection retry. Without *measurement* nothing is flagged or counted."""
+    then also carries the stale-connection retry. Without *measurement* nothing is flagged or counted,
+    without *rig_lease* no call is refused for one."""
     if upstream_client is not None:
-        gateway = Gateway(config, access_log, upstream_client, measurement=measurement, status_file=status_file)
+        gateway = Gateway(
+            config,
+            access_log,
+            upstream_client,
+            measurement=measurement,
+            status_file=status_file,
+            rig_lease=rig_lease,
+        )
     else:
         gateway = Gateway(
             config,
@@ -605,6 +652,7 @@ def create_app(
             retry_client=_upstream_client(UPSTREAM_RETRY_LIMITS),
             measurement=measurement,
             status_file=status_file,
+            rig_lease=rig_lease,
         )
 
     fleet = FleetEndpoint(gateway)
@@ -622,9 +670,12 @@ def create_app(
                 logger.warning("SIGHUP reload unavailable (%s) — file-change reload still active", exc)
         logger.info("remoteos-gateway v%s started (SIGHUP reload %s)", __version__, "on" if installed else "off")
         try:
-            async with measurement.lifespan() if measurement is not None else nullcontext():
-                async with fleet.lifespan():
-                    yield
+            async with (
+                measurement.lifespan() if measurement is not None else nullcontext(),
+                rig_lease.lifespan() if rig_lease is not None else nullcontext(),
+                fleet.lifespan(),
+            ):
+                yield
         finally:
             if installed:
                 loop.remove_signal_handler(sighup)
