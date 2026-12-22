@@ -168,9 +168,18 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
 
 ## Linux: the venv layout (camera-box's, #12)
 
-- **Layout:** `/opt/remoteos-mcp-venv` is what the unit runs. It is a SYMLINK to the current
-  build `/opt/remoteos-mcp-venvs/<source-id>.<random>`. A real venv DIRECTORY there (camera-box's
+- **Layout:** `/opt/remoteos-mcp-venv` is what the unit runs. It is a CONSTANT symlink to
+  `/opt/remoteos-mcp-venvs/current`, and `current` (relative target) leads to the live build
+  `<source-id>.<random>` next to it. A real venv DIRECTORY there (camera-box's
   `scripts/lib/remoteos-mcp.sh`) is adopted as it is.
+  - **An update switches only `current` (#184).** A box with an overlay root and a persistent store
+    forgets at every boot what was written to `/opt`: when the switched link was there, the boot
+    brought back a link to a pruned build, and the unit and the updater (both start through it)
+    were dead. Never switch anything outside the store.
+  - The first update from the old layout leaves the old build's name in the store as a link to
+    `current` (`keep_boot_name`), because the boot's link still names it. On every such box, not
+    only where `findmnt` says overlay: a root judged wrong costs the agent.
+  - `prune_builds` keeps every link that leads to the live build; a box repaired by hand relies on it.
 - **The unit is camera-box's shape** (its verify checks the exact `ExecStart=` and
   `EnvironmentFile=` lines). desktop: `User=`, `DISPLAY=<display>`,
   `XDG_RUNTIME_DIR=/run/user/<uid>`, `After=… graphical-session.target`. headless: the cams.
@@ -248,7 +257,8 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
      and a restart; camera-box's adopted directory is never written.
      **A failed download or build changes NOTHING** (it removes its build and an empty store).
   6. Save the previous unit / EnvironmentFile / config.json. ARM (every box, a fresh one too).
-     Swap the link (`ln -sfn` + `mv -Tf`: one rename(2)); a real directory is moved into the
+     Swap `current` (`set_link`: `ln -sfn` + `mv -Tf`, one rename(2)), then
+     `/opt/remoteos-mcp-venv` if it does not lead there yet; a real directory is moved into the
      store first. Write the files (`write_if_changed`: content + mode + owner, through a 0600
      temp file kept in `WRITE_TMP`, which `on_exit` removes: a signal never leaves a copy of a
      key file, round 7). daemon-reload,
@@ -302,9 +312,9 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
     the next echo to a dead console ends the run with ARMED already cleared: the EXIT trap runs
     but restores nothing (review round 1). Signals before ARM and after DISARM still go through
     `on_signal` → the EXIT trap, which removes a build nothing points at yet.
-  - **Every step of the swap must be undoable**: `swap_venv` sets `SWAPPED` before the first
-    rename, and `restore_venv` reads the state each step leaves (the directory moved aside, the
-    `.link` temp, the new link). Tests inject `kill -HUP $$` after each step
+  - **Every step of the swap must be undoable**: `swap_venv` reads both links and sets `SWAPPED` before
+    the first rename, and `restore_venv` reads the state each step leaves (the directory moved
+    aside, the `.tmp` links, the new links). Tests inject `kill -HUP $$` after each step
     (`LinuxBox.inject_after`).
   - **One delivered file (decided in review round 6).** `curl … | sudo bash` delivers ONE
     file, and camera-box installs pinned older refs, so the installer cannot source a second file

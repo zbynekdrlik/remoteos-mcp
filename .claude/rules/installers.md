@@ -61,33 +61,33 @@ The full text of this rule is in `.claude/rules-reference/installers.md`, which 
   - 164: Do not spell out a 62-character `[A-Za-z0-9]` set: `block-sensitive-staging.sh` reads it as a secret.
 - 169: Linux: the venv layout (camera-box's, #12)
   - 171: **Layout:** `/opt/remoteos-mcp-venv` is what the unit runs.
-  - 174: The unit is camera-box's shape
-  - 196: **A pending switch** (`/etc/remoteos-mcp/.switch-pending`): written after `arm`, holding the unit's `systemctl show -p InvocationID…
-  - 209: Reading what runs polls like the proof (review round 10).
-  - 214: PROVEN (`check_running_install`, review round 6)
-  - 221: **Order (keep it):** 1. Validate the inputs (`REMOTEOS_MCP_REF` default `main`, empty = `main` as camera-box reads it; MODE / USER /…
-  - 315: Unset every name that ever holds the key before using it
-  - 319: The script is not sourceable
-  - 322: Checks never write the venv:
-  - 324: Never rename a venv directory in place to "swap" it
-  - 326: `uninstall-linux.sh` removes the link (or directory), the store, the unit, `/etc/remoteos-mcp` and a system-python copy…
-- 329: macOS: the system-python install block
-- 357: Windows
-  - 359: `install.ps1` stays ASCII-only (#12, PR #55).
-  - 368: Never truncate or discard pip output (`| Out-Null`): capture it, check `$LASTEXITCODE`, print the whole output on failure.
-  - 370: The key is resolved BEFORE step 2: step 2 deletes the old winremote config, and an invalid explicit key must be refused first.
-  - 372: One commit per run (#12):
-  - 380: Download first, install offline, roll back (#64).
-  - 474: **The `shell` CI job** runs `shellcheck install-linux.sh install.sh uninstall*.sh` and the macOS installer tests under the `bash:3.2`…
-  - 477: The elevation gate (#57) is the first thing after the banner, before any change
-- 531: Enrollment (#26): `REMOTEOS_ENROLL`, `REMOTEOS_ENROLL_SSH_KEY`
-- 557: Tests
-  - 559: **Linux:** `tests/linux_installer_harness.py` (`linux_box`) + `tests/fake_linux_tools.py`. - The venvs are REAL (`python -m venv…
-  - 574: **macOS:** `tests/test_installer_macos_key.py` and the block's `tests/test_installer_preflight_rollback.py` (fake_pip, two site dirs…
-  - 577: **Windows:** `tests_windows/test_install_ps1_key.py` loads install.ps1's own functions (AST, `FunctionDefinitionAst`, dot-sourced in a…
-  - 582: **Windows ACL tests (#64):** `FileSystemAccessRule` refuses a mask above FullControl (a GENERIC_WRITE ACE cannot be built through it, and…
-  - 587: Static checks find the first code line
-  - 591: A Linux box too old for `SelfUpgrade` (before dev39) upgrades over MCP too, no SSH.
+  - 183: The unit is camera-box's shape
+  - 205: **A pending switch** (`/etc/remoteos-mcp/.switch-pending`): written after `arm`, holding the unit's `systemctl show -p InvocationID…
+  - 218: Reading what runs polls like the proof (review round 10).
+  - 223: PROVEN (`check_running_install`, review round 6)
+  - 230: **Order (keep it):** 1. Validate the inputs (`REMOTEOS_MCP_REF` default `main`, empty = `main` as camera-box reads it; MODE / USER /…
+  - 325: Unset every name that ever holds the key before using it
+  - 329: The script is not sourceable
+  - 332: Checks never write the venv:
+  - 334: Never rename a venv directory in place to "swap" it
+  - 336: `uninstall-linux.sh` removes the link (or directory), the store, the unit, `/etc/remoteos-mcp` and a system-python copy…
+- 339: macOS: the system-python install block
+- 367: Windows
+  - 369: `install.ps1` stays ASCII-only (#12, PR #55).
+  - 378: Never truncate or discard pip output (`| Out-Null`): capture it, check `$LASTEXITCODE`, print the whole output on failure.
+  - 380: The key is resolved BEFORE step 2: step 2 deletes the old winremote config, and an invalid explicit key must be refused first.
+  - 382: One commit per run (#12):
+  - 390: Download first, install offline, roll back (#64).
+  - 484: **The `shell` CI job** runs `shellcheck install-linux.sh install.sh uninstall*.sh` and the macOS installer tests under the `bash:3.2`…
+  - 487: The elevation gate (#57) is the first thing after the banner, before any change
+- 541: Enrollment (#26): `REMOTEOS_ENROLL`, `REMOTEOS_ENROLL_SSH_KEY`
+- 567: Tests
+  - 569: **Linux:** `tests/linux_installer_harness.py` (`linux_box`) + `tests/fake_linux_tools.py`. - The venvs are REAL (`python -m venv…
+  - 584: **macOS:** `tests/test_installer_macos_key.py` and the block's `tests/test_installer_preflight_rollback.py` (fake_pip, two site dirs…
+  - 587: **Windows:** `tests_windows/test_install_ps1_key.py` loads install.ps1's own functions (AST, `FunctionDefinitionAst`, dot-sourced in a…
+  - 592: **Windows ACL tests (#64):** `FileSystemAccessRule` refuses a mask above FullControl (a GENERIC_WRITE ACE cannot be built through it, and…
+  - 597: Static checks find the first code line
+  - 601: A Linux box too old for `SelfUpgrade` (before dev39) upgrades over MCP too, no SSH.
 
 <!-- rules-split abfef8f6 600ce467 28edfec8 9ce6bc9e b6dd0e19 eca6d7c3 6be86df8 8f4eda62 d26c8511 4740fb8b 0347d265 c2ba360c 31313865 4aca6eed 6a261ce9 b9011b13 8b1a2bca d380e734 0cb9badc 4f802f63 400735c5 6280217a d13ba594 -->
 

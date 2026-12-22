@@ -98,7 +98,7 @@ Requires `sudo`. Uses systemd for service management. Supports Ubuntu 24.04+ and
 
 **Layout (since 0.7.0.dev32, #12): ONE installer, on camera-box's venv layout.** camera-box's `scripts/lib/remoteos-mcp.sh` and this installer produce the same box, so they no longer fight over the unit.
 
-- `/opt/remoteos-mcp-venv` is what the unit runs: a symlink to the current build in `/opt/remoteos-mcp-venvs/`. A real venv directory there (camera-box's) is adopted.
+- `/opt/remoteos-mcp-venv` is what the unit runs: a constant symlink to `/opt/remoteos-mcp-venvs/current`, the link an update switches to the new build (#184). A box from before 0.7.0.dev87 also keeps its old build's name there, as a link to `current`: do not delete it. A real venv directory there (camera-box's) is adopted.
 - The key lives ONLY in 0600 `/etc/remoteos-mcp/config.json` and the 0600 EnvironmentFile `/etc/remoteos-mcp/remoteos-mcp.env` (`REMOTEOS_AUTH_KEY=`). Never in the unit, an argv or the installer output: read it on the box with `sudo cat /etc/remoteos-mcp/config.json`.
 - The key is kept on a re-run: explicit `REMOTEOS_MCP_AUTH_KEY`, else the running unit's (a legacy `--auth-key`, else its EnvironmentFile), else config.json, else new.
 - An unchanged source skips pip and restarts nothing. A new one is built side by side, then swapped in; a failed build changes nothing.
@@ -116,7 +116,7 @@ Verify after a run (from dev1 and on the box):
 - `/health` reports the new version; the client config still gets 200 (the key did not change);
 - `systemctl cat remoteos-mcp` shows no key and no `--auth-key`;
 - `pgrep -af remoteos` shows no `--auth-key`;
-- `readlink /opt/remoteos-mcp-venv` points into `/opt/remoteos-mcp-venvs/`.
+- `readlink /opt/remoteos-mcp-venv` says `/opt/remoteos-mcp-venvs/current` (after the first update to 0.7.0.dev87 or later), and `readlink -f` names the build.
 
 **Recovery:**
 

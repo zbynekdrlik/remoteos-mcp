@@ -8,6 +8,7 @@ main() {
     UNIT_PATH="/etc/systemd/system/remoteos-mcp.service"
     VENV_LINK="/opt/remoteos-mcp-venv"
     VENV_STORE="/opt/remoteos-mcp-venvs"
+    VENV_CURRENT="$VENV_STORE/current"
     LOCK_FILE="/run/remoteos-mcp-install.lock"
     CGROUP_FILE="/proc/self/cgroup"
     HEALTH_TRIES=12
@@ -39,9 +40,9 @@ main() {
     GIVEN_RING="${REMOTEOS_MCP_RING:-}"
 
     # The run's state (each set below where it happens).
-    WORK_DIR="" TMP_LINK="" WAS_PENDING="" SESSION_TYPE="" SESSION_DISPLAY="" UNIT_DISPLAY=""
+    WORK_DIR="" WAS_PENDING="" SESSION_TYPE="" SESSION_DISPLAY="" UNIT_DISPLAY=""
     ARMED="" INTERRUPTED="" CHANGED="" SWAPPED="" NEW_BUILD="" STORE_CREATED=""
-    PREV_LINK_TARGET="" ADOPTED_DIR="" HAD_UNIT="" HEALTH_FAILURE="" MODIFIED="" PREV_PROVEN=""
+    PREV_LINK_TARGET="" PREV_CURRENT_TARGET="" ADOPTED_DIR="" HAD_UNIT="" HEALTH_FAILURE="" MODIFIED="" PREV_PROVEN=""
     GI_LINKED="" WRITE_TMP="" SUDOERS_TMP=""
 
     printf '\n  RemoteOS MCP Installer (Linux)\n  Remote desktop control for Claude Code\n\n'

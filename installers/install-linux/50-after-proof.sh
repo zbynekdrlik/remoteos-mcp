@@ -15,10 +15,28 @@ remove_legacy_system_copy() {
     fi
 }
 
-# Remove every build in the store but the one the link points at.
+# The name in the store that VENV_LINK had before this run stays, as a link to VENV_CURRENT: on a
+# box whose root forgets its writes, the next boot's VENV_LINK names it again (#184). Not only on an
+# overlay: one link costs nothing, a root judged wrong costs the agent. Two renames, no signal between.
+keep_boot_name() {
+    local path="$PREV_LINK_TARGET" aside
+    [[ "${path%/*}" == "$VENV_STORE" && -n "${path##*/}" && "$path" != "$VENV_CURRENT" ]] || return 0
+    [[ ! -L "$path" || "$(readlink "$path")" != "${VENV_CURRENT##*/}" ]] || return 0  # kept already
+    aside=$(mktemp -u "$VENV_STORE/.old.XXXXXX")  # prune_builds removes it
+    ln -sfn "${VENV_CURRENT##*/}" "$path.tmp"
+    trap '' HUP INT TERM
+    if [[ -e "$path" || -L "$path" ]]; then
+        mv -T "$path" "$aside"
+    fi
+    mv -T "$path.tmp" "$path"
+    trap on_signal HUP INT TERM
+}
+
+# Remove everything in the store but the live build and the links that lead to it.
 prune_builds() {
     local keep entry
     [[ -d "$VENV_STORE" ]] || return 0
+    keep_boot_name
     keep=$(readlink -f "$VENV_LINK" 2>/dev/null || true)
     for entry in "$VENV_STORE"/* "$VENV_STORE"/.[!.]*; do
         [[ -e "$entry" || -L "$entry" ]] || continue  # an unmatched glob
