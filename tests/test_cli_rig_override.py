@@ -11,7 +11,16 @@ from fleet_harness import LoopbackServer
 from gateway_harness import FakeMachine
 from rig_lease_harness import answer, held, holder
 from test_cli_call import _restore_process_wide_cli_settings  # noqa: F401 (an autouse fixture)
-from test_gateway_rig_lease import OVERRIDDEN, REASON, RESTREAMER, STRIH, logged, rig, shown, stack  # noqa: F401 (fixtures)
+from test_gateway_rig_lease import (  # noqa: F401 (fixtures)
+    OVERRIDDEN,
+    REASON,
+    RESTREAMER,
+    STRIH,
+    logged,
+    rig,
+    shown,
+    stack,
+)
 
 from remoteos.cli_call import main
 from remoteos.gateway.rig_override import OVERRIDE_HEADER
