@@ -637,6 +637,7 @@ leaves dev1.
 | 403 | consumer known, but not allowed that machine |
 | 404 | machine not exposed (or unknown path) |
 | 503 + JSON-RPC `-32000` | the machine is down / unreachable, or missing from the master config |
+| 200 + a tool error `Refused, the tool did not run: ...` | another project has reserved this broadcast box, see [The rig lease](#the-rig-lease-165) |
 
 When the machine cannot be reached, the 503 text names why (#158):
 `Machine '<name>' is unreachable through the gateway (<error class>) [<tag>]: <words>`.
@@ -723,7 +724,8 @@ logged. A deleted registry denies everything.
 - `journalctl --user -u remoteos-gateway` — operational log: decisions, reloads, errors.
 - `~/.local/state/remoteos-gateway/access.jsonl` — one line per request: time, consumer,
   machine, JSON-RPC method, tool name, status, duration, and a
-  [measurement flag](#measurement-windows-and-the-call-counter-151) when there is one. It never
+  [measurement flag](#measurement-windows-and-the-call-counter-151) or a
+  [rig lease](#the-rig-lease-165) it met when there is one. It never
   holds a token, a key, or tool arguments. It rotates to `.1` at 20 MiB.
 
 ### Every project through the gateway (#51)
@@ -789,7 +791,7 @@ account = "newlevel"               # whose ~/.claude it is
 config = "~/.claude/mcp-configs/camera-box.mcp.json"
 machines = ["win-stream-snv", "linux-cam1", "linux-cam2"]
 
-[projects.remoteos-mcp]            # keeps DIRECT entries: it debugs machines when the gateway is down
+[projects.remoteos-mcp]            # keeps DIRECT entries (but for rig boxes): it debugs machines when the gateway is down
 host = "dev1"
 account = "newlevel"
 config = "~/.claude/mcp-configs/remoteos-mcp.mcp.json"
@@ -851,7 +853,7 @@ added later works in a session that is already running:
 |---|---|
 | `ListMachines()` | The machines this token may use, with `aliases`, `reachable`, `os`, `hostname`, `version`. A box that is down is listed as unreachable within a few seconds: the probes run in parallel and each has a bound. |
 | `MachineTools(machine)` | That machine's tools with their schemas. |
-| `Call(machine, tool, arguments)` | One tool call. Images and multi-content results pass through, and a tool's failure stays a tool error. |
+| `Call(machine, tool, arguments)` | One tool call. Images and multi-content results pass through, and a tool's failure stays a tool error. `override_rig_lease` is for an emergency on a [reserved rig box](#the-rig-lease-165). |
 
 ```text
 mcp__fleet__Call  machine="win-new-box"  tool="Shell"  arguments={"command": "hostname"}
@@ -875,7 +877,8 @@ mcp__fleet__Call  machine="win-new-box"  tool="Shell"  arguments={"command": "ho
   takes effect on the next call of a running session.
 - **The per-machine entries stay.** They have typed tools, so use them when they exist. `fleet` is
   the way to a box that has no server of its own in this session yet.
-- **Direct projects get no `fleet` entry:** remoteos-mcp stays independent of the gateway.
+- **Direct projects get no `fleet` entry:** remoteos-mcp stays independent of the gateway, except for
+  the [rig boxes](#the-rig-lease-165).
 - **Fleet only (#153).** `fleet_only = true` in a project's table gives it the `fleet` entry
   alone: `sync-configs` takes out the per-machine entries it wrote (hand-made entries stay) and
   keeps the token. The allow-list is still the project's `machines`: `ListMachines` shows only
@@ -1137,6 +1140,61 @@ port on this host (so no other host is contacted), and fails unless the answer i
 the call was flagged and counted. However it ends (also Ctrl-C, but not a SIGKILL of the script), it
 stops its gateway, waits for it, and deletes only its own folder.
 
+### The rig lease (#165)
+
+The projects that work on the broadcast rig reserve its boxes: dcontroller's lease server holds who has
+which box. While ANOTHER project holds a box, the gateway **refuses** a tool call to it. The caller gets a
+tool error that names the holder, its job and the expected release, and nothing is sent to the box.
+
+It is one optional table in `projects.toml`. Without it nothing is read or refused:
+
+```toml
+[rig_lease]
+url = "http://dev1:8890/rig-lease.json"
+
+[rig_lease.machines]               # <resource in the lease> = "<machine in the key store>"
+strih-snv = "linux-strih-snv"
+stream-snv = "linux-stream-snv"
+strih-pp = "linux-strih-pp"
+stream-pp = "linux-stream-pp"
+```
+
+- **What is refused:** every `tools/call`, on `/<machine>/mcp` and through `fleet`, by name and by alias.
+  `initialize`, `tools/list`, `ping`, `ListMachines` and `remoteos-gateway check` pass, so a session can
+  still start. A call that already runs when the lease begins goes on.
+- **Whose lease it is:** the project of the caller's token against the repository name in the lease
+  (`owner/camera-box` is the project `camera-box`). A hand-made consumer belongs to no project, so it is
+  always another one. A box held by somebody the lease does not name is refused to everybody. A holder
+  the lease calls `stale` is dead and holds nothing.
+- **When the lease cannot be read, calls pass.** The gateway is also the emergency access to these boxes.
+  The gateway reads the lease every 3 s in the background, and a call only looks at the last answer. An
+  error status or a broken answer counts as unknown at once; when no answer comes at all, the last one
+  is used for 30 s. The service log says once when the lease becomes unknown and once when it is back.
+- **In an emergency** give a reason, for that one call:
+
+  ```text
+  mcp__fleet__Call  machine="linux-strih-snv"  tool="Shell"  arguments={...}  override_rig_lease="no picture on air"
+  ```
+
+  ```bash
+  remoteos-call --override-rig-lease "no picture on air" linux-strih-snv Shell 'systemctl --user status obs'
+  ```
+
+  An empty reason overrides nothing. The reason goes to the service log only and never to the box.
+- **In the access log** a refused call has the outcome `refused_rig_lease`. It, and an overridden call,
+  carry `"rig_lease": {"resource": "...", "holder": "...", "overridden": false}`; `remoteos-gateway log`
+  shows `rig lease: refused, strih-snv held by owner/camera-box`.
+- **A `direct` project (remoteos-mcp) reaches these boxes through the gateway too**, else its calls would
+  pass the lease by. `sync-configs` writes gateway entries for them (its consumer may use exactly those
+  boxes) and direct entries for all other machines. **When the gateway is down:** comment both tables out
+  and run `remoteos-gateway sync-configs`. It needs no running gateway and writes the direct entries
+  again; `remoteos-call` uses them at once, a Claude session after a restart. Afterwards undo both.
+- **Turning it on:** upgrade the venv and restart the gateway FIRST, then add the tables, then run
+  `sync-configs`. An older version refuses a `projects.toml` that has them. The running gateway picks an
+  edit of the tables up by itself.
+- `machine remove` and `machine rename` refuse a machine that the table names: change its line first.
+  `sync-configs` refuses a table that names a machine the key store does not have.
+
 ## Scripts: `remoteos-call` (#70)
 
 A script reaches a machine through MCP with `remoteos-call`, never `sshpass ssh`/`scp`. It ships
@@ -1176,6 +1234,9 @@ straight to the url: `HTTP(S)_PROXY`, `~/.netrc` and `SSL_CERT_FILE`/`SSL_CERT_D
 | 130 | interrupted (Ctrl-C); the remote command may still run |
 | 141 | stdout was closed (a broken pipe, e.g. `\| head`) |
 | 2 | a usage error |
+
+A call to a broadcast box that another project has reserved is a tool error (125) that names the holder;
+`--override-rig-lease "<reason>"` runs it anyway, in an emergency ([The rig lease](#the-rig-lease-165)).
 
 The CLI's own failures are always ONE stderr line that starts with `remoteos-call:`. A remote
 command that itself exits 125, 126, 130 or 141 prints no such line. On Ctrl-C the CLI exits 130

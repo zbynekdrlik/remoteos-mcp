@@ -6,6 +6,7 @@ paths:
   - "tests/conftest.py"
   - "tests/fleet_harness.py"
   - "tests/measure_harness.py"
+  - "tests/rig_lease_harness.py"
   - "tests/test_measure_registry.py"
   - "tests/test_measure_window_script.py"
   - "scripts/test-measure-window.sh"
@@ -231,3 +232,24 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
 - Tests: `test_gateway_enroll_listen.py` (real HTTP through uvicorn + the real command as a child),
   `test_gateway_enroll_accept.py`, `test_enroll_wrappers.py` (the generated bash wrappers piped into bash
   with a fake curl; also under bash 3.2 in the shell job), `tests_windows/test_enroll_ps1.py`.
+
+## Rig lease (#165): `rig_lease.py`, `rig_override.py`, `[rig_lease]` in `projects.toml`
+
+- **This one refuses (owner, 22.12.2026); measurement windows still only flag.** One place:
+  `Gateway.rig_lease_refusal`, next to `contact`, before anything is sent or counted. The fleet's `Call`
+  meets it inside `handle`, so never add a second check in `fleet.py` or `remoteos-call`.
+- **Unknown = pass, always.** An error status or a broken answer is unknown at once, no answer keeps the
+  last one for 30 s. Never make a doubt refuse: the gateway is the emergency access to these boxes. The one
+  exception is the lease's own word: `held` with no readable holder refuses everybody.
+- The box's own `resources.<name>` entry decides, never the top-level `holder` (one of several). The format
+  is dcontroller's (`rig/lease/rig_lease_state.py`); `degraded_view` has no `resources` at all.
+- The refusal's text must not start with `Machine '<name>'`: `remoteos-call` reads that as the gateway's own
+  refusal (126). It is a tool error (125) on both paths.
+- **The poll uses the bare `AsyncHTTPTransport`:** an `httpx2` client logs every request at INFO, one line
+  every 3 s for good.
+- **A direct project is mixed:** `Manifest.routed(project)` says which machines go through the gateway, and
+  sync, the allow-list and the withdrawal all use it. Never test `mode` for "has a consumer".
+- `machine remove` / `rename` refuse a machine the table names, and sync refuses a table that names an unknown
+  machine: either would drop a box's protection without a word.
+- Deploy order: install -> restart the gateway -> add the table -> `sync-configs`. An older version refuses a
+  manifest with the table.
