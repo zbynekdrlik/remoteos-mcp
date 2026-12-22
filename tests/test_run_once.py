@@ -202,6 +202,23 @@ def test_a_result_that_cannot_be_written_is_said_in_the_output(box):
     assert "could not be written" in info["note"]
 
 
+def test_a_job_that_fails_before_its_command_says_that_nothing_ran(box, tmp_path, monkeypatch):
+    # the runner has taken the job, so TaskCreate cannot withdraw it: the status must not read "it ran"
+    monkeypatch.setattr(run_jobs, "START_TIMEOUT_S", 1)
+    real = linux_services._run
+
+    def _blocks_the_start_file(cmd, **kwargs):
+        [folder] = run_jobs.jobs_dir().iterdir()
+        (folder / f"{job_runner.STARTED}.part").mkdir()
+        real(cmd, **kwargs)
+
+    monkeypatch.setattr(linux_services, "_run", _blocks_the_start_file)
+    ran = tmp_path / "ran"
+    info = _until(_start(f"touch '{ran}'"), "lost")
+    assert "remoteos: the command did not run" in info["output"]
+    assert not ran.exists()
+
+
 def test_half_a_character_at_the_end_of_a_running_job_is_left_for_the_next_read(box, tmp_path):
     go = tmp_path / "go"
     job_id = _start(f"printf 'a\\305'; while [ ! -e '{go}' ]; do sleep 0.05; done; printf '\\276'")
