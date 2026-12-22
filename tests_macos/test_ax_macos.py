@@ -41,6 +41,22 @@ class Window:
         return self.marker.read_text(encoding="utf-8")
 
 
+def reads(title: str) -> bool:
+    """The app answers for its window. Not yet while it starts."""
+    try:
+        tree = desktop.element_tree(title)
+    except (LookupError, ax._NotAnswered):
+        return False
+    return bool(tree.items)
+
+
+def front_title() -> str:
+    try:
+        return desktop.element_tree().title
+    except (LookupError, ax._NotAnswered):
+        return ""
+
+
 def wait_for(condition, limit: float) -> bool:
     deadline = time.monotonic() + limit
     while not condition():
@@ -58,6 +74,7 @@ def window(tmp_path):
     try:
         shown = wait_for(lambda: any(w.pid == process.pid for w in desktop.enumerate_windows()), SHOWN_S)
         assert shown, f"no window in {SHOWN_S} s, the app's exit code: {process.poll()}"
+        assert wait_for(lambda: reads(title), SHOWN_S), f"the window gave no elements in {SHOWN_S} s"
         yield Window(title, marker, process)
     finally:
         process.kill()
@@ -114,11 +131,11 @@ def test_a_ref_of_a_closed_window_is_stale(window):
     ref = window.element("Save").ref
     window.process.kill()
     window.process.wait(10)
-    with pytest.raises((StaleRef, ax._NotAnswered)):
+    with pytest.raises(StaleRef):
         desktop.click_element(ref)
 
 
 def test_the_front_window_is_the_app_that_was_activated(window):
-    assert wait_for(lambda: desktop.element_tree().title == window.title, EFFECT_S)
+    assert wait_for(lambda: front_title() == window.title, EFFECT_S)
     marked, _cut = desktop.marked_elements()
     assert {"Field", "Save"} <= {entry["text"] for entry in marked}
