@@ -118,6 +118,17 @@ def _down(box) -> None:
     box.accept_keys = []
 
 
+def test_a_box_that_refuses_its_key_is_told_without_any_key(check, gateway, box):
+    rotated = fresh_secret("rotated")
+    check.store({"linux-a": {"url": box.url, "key": box.key}})
+    box.accept_keys = [rotated]
+    check.after(0, gateway)
+    check.after(30, gateway)
+    [call] = peer_calls(check.airuleset.parent)
+    assert "linux-a" in call["text"] and "remoteos-gateway machine set-key" in call["text"]
+    assert box.key not in json.dumps(call) and rotated not in json.dumps(call)
+
+
 def _up(box) -> None:
     box.accept_keys = [box.key]
 
@@ -191,7 +202,7 @@ def test_another_kind_of_failure_does_not_start_the_30_minutes_again(check, gate
         assert check.tries() == 0
     check.after(1, gateway)
     [text] = check.told()
-    assert "linux-a: odmieta kľúč (401)" in text
+    assert "linux-a: odmieta kľúč (401) (od 2026-12-22 13:10)" in text  # when it went down, local time
 
 
 @pytest.mark.parametrize("since", ["yesterday", None, 5, "2026-12-22T11:55:00", "2031-01-01T00:00:00+00:00"])

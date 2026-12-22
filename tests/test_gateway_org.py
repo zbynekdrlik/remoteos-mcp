@@ -342,7 +342,7 @@ def test_a_machine_changing_org_is_not_told_again():
     assert fleet_notice.reconcile(status, None, told.append, "dev1") is None and told == []
 
 
-def test_a_cut_grouped_fleet_down_counts_only_hidden_boxes_and_never_ends_on_a_header():
+def test_a_big_grouped_fleet_down_names_every_box_under_its_own_header():
     machines = {}
     for index in range(30):
         machines[f"win-sn-{index:02d}-" + "x" * 40] = {**_record("401", "slovnormal"), "detail": "y" * 200}
@@ -352,15 +352,16 @@ def test_a_cut_grouped_fleet_down_counts_only_hidden_boxes_and_never_ends_on_a_h
 
     text = fleet_notice.build_kind(fleet_notice.DOWN, {"machines": machines}, "dev1").text
 
-    lines = text.splitlines()
-    shown = sum(1 for line in lines if line.startswith("• "))
-    hidden = 65 - shown
-    assert 0 < shown < 65
-    more = next(line for line in lines if line.startswith("… a ďalších"))
-    assert more.startswith(f"… a ďalších {hidden} (")
-    assert "bez organizácie 5" in more
-    before_more = lines[lines.index(more) - 1]
-    assert before_more.startswith("• ")  # the last kept line is a box, never a bare header
+    header, groups = "", {}
+    for line in text.splitlines()[1:-1]:  # without the title and the key hint
+        if line.startswith("• "):
+            groups[header].append(line)
+        else:
+            header = line
+            groups[header] = []
+    assert {name: len(lines) for name, lines in groups.items()} == {
+        "Slovnormal:": 30, "nlmedia:": 30, "bez organizácie:": 5}
+    assert all("win-sn-" in line for line in groups["Slovnormal:"])
 
 
 def test_set_key_never_changes_the_org_of_a_known_machine(tmp_path):

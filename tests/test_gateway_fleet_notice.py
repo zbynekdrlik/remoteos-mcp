@@ -18,14 +18,22 @@ def _down(count: int, name_length: int) -> dict[str, dict]:
     }
 
 
-def test_a_down_fleet_too_long_for_one_message_is_still_one_text_that_says_how_many_more():
+def test_a_big_down_fleet_is_one_text_that_names_every_box():
+    """A box counts as told once its report is delivered, so none may be missing from it (#189)."""
     machines = _down(60, 50)
     notice = fleet_notice.build_kind(fleet_notice.DOWN, {"machines": machines}, "dev1")
-    assert len(notice.text) <= CHUNK_LIMIT
     assert notice.text.startswith("MCP brána (dev1): nefunkčné stroje (60)")
+    assert all(f"• {name}: " in notice.text for name in machines) and "… a ďalších" not in notice.text
+    assert sorted(notice.names) == sorted(machines)
+
+
+def test_a_long_queue_of_registrations_is_one_u_item_that_says_how_many_more():
+    pending = [[f"{index:08x}", "predaj-" + "x" * 50] for index in range(60)]
+    notice = fleet_notice.build_kind(fleet_notice.ENROLL, {fleet_notice.PENDING_KEY: pending}, "dev1")
+    assert len(notice.text) <= CHUNK_LIMIT
     shown = notice.text.count("\n• ")
     assert 0 < shown < 60 and f"… a ďalších {60 - shown}" in notice.text
-    assert len(notice.names) == 60  # all boxes count
+    assert len(notice.names) == 60  # all of them count
 
 
 def test_a_short_down_fleet_lists_every_box_with_state_and_since():
@@ -33,7 +41,7 @@ def test_a_short_down_fleet_lists_every_box_with_state_and_since():
     machines["linux-b"] = {"state": "401", "since": "2026-11-15T07:30:00.000+00:00", "detail": "HTTP 401"}
     notice = fleet_notice.build_kind(fleet_notice.DOWN, {"machines": machines}, "dev1")
     assert "… a ďalších" not in notice.text
-    assert "• linux-b: odmieta kľúč (401) (od 2026-11-15 07:30) — HTTP 401" in notice.text
+    assert "• linux-b: odmieta kľúč (401) (od 2026-11-15 08:30) — HTTP 401" in notice.text
     assert fleet_notice.KEY_HINT in notice.text
 
 
