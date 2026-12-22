@@ -31,10 +31,12 @@ detect_root() {
     [[ -z "$ROOT_RO" ]] || say "The root is read-only: it is writable only while this run changes files"
 }
 
-# Make a read-only root writable; nothing on a rw root or in an open window. 1 = refused.
+# Make a read-only root writable; nothing on a rw root or in an open window. 1 = refused. The mode
+# decides, not WINDOW: a refused remount, or somebody else's, leaves the flag set on a ro root.
 open_window() {
     local err
-    [[ -n "$ROOT_RO" && -z "$WINDOW" ]] || return 0
+    [[ -n "$ROOT_RO" ]] || return 0
+    [[ -z "$WINDOW" ]] || root_is_ro || return 0
     : >"$WINDOW_MARK"
     WINDOW=1  # before the remount: a signal in between must close it
     if ! err=$(mount -o remount,rw / 2>&1); then
@@ -56,7 +58,7 @@ close_window() {
         return 0
     fi
     echo "        [X] The root filesystem is NOT read-only after this run's write window (findmnt: '$(root_options)'; mount exit ${rc}${err:+: $err}). What keeps it writable:"
-    window_holders || true
+    window_holders || echo "            the processes could not be read: fuser -vm /"
     return 1
 }
 
@@ -64,15 +66,16 @@ close_window() {
 # Names and paths only, never a command line (it may hold a secret).
 window_holders() {
     "${PYTHON:-python3}" -c '
-import glob, os, re
+import glob, os, re, sys
+sys.stdout.reconfigure(errors="backslashreplace")
 root = os.stat("/").st_dev
 dev = "%02x:%02x" % (os.major(root), os.minor(root))
 found = set()
 for proc in glob.glob("/proc/[0-9]*"):
     try:
-        with open(proc + "/comm") as f:
+        with open(proc + "/comm", errors="replace") as f:
             who = "%s[%s]" % (f.read().strip(), proc[6:])
-        with open(proc + "/maps") as f:
+        with open(proc + "/maps", errors="replace") as f:
             for line in f:
                 part = line.split(None, 5)
                 if len(part) == 6 and part[3] == dev and part[5].rstrip().endswith(" (deleted)"):

@@ -38,6 +38,11 @@ if [[ ",${ROOT_OPTIONS##*$'\n'}," == *,ro,* ]]; then
     echo "  [X] The root filesystem is read-only — nothing was changed. Make it writable (mount -o remount,rw /), run this again, then: sync -f / && mount -o remount,ro /"
     exit 1
 fi
+# The mark of install-linux.sh's write window: this root is writable only because a run was killed.
+WINDOW_MARK="/run/remoteos-mcp-install.window"
+if [[ -e "$WINDOW_MARK" ]]; then
+    echo "  [!] A killed installer left this box's read-only root writable. After this run: sync -f / && mount -o remount,ro / && rm -f $WINDOW_MARK"
+fi
 
 # --- [1/7] Stop service ---
 echo "  [1/7] Stopping service..."

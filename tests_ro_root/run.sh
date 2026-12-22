@@ -9,6 +9,8 @@ if [[ "${1-}" != --inside ]]; then
     [[ "$EUID" -eq 0 && $# -ge 1 ]] || { echo "usage (as root): $0 <python> [pytest args]" >&2; exit 2; }
     exec unshare --mount --pid --fork --kill-child --propagation private -- "$0" --inside "$@"
 fi
+# Called by hand, the mounts below would land on this machine: only the new pid namespace has pid 1.
+[[ "$$" -eq 1 ]] || { echo "--inside is for this script's own namespace" >&2; exit 2; }
 shift
 python=$1
 shift

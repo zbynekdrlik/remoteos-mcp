@@ -109,9 +109,13 @@ The full text of this rule is in `.claude/rules-reference/installers.md`, which 
 - **A deleted file that a process still has open or mapped makes `remount,ro` fail**, whoever deleted it.
   So `prune_builds` keeps a build in use (`build_in_use`; on every box, the updater that started the run
   counts too), and a rollback stops the failed new agent before it deletes that agent's build.
+- `open_window` looks at the root's mode, not at `WINDOW`: camera-box's window may end inside ours.
+- A rollback whose window does not close is owed (`ROLLBACK_OWED`): on_exit tries the close once more and only
+  then restarts and proves the old agent. A failed close is no upgrade attempt for the updater's limit of two.
 - `RESTARTED` empty = the old agent never stopped: a switch whose window does not close leaves it running.
 - `/run/remoteos-mcp-install.window` marks an open window. A rw root with the mark is a window that a
-  SIGKILL left open: the next run closes it. The mode is read under the install lock, and the updater takes
+  SIGKILL or a busy root left open: the next installer run closes it, and so does every updater run, before it
+  reads the releases. The mode is read under the install lock, and the updater takes
   that lock for its own window (`ro_window.py`, only for the attempt record), so neither takes the other's
   window for a rw root. A run inside camera-box's own rw window sees a rw root and remounts nothing.
 - On such a root SIGPIPE is ignored for the whole run: at its default a lost console would end bash with the

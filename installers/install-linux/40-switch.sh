@@ -115,14 +115,14 @@ restore_venv() {
     remove_new_build
 }
 
-# Put the previous unit, key files and venv back (restart policy: and restart them). Never exits;
-# never stops on a failed write (SIGPIPE ignored and set +e: the console may be gone). 1 = the
-# read-only root's write window failed, so nothing was (re)started.
+# Put the previous unit, key files and venv back, then finish_rollback. Never exits; never stops on
+# a failed write (SIGPIPE ignored and set +e: the console may be gone). A read-only root that does
+# not close leaves the finish to on_exit, which tries once more (ROLLBACK_OWED).
 restore_previous() {
     local path
     # The failed install runs from the build this deletes: / could not go back to ro.
     [[ -z "$ROOT_RO" || -z "$RESTARTED" ]] || systemctl stop "$SERVICE_NAME" >/dev/null 2>&1
-    open_window || return 1
+    open_window || { window_failed_in_rollback; return 0; }
     for path in "$UNIT_PATH" "$ENV_FILE" "$CONFIG_FILE"; do
         if [[ -e "$WORK_DIR/prev/${path##*/}" ]]; then
             cp -p "$WORK_DIR/prev/${path##*/}" "${path}.rollback"
@@ -138,16 +138,29 @@ restore_previous() {
     fi
     systemctl daemon-reload || true
     [[ -n "$WAS_PENDING" ]] || rm -f "$PENDING_FILE"  # the marker goes back to its pre-run state
-    close_window || return 1
-    if [[ "$POLICY" == enable-only ]]; then
-        echo "        Rolled back to the previous unit, key files and venv (enable-only: the running service was not touched)"
-    else
-        systemctl restart "$SERVICE_NAME" || true
-    fi
-    return 0
+    if close_window; then finish_rollback; else ROLLBACK_OWED=1; fi
 }
 
-# After a restore_previous that returned 1. The files say what the window let it write.
+# The files are back (or were never touched) and the root is as it was: the restart policy restarts
+# them, and the previous install must prove itself again.
+finish_rollback() {
+    if [[ "$POLICY" == enable-only ]]; then
+        echo "        Rolled back to the previous unit, key files and venv (enable-only: the running service was not touched)"
+        return 0
+    fi
+    [[ -z "$MODIFIED" ]] || systemctl restart "$SERVICE_NAME" || true
+    poll_running_install await
+    if [[ -z "$PREV_PROVEN" ]]; then
+        stop_unproven "The previous install does not prove itself again (not running, another version or no authentication)"
+    elif [[ -n "$MODIFIED" ]]; then
+        echo "        Rolled back: the previous install runs again and proved itself; the old system copy was kept"
+    else
+        open_window && rm -f "$PENDING_FILE"
+        echo "        Nothing was switched: the proven install that was running is left as it ran"
+    fi
+}
+
+# The read-only root did not open for the rollback, or did not close after it.
 window_failed_in_rollback() {
     if [[ -n "$RESTARTED" ]]; then
         echo "        [X] The rollback did not finish: ${SERVICE_NAME} is stopped and was not started. Free the root filesystem and rerun this installer"
@@ -259,27 +272,21 @@ prove_health() {
 undo_switch() {
     if [[ "$POLICY" == enable-only && -n "$HAD_UNIT" ]]; then
         echo "        Rolling back to the previous files..."
-        restore_previous || window_failed_in_rollback
+        restore_previous
     elif [[ "$POLICY" == enable-only ]]; then
-        open_window
-        systemctl disable "$SERVICE_NAME" >/dev/null 2>&1
-        echo "        Nothing to go back to: ${SERVICE_NAME} is disabled (enable-only: nothing was started)"
+        if open_window; then
+            systemctl disable "$SERVICE_NAME" >/dev/null 2>&1
+            echo "        Nothing to go back to: ${SERVICE_NAME} is disabled (enable-only: nothing was started)"
+        else
+            echo "        [X] Nothing to go back to: ${SERVICE_NAME} could not be disabled (is-enabled: '$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)'; nothing was started)"
+        fi
     elif [[ -z "$PREV_PROVEN" ]]; then
         stop_unproven "Nothing proven to go back to"
+    elif [[ -n "$MODIFIED" ]]; then
+        echo "        Rolling back to the previous install..."
+        restore_previous
     else
-        if [[ -n "$MODIFIED" ]]; then
-            echo "        Rolling back to the previous install..."
-            restore_previous || { window_failed_in_rollback; return 0; }
-        fi
-        poll_running_install await
-        if [[ -z "$PREV_PROVEN" ]]; then
-            stop_unproven "The previous install does not prove itself again (not running, another version or no authentication)"
-        elif [[ -n "$MODIFIED" ]]; then
-            echo "        Rolled back: the previous install runs again and proved itself; the old system copy was kept"
-        else
-            open_window && rm -f "$PENDING_FILE"
-            echo "        Nothing was switched: the proven install that was running is left as it ran"
-        fi
+        finish_rollback
     fi
     [[ -z "$NEW_BUILD" || -n "$SWAPPED" ]] || remove_new_build
 }
@@ -327,6 +334,7 @@ on_exit() {
     local rc=$?
     trap '' PIPE HUP INT TERM
     set +e
+    [[ -z "$WRITE_TMP" ]] || rm -f "$WRITE_TMP"  # it may hold the key; the window it is in is still open
     if [[ -n "$ARMED" ]]; then
         ARMED=""
         exec 1>&3 2>&4
@@ -340,8 +348,15 @@ on_exit() {
     elif [[ -n "$NEW_BUILD" && -z "$SWAPPED" ]]; then
         remove_new_build  # a signal or a failure before the swap
     fi
-    [[ -z "$WRITE_TMP" ]] || rm -f "$WRITE_TMP"
     close_window || rc=1
+    if [[ -n "$ROLLBACK_OWED" && -n "$WINDOW" ]]; then
+        window_failed_in_rollback
+    elif [[ -n "$ROLLBACK_OWED" ]]; then
+        finish_rollback
+        close_window || rc=1
+    fi
+    # The last window closed only now: what waited for it.
+    [[ -n "$WINDOW" ]] || start_enabled || echo "        [!] A unit this run enabled did not start: systemctl --failed"
     rm -rf "$WORK_DIR"
     exit "$rc"
 }

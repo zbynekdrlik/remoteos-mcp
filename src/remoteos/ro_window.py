@@ -35,6 +35,10 @@ class WindowError(OSError):
     """The window did not open, or the root did not go back to read-only."""
 
 
+class LockHeld(WindowError):
+    """An installer run is in progress."""
+
+
 def _root_mount() -> tuple[str, str]:
     """The mount options and the filesystem type of ``/`` now; empty strings where there is no /proc."""
     try:
@@ -94,11 +98,7 @@ def _close() -> None:
 
 
 @contextmanager
-def write_window() -> Iterator[None]:
-    """The root is writable inside, whatever it is outside. On a ``rw`` root nothing is remounted."""
-    if sys.platform != "linux" or not root_is_read_only():
-        yield
-        return
+def _install_lock() -> Iterator[None]:
     import fcntl  # not on Windows
 
     lock = os.open(LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
@@ -106,7 +106,33 @@ def write_window() -> Iterator[None]:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise WindowError(f"an installer run holds {LOCK_FILE}") from exc
+            raise LockHeld(f"an installer run holds {LOCK_FILE}") from exc
+        yield
+    finally:
+        os.close(lock)
+
+
+def close_leftover() -> None:
+    """Close a window that a killed run, or one whose root was busy, left open. Raises OSError when it
+    does not close. The window of an installer that runs now is left alone."""
+    if not os.path.exists(WINDOW_MARK):
+        return
+    try:
+        with _install_lock():
+            if os.path.exists(WINDOW_MARK):
+                log.warning("ro_window: an earlier run left the read-only root writable: closing its window")
+                _close()
+    except LockHeld as exc:
+        log.info("ro_window: %s: its window is left alone", exc)
+
+
+@contextmanager
+def write_window() -> Iterator[None]:
+    """The root is writable inside, whatever it is outside. On a ``rw`` root nothing is remounted."""
+    if sys.platform != "linux" or not root_is_read_only():
+        yield
+        return
+    with _install_lock():
         if _root_mount()[1] == "overlay":
             raise WindowError("the root is an overlay mounted read-only: it is never remounted")
         # A stop of the unit waits until the window is closed again.
@@ -123,5 +149,3 @@ def write_window() -> Iterator[None]:
             log.info("ro_window: the root was writable for one write and is read-only again")
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
-    finally:
-        os.close(lock)

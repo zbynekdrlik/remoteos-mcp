@@ -104,6 +104,16 @@ def _record_attempts(state_path: Path, tag: str, attempts: int) -> None:
         state_path.write_text(json.dumps({"tag": tag, "attempts": attempts}) + "\n", encoding="utf-8")
 
 
+def _forget_attempt(state_path: Path, tag: str, attempts: int) -> None:
+    """Nothing was started, so nothing was tried: the count from before."""
+    if attempts_at(state_path, tag) == attempts:
+        return
+    try:
+        _record_attempts(state_path, tag, attempts)
+    except OSError as exc:
+        log.warning("updater: correcting the attempt count (now %d): %s", attempts_at(state_path, tag), exc)
+
+
 def inside_server_service(cgroup_file: str = CGROUP_FILE) -> bool:
     """Is this process in the server's own unit (a Shell call)? install-linux.sh's guard, here."""
     try:
@@ -136,6 +146,11 @@ def run(
     if inside_server_service(cgroup_file):
         log.error("updater: this run is inside remoteos-mcp.service, its upgrade would stop it — nothing done")
         return 1
+    try:
+        ro_window.close_leftover()  # on every run: an up-to-date box may never open one of its own
+    except OSError as exc:
+        log.error("updater: %s — no upgrade is started like this, the next run tries again", exc)
+        return 1
     ring = read_ring(config)
     try:
         releases = fetch()
@@ -157,15 +172,13 @@ def run(
         _record_attempts(state_path, tag, attempts + 1)
     except OSError as exc:
         log.error("updater: cannot record the attempt (%s) — not starting an upgrade that could repeat daily", exc)
+        _forget_attempt(state_path, tag, attempts)  # written, but the root did not go back to ro
         return 1
     try:
         log.info("updater: %s", start(tag))
     except Exception as exc:  # an unattended run: the log is the only reader
         log.error("updater: the upgrade to %s did not start: %s: %s", tag, type(exc).__name__, exc)
-        try:
-            _record_attempts(state_path, tag, attempts)  # nothing was stopped: not a try
-        except OSError as record_error:
-            log.warning("updater: cannot correct the attempt count (%s)", record_error)
+        _forget_attempt(state_path, tag, attempts)
         return 1
     return 0
 
