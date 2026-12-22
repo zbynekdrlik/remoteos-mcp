@@ -185,8 +185,8 @@
   - `fleet-down` stays ONE text (the one-per-kind ruling), lines grouped under an org header
     (Slovnormal, nlmedia, bez organizácie); `check` writes `org` into each status
     record, but only a box not told before is news (#189, below):
-    an org change alone is not. `_fit_grouped` cuts BOX lines only, never leaves a header
-    without a box, and the "… a ďalších N (Slovnormal 3, nlmedia 2)" line counts boxes per org.
+    an org change alone is not. The text is never cut:
+    a box counts as told once it is delivered, so it must be named (review of #189).
   - A known machine's org is changed ONLY by `set-org` (set_key / enroll refuse a different org;
     `set-org` warns about every project it would mix). `enroll` checks the named projects AND every
     project already holding the machine.
@@ -228,8 +228,8 @@
     per condition.
   - **U is only for what the owner must answer (#189, owner 22.12.2026; before it every kind was a U
     item):** `gateway-health`, `check-failed`, `enroll-pending`. `fleet_notice.py` reports the boxes per
-    KIND, never per box (owner ruling 2026-11-16), each kind ONE text (`fleet_notice.fit`: what does not
-    fit `CHUNK_LIMIT` becomes "… a ďalších N"): `fleet-down`, `fleet-no-admin`, `fleet-unchecked` to the
+    KIND, never per box (owner ruling 2026-11-16), each kind ONE text that names every box (only a U
+    item is cut to `CHUNK_LIMIT`, `fleet_notice.fit`): `fleet-down`, `fleet-no-admin`, `fleet-unchecked` to the
     live remoteos-mcp session (`session_notice.py`), `fleet-stale` to the log. A message costs that
     session a turn, so it names only NEWS: `fleet_told` in the status file holds the told boxes that are
     still in the kind, a box not in it goes out, and counts as told only after exit 0. Never into U instead.

@@ -54,7 +54,7 @@ from remoteos.gateway import owner_notice, unchecked
 from remoteos.gateway.messages import CHUNK_LIMIT, KEY_HINT, STATE_LABELS
 from remoteos.gateway.no_admin import ADMIN_HINT
 from remoteos.gateway.owner_notice import Notifier, Notify
-from remoteos.gateway.sleep_rule import parse_stamp
+from remoteos.gateway.sleep_rule import LOCAL_ZONE, parse_stamp
 
 logger = logging.getLogger("remoteos.gateway.fleet_notice")
 
@@ -130,8 +130,9 @@ class KindNotice:
 
 
 def fit(title: str, lines: list[str], tail: list[str], limit: int = CHUNK_LIMIT) -> str:
-    """ONE text of at most *limit* characters (a kind is one text, never split): the lines that
-    do not fit become "… a ďalších N"."""
+    """ONE text of at most *limit* characters for the footer U (one item, never split): the lines
+    that do not fit become "… a ďalších N". A report to the session or the log is never cut: a box
+    counts as told once it is delivered, so it must be named."""
     for keep in range(len(lines), -1, -1):
         more = [f"… a ďalších {len(lines) - keep}"] if keep < len(lines) else []
         text = "\n".join([title, *lines[:keep], *more, *tail])
@@ -157,39 +158,29 @@ def _down(machines: dict[str, dict], host: str) -> KindNotice | None:
         return None
     tail = [KEY_HINT] if any(machines[n]["state"] == "401" for n in names) else []
     title = f"MCP brána ({host}): nefunkčné stroje ({len(names)})"
-    return KindNotice(names, _fit_grouped(title, names, machines, tail))
+    return KindNotice(names, "\n".join([title, *_grouped(names, machines), *tail]))
 
 
 def _down_line(name: str, record: dict) -> str:
-    since = str(record.get("since") or "")[:16].replace("T", " ")
+    start = record.get("down_since") or record.get("since")
+    moment = parse_stamp(start)
+    since = f"{moment.astimezone(LOCAL_ZONE):%Y-%m-%d %H:%M}" if moment is not None else str(start or "?")[:16]
     line = f"• {name}: {STATE_LABELS.get(record['state'], record['state'])} (od {since})"
     if record["state"] != "unreachable":  # "All connection attempts failed" x17 says nothing
         line += " — " + str(record.get("detail") or "")[:_DETAIL_LIMIT]
     return line
 
 
-def _fit_grouped(title: str, names: list[str], machines: dict[str, dict], tail: list[str],
-                 limit: int = CHUNK_LIMIT) -> str:
-    """Like ``fit``, for lines grouped under an org header: only BOX lines are counted and cut, a
-    header is written only above a box it keeps, and the "… a ďalších N" line says which orgs the
-    hidden boxes belong to."""
-    for keep in range(len(names), -1, -1):
-        lines: list[str] = []
-        group = None
-        for name in names[:keep]:
-            if _org(machines[name]) != group:
-                group = _org(machines[name])
-                lines.append(f"{group}:")
-            lines.append(_down_line(name, machines[name]))
-        hidden = names[keep:]
-        if hidden:
-            counts = {label: sum(1 for n in hidden if _org(machines[n]) == label) for label in _GROUP_ORDER}
-            per_org = ", ".join(f"{label} {count}" for label, count in counts.items() if count)
-            lines.append(f"… a ďalších {len(hidden)} ({per_org})")
-        text = "\n".join([title, *lines, *tail])
-        if len(text) <= limit:
-            return text
-    return title[:limit]
+def _grouped(names: list[str], machines: dict[str, dict]) -> list[str]:
+    """The line of each box, with a header above the first one of each org."""
+    lines: list[str] = []
+    group = None
+    for name in names:
+        if _org(machines[name]) != group:
+            group = _org(machines[name])
+            lines.append(f"{group}:")
+        lines.append(_down_line(name, machines[name]))
+    return lines
 
 
 def _stale(machines: dict[str, dict], host: str) -> KindNotice | None:
@@ -202,7 +193,7 @@ def _stale(machines: dict[str, dict], host: str) -> KindNotice | None:
         for n in names
     ]
     title = f"MCP brána ({host}): stroje pozadu za stable {', '.join(tags)} ({len(names)})"
-    return KindNotice(names, fit(title, lines, []))
+    return KindNotice(names, "\n".join([title, *lines]))
 
 
 def _no_admin(machines: dict[str, dict], host: str) -> KindNotice | None:
@@ -211,7 +202,7 @@ def _no_admin(machines: dict[str, dict], host: str) -> KindNotice | None:
         return None
     lines = [f"• {n}: server nemá admin práva" for n in names]
     title = f"MCP brána ({host}): stroje bez admin práv ({len(names)})"
-    return KindNotice(names, fit(title, lines, [ADMIN_HINT]))
+    return KindNotice(names, "\n".join([title, *lines, ADMIN_HINT]))
 
 
 def pending_of(status: dict) -> list[list[str]]:
@@ -236,7 +227,7 @@ def _unchecked(entries: dict[str, dict], host: str) -> KindNotice | None:
     if not entries:
         return None
     lines = [unchecked.line(name, entry) for name, entry in entries.items()]
-    return KindNotice(list(entries), fit(unchecked.title(host), lines, [unchecked.HINT]))
+    return KindNotice(list(entries), "\n".join([unchecked.title(host), *lines, unchecked.HINT]))
 
 
 def build_kind(slug: str, status: dict, host: str, only: set[str] | None = None) -> KindNotice | None:

@@ -313,8 +313,8 @@ def machine_set_sleep(paths, name: str, value: str) -> None:
     """Say how machine NAME may be off. ``on`` (#118, a pokladna that closes at 18:00): `check`
     leaves it out of the fleet-down report while it is down, unless it has not been up at any
     moment since local midnight and it is 10:00 or later. ``occasional`` (#130, a notebook switched
-    on now and then): left out of the report however long it is down. ``off``: reported at
-    once. Its real state always stays in `check`'s output."""
+    on now and then): left out of the report however long it is down. ``off``: reported
+    at any hour, once it is down for 30 minutes. Its real state always stays in `check`'s output."""
     try:
         changed = set_sleep(paths.machines, name, value)
     except MachineSourceError as exc:

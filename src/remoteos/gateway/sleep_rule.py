@@ -60,7 +60,7 @@ def parse_stamp(value: object) -> _dt.datetime | None:
 
 
 def excused(record: dict, moment: _dt.datetime, *, occasional: bool = False) -> bool:
-    """Whether a may_sleep box's not-ok *record* stays out of the owner notice at *moment*: before
+    """Whether a may_sleep box's not-ok *record* stays out of the reports at *moment*: before
     10:00 local always, from 10:00 only if it was ok at some moment since local midnight. An
     *occasional* box (#130) is excused whenever it is unreachable (off); on but broken (401 /
     error) it follows the same after-hours rule."""

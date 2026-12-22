@@ -752,7 +752,7 @@ owner reconnected it. Now:
 | Give a machine a further name | `remoteos-gateway machine add-alias <machine> <alias>`; `machine remove-alias <machine> <alias>` takes it away. See "Further names" below. |
 | Set a machine's company | `remoteos-gateway machine set-org <nlmedia\|slovnormal> <machine> [<machine> ...]` (all or nothing; keys are never shown). |
 | A box switched off after hours (a pokladna) | `remoteos-gateway machine set-sleep <machine> on` (`off` undoes it). `check` then reports it only when it has not come up today, see "Boxes that sleep after hours" below. |
-| A box switched on only now and then (a notebook) | `remoteos-gateway machine set-sleep <machine> occasional` (`on` / `off` change it back). `check` then never puts it in the owner notice while it is off (unreachable), however long (a `401` or `error` is still reported, it means the box is on and broken); its real state stays in `check`'s output and the `fleet` server. |
+| A box switched on only now and then (a notebook) | `remoteos-gateway machine set-sleep <machine> occasional` (`on` / `off` change it back). `check` then never reports it while it is off (unreachable), however long (a `401` or `error` is still reported, it means the box is on and broken); its real state stays in `check`'s output and the `fleet` server. |
 | Add a project | One `[projects.<name>]` table in `projects.toml`, then `remoteos-gateway sync-configs`. |
 | See what would change | `remoteos-gateway sync-configs --dry-run` (every key and token masked). |
 | See the machines | `remoteos-gateway machine list` (keys masked, org and `sleep on/off/occasional` per machine, aliases, counts per org) and `~/.local/state/remoteos-gateway/machines-status.json`. |

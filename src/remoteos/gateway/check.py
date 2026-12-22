@@ -424,8 +424,8 @@ def _reopen_gateway(status: dict, previous: dict, notifier: Notify | None) -> No
     """The first run that can send per condition (#102) announces a down gateway once more if the
     older airuleset could not put it into U. ``status["owner_notices"]`` marks that this happened:
     later runs never re-send (a notice whose book entry could not be written must not go out every
-    10 minutes). The machine kinds need no such pass: a kind with no delivered fingerprint in the
-    status file is sent anyway (``fleet_notice.reconcile``)."""
+    10 minutes). The machine kinds need no such pass: a box not in
+    ``fleet_told`` is reported anyway (``fleet_notice.reconcile``)."""
     if previous.get("owner_notices") is True:  # kept through a run that had to send plain notices
         status["owner_notices"] = True
         return
