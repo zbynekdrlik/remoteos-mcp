@@ -393,7 +393,7 @@ def test_the_skill_says_what_the_newer_onedrive_leaves_and_how_it_is_removed_by_
     partly = step.split("**(b) Only partly removed", 1)[1].split("**(c)", 1)[0]
     order = [partly.index(word) for word in (
         "approves", "only these are left", "End the process", "Delete the tasks", "Delete the files",
-        "run `onedrive` again")]
+        "run `onedrive` again. Without a first snapshot")]
     assert order == sorted(order)
     assert "step 6e (b)" in source and "Unregister" not in source and "DeleteTask" not in source
 
