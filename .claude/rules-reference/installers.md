@@ -6,8 +6,8 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
 
 ## Generated parts (#71)
 
-- **`install-linux.sh` and `install.ps1` are generated: edit `installers/install-linux/*.sh` and
-  `installers/install-ps1/*.ps1`, run `python3 scripts/build_installers.py`, commit both.** The
+- **`install-linux.sh`, `install.ps1` and `uninstall.ps1` are generated: edit `installers/install-linux/*.sh`,
+  `installers/install-ps1/*.ps1` and `installers/uninstall-ps1/*.ps1`, run `python3 scripts/build_installers.py`, commit both.** The
   parts are concatenated byte for byte in file-name order; `tests/test_installer_generated.py`
   fails when a committed file differs. Line numbers in old tickets refer to the file before the
   split. The one-file budget applies per part now. `install.sh` is not split.
@@ -470,9 +470,9 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
     (`Disarm` in the splat), never before its rollback. A trap that cannot start is a `[!]`: the run's own
     rollback still stands. It runs as the desktop user, never SYSTEM: its pip runs a Python the user
     may own. Where that user is no administrator, pip may be refused: `rollback.log` says so.
-  - **uninstall.ps1** has the elevation gate before its first change, the console user's profile
-    (`Get-RemoteOSDesktopProfile`), and copies of `Test-RemoteOSLink` / `Remove-RemoteOSTree` (a test
-    keeps them equal). It stops the server through Win32_Process: 5.1's Get-Process has no CommandLine.
+  - **uninstall.ps1** is generated too: `installers/uninstall-ps1/` + the installer's `05-shared.ps1`
+    (desktop user, profile, link-safe delete). The elevation gate and the profile check come before
+    its first change. It stops the server through Win32_Process: 5.1's Get-Process has no CommandLine.
   - **Size:** `irm | iex` delivers ONE file; its source is split into parts since #71 (top of
     this file).
   - A native child's output goes through `Invoke-RemoteOSNative` (`2>&1`, each record as text,
@@ -528,8 +528,9 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
     the admin's profile while the task runs as the desktop user, and `/health` never answers (a real
     notebook, 10.12.2026). `$env:USERPROFILE` only when the desktop user IS the running user; no
     profile = `[X]`, exit 1, before any change (static order test + real-PowerShell tests with an
-    HKCU ProfileList of their own via `-ProfileListRoot`). `uninstall.ps1`'s
-    `Get-RemoteOSDesktopProfile` still guesses `<root>\<name>` with a fallback.
+    HKCU ProfileList of their own via `-ProfileListRoot`). `uninstall.ps1` does the same with the same
+    functions (`installers/install-ps1/05-shared.ps1`, built into both files): its old guess deleted the
+    running admin's folder. `tests_windows/test_uninstall_ps1.py` runs the whole script with fake commands.
   - `$startDirect` = interactive AND `$env:USERNAME -ieq $desktopUser`. Otherwise (SSH, session
     0, or elevated as ANOTHER account: a standard user typed an admin's password at UAC, so a
     direct start would run as that admin, pass the health check, and hide that the task's user

@@ -25,9 +25,17 @@ Remove-Item Env:REMOTEOS_ENROLL_SSH_KEY -ErrorAction SilentlyContinue
 # An older installer's PIP_CONSTRAINT URL would make the offline install reach the network (#64)
 Remove-Item Env:PIP_CONSTRAINT -ErrorAction SilentlyContinue
 
-# --- The auth key (#12): never on a command line, never printed ---------------------------------
-# Precedence: an explicit REMOTEOS_MCP_AUTH_KEY, the running start script's, config.json, remoteos.toml's
-# [server] auth_key, the old winremote config, else new. The server reads REMOTEOS_AUTH_KEY, never --auth-key.
+# --- Shared with uninstall.ps1 (#167): scripts/build_installers.py puts this part into both ---------
+
+function Get-RemoteOSDesktopUser([string[]]$Sessions) {
+    # The account signed in at the console, from the lines of `query user`; none = $null
+    foreach ($line in $Sessions) {
+        if ($line -match "console" -and $line -match "Active") {
+            return ($line.Trim() -split "\s+")[0].TrimStart(">")
+        }
+    }
+    return $null
+}
 
 function Get-RemoteOSAccount([string]$User) {
     # The account as a SID. The computer name comes first: where computer and user share a name
@@ -38,10 +46,6 @@ function Get-RemoteOSAccount([string]$User) {
         } catch { continue }
     }
     throw "the account $User does not exist on this box"
-}
-
-function Get-RemoteOSAccountName([string]$User) {
-    return (Get-RemoteOSAccount $User).Translate([System.Security.Principal.NTAccount]).Value
 }
 
 function Get-RemoteOSProfilePath([string]$User,
@@ -56,6 +60,34 @@ function Get-RemoteOSProfilePath([string]$User,
     $path = [Environment]::ExpandEnvironmentVariables([string]$entry.ProfileImagePath)
     if (-not (Test-Path -LiteralPath $path -PathType Container)) { return $null }
     return $path
+}
+
+function Test-RemoteOSLink([string]$Path) {
+    # Fail closed: a path that exists but cannot be read counts as a link
+    try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { return $false }
+    catch { return $true }
+    return [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+}
+
+function Remove-RemoteOSTree([string]$Path) {
+    # Never through a planted link (5.1's Remove-Item -Recurse enters a junction): a link goes alone, a
+    # directory entry by entry (.NET Framework's recursive Delete throws on a junction inside)
+    if (Test-RemoteOSLink $Path) { [System.IO.Directory]::Delete($Path); return }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    foreach ($entry in ([System.IO.DirectoryInfo]$Path).GetFileSystemInfos()) {
+        if ($entry -is [System.IO.DirectoryInfo]) { Remove-RemoteOSTree $entry.FullName }
+        else { $entry.Attributes = 'Normal'; $entry.Delete() }
+    }
+    [System.IO.Directory]::Delete($Path)
+}
+
+# --- The auth key (#12): never on a command line, never printed ---------------------------------
+# Precedence: an explicit REMOTEOS_MCP_AUTH_KEY, the running start script's, config.json, remoteos.toml's
+# [server] auth_key, the old winremote config, else new. The server reads REMOTEOS_AUTH_KEY, never --auth-key.
+
+function Get-RemoteOSAccountName([string]$User) {
+    return (Get-RemoteOSAccount $User).Translate([System.Security.Principal.NTAccount]).Value
 }
 
 function Test-RemoteOSKey([string]$Key) {
@@ -353,26 +385,6 @@ function Test-RemoteOSWheelhouseRootTrusted([string]$Root) {
         if (([int64]$rule.FileSystemRights -band $writeMask) -ne 0) { return $false }
     }
     return $true
-}
-
-function Test-RemoteOSLink([string]$Path) {
-    # Fail closed: a path that exists but cannot be read counts as a link
-    try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
-    catch [System.Management.Automation.ItemNotFoundException] { return $false }
-    catch { return $true }
-    return [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
-}
-
-function Remove-RemoteOSTree([string]$Path) {
-    # Never through a planted link (5.1's Remove-Item -Recurse enters a junction): a link goes alone, a
-    # directory entry by entry (.NET Framework's recursive Delete throws on a junction inside)
-    if (Test-RemoteOSLink $Path) { [System.IO.Directory]::Delete($Path); return }
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    foreach ($entry in ([System.IO.DirectoryInfo]$Path).GetFileSystemInfos()) {
-        if ($entry -is [System.IO.DirectoryInfo]) { Remove-RemoteOSTree $entry.FullName }
-        else { $entry.Attributes = 'Normal'; $entry.Delete() }
-    }
-    [System.IO.Directory]::Delete($Path)
 }
 
 function Protect-RemoteOSWheelhouseRoot([string]$Root, [string]$User) {
@@ -1115,12 +1127,7 @@ if (-not $installLock) {
 $desktopUser = $null
 try {
     $sessions = query user 2>&1
-    foreach ($line in $sessions) {
-        if ($line -match "console" -and $line -match "Active") {
-            $desktopUser = ($line.Trim() -split "\s+")[0].TrimStart(">")
-            break
-        }
-    }
+    $desktopUser = Get-RemoteOSDesktopUser @($sessions | ForEach-Object { "$_" })
 } catch {}
 if (-not $desktopUser) { $desktopUser = $env:USERNAME }
 

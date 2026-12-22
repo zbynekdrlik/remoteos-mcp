@@ -3,6 +3,7 @@ paths:
   - "install-linux.sh"
   - "install.sh"
   - "install.ps1"
+  - "uninstall.ps1"
   - "installers/**"
   - "scripts/build_installers.py"
   - "src/remoteos/selfupgrade.py"
@@ -20,6 +21,7 @@ paths:
   - "tests_windows/test_install_ps1_wheelhouse.py"
   - "tests_windows/test_install_ps1_upgrade_task.py"
   - "tests_windows/test_install_ps1_enroll.py"
+  - "tests_windows/test_uninstall_ps1.py"
   - "homeassistant/**"
   - "src/remoteos/ha_app.py"
   - "tests/test_ha_app.py"
@@ -140,8 +142,9 @@ The full text of this rule is in `.claude/rules-reference/installers.md`, which 
     the admin's profile while the task runs as the desktop user, and `/health` never answers (a real
     notebook, 10.12.2026). `$env:USERPROFILE` only when the desktop user IS the running user; no
     profile = `[X]`, exit 1, before any change (static order test + real-PowerShell tests with an
-    HKCU ProfileList of their own via `-ProfileListRoot`). `uninstall.ps1`'s
-    `Get-RemoteOSDesktopProfile` still guesses `<root>\<name>` with a fallback.
+    HKCU ProfileList of their own via `-ProfileListRoot`). `uninstall.ps1` does the same with the same
+    functions (`installers/install-ps1/05-shared.ps1`, built into both files): its old guess deleted the
+    running admin's folder. `tests_windows/test_uninstall_ps1.py` runs the whole script with fake commands.
   - `$startDirect` = interactive AND `$env:USERNAME -ieq $desktopUser`. Otherwise (SSH, session
     0, or elevated as ANOTHER account: a standard user typed an admin's password at UAC, so a
     direct start would run as that admin, pass the health check, and hide that the task's user
