@@ -247,6 +247,22 @@ class LinuxBox:
         assert self.state()["active"], self.state()
         Path(self.cfg()["records"]).unlink(missing_ok=True)
 
+    def link_straight_to_the_build(self) -> Path:
+        """The layout installers before #184 left: /opt/remoteos-mcp-venv -> the build, no
+        `current` in the store. Returns the build."""
+        build = self.venv_target()
+        self.venv_link.unlink()
+        self.venv_link.symlink_to(build)
+        (self.venv_store / "current").unlink(missing_ok=True)
+        return build
+
+    def reboot_with_link(self, target: str) -> None:
+        """A boot of a box whose root is an overlay (#184): the store persists, the root forgets
+        its writes, so /opt/remoteos-mcp-venv is again the link it was (`target`)."""
+        self.venv_link.unlink()
+        self.venv_link.symlink_to(target)
+        self.boot()
+
     def hang(self) -> None:
         """The running service stops answering (it stays active) until it is (re)started."""
         state_path = Path(self.cfg()["state"])
@@ -529,7 +545,10 @@ def write_config(box: LinuxBox, key: str) -> None:
 
 
 def builds(box: LinuxBox) -> list[Path]:
-    return sorted(box.venv_store.iterdir()) if box.venv_store.exists() else []
+    """What is in the store, but for a `current` link that leads to a build (#184). A dangling one
+    and any other link are listed: nothing may leave them there unnoticed."""
+    entries = sorted(box.venv_store.iterdir()) if box.venv_store.exists() else []
+    return [p for p in entries if not (p.name == "current" and p.is_symlink() and p.exists())]
 
 
 def restarted(box: LinuxBox) -> bool:
