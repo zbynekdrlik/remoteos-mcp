@@ -131,13 +131,14 @@ def test_a_signal_inside_a_window_closes_it(box, line):
 def test_a_writer_keeps_the_root_writable_and_the_run_fails_naming_it(box, tmp_path):
     """Another program writes to / while the window is open: no agent is started, and it is named."""
     writer = tmp_path / "writer.pid"
+    starts = (box.state()["starts"], box.state()["restarts"])
     box.inject_after('chmod 755 "$NEW_BUILD"', f"sleep 600 9>&- 5>/box/somebody-s.log & echo $! >{writer}")
     result = box.run()
     try:
         assert result.returncode == 1, output(result)
         assert NOT_RO in output(result)
         assert f"sleep[{writer.read_text().strip()}] writes to /box/somebody-s.log" in output(result)
-        assert ["restart", "remoteos-mcp"] not in box.calls("systemctl")[1:] or installed(box) == SOURCE_VERSION
+        assert (box.state()["starts"], box.state()["restarts"]) == starts
         assert installed(box) == SOURCE_VERSION and root_mode() == "rw"
         assert box.window_mark.exists()
     finally:

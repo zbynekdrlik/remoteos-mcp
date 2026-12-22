@@ -54,7 +54,7 @@ Config keys (JSON):
                      not the one the installer finds running)}
   hold_build    the started service is also a REAL process that maps a library of its build, as
                 the agent does (LinuxBox.agents_die ends it)
-  root          {"refuse_rw": bool, "refuse_ro": [n, ...] (the n-th `remount,ro` fails, busy),
+  root          {"refuse_rw": bool | [n, ...], "refuse_ro": [n, ...] (the n-th `remount,ro` fails, busy),
                  "lie": bool (`remount,ro` exits 0 and changes nothing)}
   uids          {"account": uid}
 
@@ -249,7 +249,11 @@ def mount(cfg: dict, args: list[str]) -> int:
     assert args in (["-o", "remount,rw", "/"], ["-o", "remount,ro", "/"]), args
     options, mode = cfg.get("root", {}), args[1].removeprefix("remount,")
     if mode == "rw":
-        if options.get("refuse_rw"):
+        opens = Path(cfg["root_mode"]).with_name("root.opens")
+        n = int(opens.read_text()) + 1 if opens.exists() else 1
+        opens.write_text(str(n))
+        refuse = options.get("refuse_rw", False)
+        if refuse is True or (refuse and n in refuse):
             print("mount: /: cannot remount /dev/sda2 read-write, is write-protected.", file=sys.stderr)
             return 32
         if root_mode(cfg) == "ro":
@@ -404,7 +408,7 @@ def systemctl(cfg: dict, args: list[str]) -> int:
                 state.update(active=False, service=None, failure=why)
                 print(f"Job for remoteos-mcp.service failed: {why}", file=sys.stderr)
                 rc = 1
-            elif cfg.get("service", {}).get("start_fails"):
+            elif overrides.get("start_fails") and overrides.get("only_version") in (None, service["version"]):
                 state.update(active=False, service=service, failure="the server exited")
             else:
                 state.update(active=True, service=service, failure="", hung=False,
