@@ -136,6 +136,51 @@ class TestABootThatForgetsTheLink:
         _assert_both_units_start(box, NEXT[1])
 
 
+    @pytest.mark.parametrize(
+        ("after", "code"),
+        [
+            ("swap_venv", "kill -KILL $$"),
+            ("disarm", "kill -TERM $$"),
+            ('mv -T "$path" "$aside"', "kill -KILL $$"),
+            ('ln -sfn "$target" "$link.tmp"', '[[ "$link" != "${path:-}" ]] || kill -KILL $$'),
+        ],
+        ids=["killed-after-the-switch", "ended-after-the-proof", "killed-between-the-renames", "killed-at-the-temp"],
+    )
+    def test_a_first_run_that_ended_early_and_a_second_one(self, tmp_path: Path, after: str, code: str) -> None:
+        """The second run finds the link switched already: the boot's name must outlive the first."""
+        box = _box_in(_direct_layout, tmp_path)
+        at_boot = os.readlink(box.venv_link)
+        box.add_source("main", *NEXT)
+        box.inject_after(after, code)
+        assert box.run().returncode != 0
+        box.uninject()
+
+        self._second_run_then_boot(box, at_boot)
+
+    def test_a_first_run_that_failed_its_proof_with_nothing_to_go_back_to(self, tmp_path: Path) -> None:
+        """The new files stay (stopped) for a re-run, and the re-run builds nothing."""
+        box = _box_in(_direct_layout, tmp_path)
+        at_boot = str(box.venv_store / "deleted-build.AAAAAA")
+        box.venv_link.unlink()
+        box.venv_link.symlink_to(at_boot)
+        box.add_source("main", *NEXT)
+        box.configure(service={"initialize_code": 500})
+        assert box.run().returncode != 0
+        box.configure(service={})
+
+        self._second_run_then_boot(box, at_boot)
+
+    def _second_run_then_boot(self, box: LinuxBox, at_boot: str) -> None:
+        result = box.run()
+        assert result.returncode == 0, output(result)
+        name = Path(at_boot).name
+        assert {p.name for p in box.venv_store.iterdir()} == {box.venv_target().name, "current", name}
+
+        box.reboot_with_link(at_boot)
+
+        _assert_both_units_start(box, NEXT[1])
+
+
 class TestTheLayout:
     def _assert_new_layout(self, box: LinuxBox) -> None:
         assert os.readlink(box.venv_link) == str(_current(box))

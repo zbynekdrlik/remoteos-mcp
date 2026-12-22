@@ -545,10 +545,11 @@ def write_config(box: LinuxBox, key: str) -> None:
 
 
 def builds(box: LinuxBox) -> list[Path]:
-    """What is in the store, but for a `current` link that leads to a build (#184). A dangling one
-    and any other link are listed: nothing may leave them there unnoticed."""
+    """What is in the store, but for a `current` link that leads to the build the units start
+    (#184). Any other link is listed: nothing may leave one there unnoticed."""
     entries = sorted(box.venv_store.iterdir()) if box.venv_store.exists() else []
-    return [p for p in entries if not (p.name == "current" and p.is_symlink() and p.exists())]
+    return [p for p in entries if not (p.name == "current" and p.is_symlink() and p.exists()
+                                   and p.resolve() == box.venv_target())]
 
 
 def restarted(box: LinuxBox) -> bool:
