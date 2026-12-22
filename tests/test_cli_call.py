@@ -425,7 +425,8 @@ def test_shell_timeout_goes_to_the_remote_command_and_a_timeout_is_a_tool_error_
         "remoteos-call: Command timed out after 1s and was stopped: the rest of the command did not run "
         "(work it had already handed to a service or a detached process may still be running). "
         "Pass a larger timeout (Shell has no upper limit). For work longer than a call can wait, "
-        "start it detached or with TaskCreate and check its result with a later call.\n"
+        'start it with TaskCreate(name="…", command="…", schedule="NOW") and read its result with '
+        'GetTaskStatus("run-…") in a later call.\n'
     )
 
 

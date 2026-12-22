@@ -149,7 +149,8 @@ def test_a_command_that_outlives_its_timeout_is_stopped_and_the_error_says_what_
         "Command timed out after 1s and was stopped: the rest of the command did not run "
         "(work it had already handed to a service or a detached process may still be running). "
         "Pass a larger timeout (Shell has no upper limit). For work longer than a call can wait, "
-        "start it detached or with TaskCreate and check its result with a later call."
+        'start it with TaskCreate(name="…", command="…", schedule="NOW") and read its result with '
+        'GetTaskStatus("run-…") in a later call.'
     )
     assert before.exists()
     assert not after.exists()  # the part after the timeout really never ran
@@ -172,7 +173,7 @@ def test_the_description_states_the_default_the_missing_maximum_and_taskcreate()
     assert "default 120" in timeout_arg
     assert "no upper limit" in timeout_arg
     assert "TaskCreate" in timeout_arg
-    assert "detached" in timeout_arg  # review round 1: TaskCreate has no real run-once mode yet
+    assert 'schedule="NOW"' in timeout_arg  # the exact call (#127)
 
 
 def test_the_cli_default_is_the_tools_default():
