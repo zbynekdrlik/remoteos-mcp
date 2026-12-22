@@ -30,16 +30,15 @@ Remove-Item Env:PIP_CONSTRAINT -ErrorAction SilentlyContinue
 function Get-RemoteOSDesktopUser([string[]]$Sessions) {
     # The account signed in at the console, from the lines of `query user`; none = $null
     foreach ($line in $Sessions) {
-        if ($line -match "console" -and $line -match "Active") {
-            return ($line.Trim() -split "\s+")[0].TrimStart(">")
-        }
+        # The name comes first and may hold spaces; `>` marks the session of this run
+        if ($line -match '^[\s>]*(\S.*?)\s+console\s+\d+\s+Active\b') { return $Matches[1] }
     }
     return $null
 }
 
 function Get-RemoteOSAccount([string]$User) {
-    # The account as a SID. The computer name comes first: where computer and user share a name
-    # (ABLETON-FOH), the bare name does not translate. A domain user only resolves bare.
+    # The account as a SID. The computer name comes first: where computer and user share a name,
+    # the bare name does not translate. A domain user only resolves bare.
     foreach ($name in @("$env:COMPUTERNAME\$User", $User)) {
         try {
             return (New-Object System.Security.Principal.NTAccount($name)).Translate([System.Security.Principal.SecurityIdentifier])

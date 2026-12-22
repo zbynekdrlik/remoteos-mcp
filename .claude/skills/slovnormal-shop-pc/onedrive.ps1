@@ -84,13 +84,12 @@ function Get-NewerPrograms {
 }
 
 function Get-UpdateTasks {
-    # A newer build can leave these two. One that ends with another account's SID is not this user's
+    # A newer build can leave these two. Their names end with the account's SID
     try { $all = @(Get-OneDriveTasks) } catch { throw 'the scheduled tasks could not be read' }
     foreach ($one in $all) {
         if ($one.name -notmatch '^(OneDrive (Reporting|Standalone Update))\b') { continue }
         $label = "the task $($Matches[1])"
-        if ($one.name -match '-(S-1-[0-9-]+)\z' -and $Matches[1] -ne $me) { continue }
-        $label
+        if ($one.name -notmatch '-(S-1-[0-9-]+)\z') { "$label (account unknown)" } elseif ($Matches[1] -eq $me) { $label }
     }
 }
 
@@ -148,10 +147,9 @@ function Get-EntryCount([string]$Path, [int]$Limit) {
 }
 
 function Get-OneDriveSetup {
-    # -> this user's uninstaller, only when the whole command is one of two forms (/removeonedrive: newer builds).
-    # Nobody knows what another one would remove.
+    # -> this user's uninstaller, only when the whole command is one of two forms (/removeonedrive: newer builds)
     $command = Get-RegValue $entryKey 'UninstallString'
-    if (-not $command.exists) { throw "its uninstall entry is missing, but this is left: $($left -join ', '). $byHand" }
+    if (-not $command.exists) { throw "its uninstall command is missing, but this is left: $($left -join ', '). $byHand" }
     $base = [regex]::Escape((Get-ProgramFolder) + '\')
     $pattern = '^("?)((?i:' + $base + ')[0-9]+(\.[0-9]+)+\\(?i:OneDriveSetup\.exe))\1 +(?<arguments>/uninstall( +/removeonedrive)?) *\z'
     if ($command.kind -ne 'String' -or $command.value -cnotmatch $pattern) {

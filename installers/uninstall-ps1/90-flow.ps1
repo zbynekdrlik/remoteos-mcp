@@ -15,9 +15,18 @@ if (-not $isAdmin) {
     Exit-RemoteOSUninstaller
 }
 
-# --- The desktop user's profile (#167), found as the installer finds it: never guessed from the name, never the running admin's ---
+# --- The desktop user's profile (#167), as the installer finds it: never guessed from the name, never the running admin's ---
 $desktopUser = Get-RemoteOSDesktopUser @(query user 2>&1 | ForEach-Object { "$_" })
-if (-not $desktopUser) { $desktopUser = $env:USERNAME }
+if (-not $desktopUser) {
+    # Nobody at the console, or a Windows whose `query user` is missing or not in English: the server's task names its account
+    $desktopUser = (Get-ScheduledTask -TaskName "RemoteOSMCP" -TaskPath "\" -ErrorAction SilentlyContinue).Principal.UserId
+}
+if (-not $desktopUser) {
+    Write-Host "  [X] Nobody is signed in at the console and no RemoteOSMCP task names an account, so the desktop user is unknown" -ForegroundColor Red
+    Write-Host "      -- nothing was changed on this box" -ForegroundColor Red
+    Write-Host "      Sign in at the PC as the user the server ran for, and run the uninstaller there." -ForegroundColor Yellow
+    Exit-RemoteOSUninstaller
+}
 if ($env:USERNAME -ieq $desktopUser) {
     $desktopProfile = $env:USERPROFILE
 } else {

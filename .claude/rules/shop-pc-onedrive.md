@@ -53,12 +53,12 @@ The common rules are in `shop-pc-scripts.md`.
   spaces at the end, and `/uninstall  /removeonedrive` (per-user build 26.213, 10.12.2026). Nothing else may follow: the
   step runs elevated, and an unknown switch could delete the user's files. The script starts the file itself with the
   registered arguments, never the command text. No official source for `/removeonedrive` was looked up: the folder count is the
-  only check of it. A missing entry has its own text, because nobody changed a command there.
+  only check of it. A missing command has its own text, because nobody changed one there.
 - **A newer build's leftovers count (`Get-NewerPrograms`, `Get-UpdateTasks`), and the script never removes them.** Seen on
   that build: `OneDrive.Sync.Service.exe` still running, `OneDriveStandaloneUpdater.exe`, the tasks `Reporting` and
   `Standalone Update`. So the first run there ends with FAILED, the person follows (b), and the next run gives the OK. A
-  task belongs to another account only when its name ends with that account's SID; the per-machine updater task is
-  not this user's. The tasks come from the reader in `settings-lib.ps1`; its error text is replaced, because it can
+  task belongs to another account only when its name ends with that account's SID; one without a SID counts, as
+  `(account unknown)`; the per-machine updater task is not this user's. The tasks come from the reader in `settings-lib.ps1`; its error text is replaced, because it can
   hold more than our own words.
 - **The lock covers only the setup file.** `FileShare.Read` keeps it unchanged from the signature check until the start.
   Other files in its folder, such as DLLs that it loads, are neither locked nor checked: a program of the same user

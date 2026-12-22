@@ -82,14 +82,14 @@ The full text of this rule is in `.claude/rules-reference/installers.md`, which 
   - 394: Download first, install offline, roll back (#64).
   - 488: **The `shell` CI job** runs `shellcheck install-linux.sh install.sh uninstall*.sh` and the macOS installer tests under the `bash:3.2`…
   - 491: The elevation gate (#57) is the first thing after the banner, before any change
-- 546: Enrollment (#26): `REMOTEOS_ENROLL`, `REMOTEOS_ENROLL_SSH_KEY`
-- 572: Tests
-  - 574: **Linux:** `tests/linux_installer_harness.py` (`linux_box`) + `tests/fake_linux_tools.py`. - The venvs are REAL (`python -m venv…
-  - 589: **macOS:** `tests/test_installer_macos_key.py` and the block's `tests/test_installer_preflight_rollback.py` (fake_pip, two site dirs…
-  - 592: **Windows:** `tests_windows/test_install_ps1_key.py` loads install.ps1's own functions (AST, `FunctionDefinitionAst`, dot-sourced in a…
-  - 597: **Windows ACL tests (#64):** `FileSystemAccessRule` refuses a mask above FullControl (a GENERIC_WRITE ACE cannot be built through it, and…
-  - 602: Static checks find the first code line
-  - 606: A Linux box too old for `SelfUpgrade` (before dev39) upgrades over MCP too, no SSH.
+- 547: Enrollment (#26): `REMOTEOS_ENROLL`, `REMOTEOS_ENROLL_SSH_KEY`
+- 573: Tests
+  - 575: **Linux:** `tests/linux_installer_harness.py` (`linux_box`) + `tests/fake_linux_tools.py`. - The venvs are REAL (`python -m venv…
+  - 590: **macOS:** `tests/test_installer_macos_key.py` and the block's `tests/test_installer_preflight_rollback.py` (fake_pip, two site dirs…
+  - 593: **Windows:** `tests_windows/test_install_ps1_key.py` loads install.ps1's own functions (AST, `FunctionDefinitionAst`, dot-sourced in a…
+  - 598: **Windows ACL tests (#64):** `FileSystemAccessRule` refuses a mask above FullControl (a GENERIC_WRITE ACE cannot be built through it, and…
+  - 603: Static checks find the first code line
+  - 607: A Linux box too old for `SelfUpgrade` (before dev39) upgrades over MCP too, no SSH.
 
 <!-- rules-split abfef8f6 600ce467 28edfec8 9ce6bc9e b6dd0e19 eca6d7c3 6be86df8 8f4eda62 d26c8511 4740fb8b 0347d265 c2ba360c 31313865 4aca6eed 6a261ce9 b9011b13 8b1a2bca d380e734 0cb9badc 4f802f63 400735c5 6280217a d13ba594 -->
 
@@ -144,7 +144,8 @@ The full text of this rule is in `.claude/rules-reference/installers.md`, which 
     profile = `[X]`, exit 1, before any change (static order test + real-PowerShell tests with an
     HKCU ProfileList of their own via `-ProfileListRoot`). `uninstall.ps1` does the same with the same
     functions (`installers/install-ps1/05-shared.ps1`, built into both files): its old guess deleted the
-    running admin's folder. `tests_windows/test_uninstall_ps1.py` runs the whole script with fake commands.
+    running admin's folder. With nobody at the console it takes the account of the `RemoteOSMCP` task, or stops;
+    only the installer still takes the running user then. `tests_windows/test_uninstall_ps1.py` runs it whole.
   - `$startDirect` = interactive AND `$env:USERNAME -ieq $desktopUser`. Otherwise (SSH, session
     0, or elevated as ANOTHER account: a standard user typed an admin's password at UAC, so a
     direct start would run as that admin, pass the health check, and hide that the task's user

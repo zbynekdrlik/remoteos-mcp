@@ -10,16 +10,15 @@ $ErrorActionPreference = "SilentlyContinue"
 function Get-RemoteOSDesktopUser([string[]]$Sessions) {
     # The account signed in at the console, from the lines of `query user`; none = $null
     foreach ($line in $Sessions) {
-        if ($line -match "console" -and $line -match "Active") {
-            return ($line.Trim() -split "\s+")[0].TrimStart(">")
-        }
+        # The name comes first and may hold spaces; `>` marks the session of this run
+        if ($line -match '^[\s>]*(\S.*?)\s+console\s+\d+\s+Active\b') { return $Matches[1] }
     }
     return $null
 }
 
 function Get-RemoteOSAccount([string]$User) {
-    # The account as a SID. The computer name comes first: where computer and user share a name
-    # (ABLETON-FOH), the bare name does not translate. A domain user only resolves bare.
+    # The account as a SID. The computer name comes first: where computer and user share a name,
+    # the bare name does not translate. A domain user only resolves bare.
     foreach ($name in @("$env:COMPUTERNAME\$User", $User)) {
         try {
             return (New-Object System.Security.Principal.NTAccount($name)).Translate([System.Security.Principal.SecurityIdentifier])
@@ -79,9 +78,18 @@ if (-not $isAdmin) {
     Exit-RemoteOSUninstaller
 }
 
-# --- The desktop user's profile (#167), found as the installer finds it: never guessed from the name, never the running admin's ---
+# --- The desktop user's profile (#167), as the installer finds it: never guessed from the name, never the running admin's ---
 $desktopUser = Get-RemoteOSDesktopUser @(query user 2>&1 | ForEach-Object { "$_" })
-if (-not $desktopUser) { $desktopUser = $env:USERNAME }
+if (-not $desktopUser) {
+    # Nobody at the console, or a Windows whose `query user` is missing or not in English: the server's task names its account
+    $desktopUser = (Get-ScheduledTask -TaskName "RemoteOSMCP" -TaskPath "\" -ErrorAction SilentlyContinue).Principal.UserId
+}
+if (-not $desktopUser) {
+    Write-Host "  [X] Nobody is signed in at the console and no RemoteOSMCP task names an account, so the desktop user is unknown" -ForegroundColor Red
+    Write-Host "      -- nothing was changed on this box" -ForegroundColor Red
+    Write-Host "      Sign in at the PC as the user the server ran for, and run the uninstaller there." -ForegroundColor Yellow
+    Exit-RemoteOSUninstaller
+}
 if ($env:USERNAME -ieq $desktopUser) {
     $desktopProfile = $env:USERPROFILE
 } else {

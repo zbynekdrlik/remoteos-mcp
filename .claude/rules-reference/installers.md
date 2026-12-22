@@ -530,7 +530,8 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
     profile = `[X]`, exit 1, before any change (static order test + real-PowerShell tests with an
     HKCU ProfileList of their own via `-ProfileListRoot`). `uninstall.ps1` does the same with the same
     functions (`installers/install-ps1/05-shared.ps1`, built into both files): its old guess deleted the
-    running admin's folder. `tests_windows/test_uninstall_ps1.py` runs the whole script with fake commands.
+    running admin's folder. With nobody at the console it takes the account of the `RemoteOSMCP` task, or stops;
+    only the installer still takes the running user then. `tests_windows/test_uninstall_ps1.py` runs it whole.
   - `$startDirect` = interactive AND `$env:USERNAME -ieq $desktopUser`. Otherwise (SSH, session
     0, or elevated as ANOTHER account: a standard user typed an admin's password at UAC, so a
     direct start would run as that admin, pass the health check, and hide that the task's user
