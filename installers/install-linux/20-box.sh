@@ -146,3 +146,19 @@ check_inputs() {
         || fail "REMOTEOS_MCP_RING must be stable or canary — nothing was changed on this box"
 }
 
+# Set WORK_DIR: in the caller's TMPDIR, else in the first of WORK_ROOTS with room for the wheels.
+# A camera box's /tmp is a 100 MB tmpfs, its /var/cache has 512 MB (#174).
+make_work_dir() {
+    local root free
+    if [[ -n "${TMPDIR:-}" ]]; then
+        WORK_DIR=$(mktemp -d) || fail "TMPDIR (${TMPDIR}) is not writable — nothing was changed on this box"
+        return 0
+    fi
+    for root in "${WORK_ROOTS[@]}"; do
+        [[ -d "$root" && -w "$root" ]] || continue
+        free=$(df -Pm "$root" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
+        [[ "$free" =~ ^[0-9]+$ && "$free" -ge "$WORK_MB" ]] || continue
+        WORK_DIR=$(mktemp -d -p "$root") && return 0
+    done
+    fail "no temporary directory with ${WORK_MB} MB free (${WORK_ROOTS[*]}; TMPDIR names another one) — nothing was changed on this box"
+}

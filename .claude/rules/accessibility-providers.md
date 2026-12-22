@@ -6,6 +6,7 @@ paths:
   - "src/remoteos/platform/linux/windows.py"
   - "tests/test_atspi_tree.py"
   - "tests/test_mac_ax.py"
+  - "tests_macos/**"
 ---
 
 # Element trees on macOS and Linux (#37, #38) — gotchas
@@ -56,10 +57,11 @@ paths:
   and APIDisabled; `None` means only that the attribute is not there. In a walk it costs that part
   and the reply says so (`_walk`); a window that gives nothing is the error.
 - **AX never reads `AXValue`:** a field can be a password. `name` = AXTitle, AXDescription, AXPlaceholderValue.
-- **`AXValueGetValue`'s return:** the wheel's docstring says `value`, older code unpacked a pair, so
-  `_axvalue` takes both. Check it on the first live run on a Mac.
-- **A macOS text role with a non-settable AXValue is refused as read-only.** Terminal's AXTextArea may
-  still take keys. Check it on the first live run: a false refusal beats keys typed into nothing.
+- **`tests_macos/` runs against the real API** (CI job `macos-desktop`): GitHub's macOS runner has the GUI
+  session and the Accessibility permission. `window_app.py` is an AppKit window; its Save button writes the
+  field to a file. Proven there: roles, bounds, AXPress, AXValue, mouse and typed diacritics, refusals.
+- **A macOS text role with a non-settable AXValue is refused as read-only** (real for an NSTextView). Terminal's
+  AXTextArea may still take keys, not tried: a false refusal beats keys typed into nothing.
 - **`HIServices` is not in Quartz:** `pyobjc-framework-ApplicationServices` (a darwin pin, it brings
   CoreText) has it, and it is imported at call time. Its constants are written as numbers, from `AXError.h`.
 - **`AXIsProcessTrusted` shares a pane with posting events and is another check**: `"accessibility"`.
@@ -75,5 +77,4 @@ paths:
   to focus + keys). All passed. wmctrl was absent there, so a shim over xdotool stood in for it.
 - **Live (supervisor, after deploy):** strih-pp or stream-pp: `ElementTree` of a GTK app, and of a Qt
   app; `ClickElement` a button and see its effect; `TypeElement` a field and read it back; `Move(drag=True,
-  duration=1)` in a drawing app draws a line, not a dot. On a Mac when one is up: `ElementTree` on
-  TextEdit, the same two actions, and the refusal text with the permission off.
+  duration=1)` in a drawing app draws a line, not a dot.
