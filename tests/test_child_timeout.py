@@ -90,7 +90,8 @@ def test_a_timed_out_shell_command_is_an_error_and_its_children_are_killed(grand
         "Command timed out after 2s and was stopped: the rest of the command did not run "
         "(work it had already handed to a service or a detached process may still be running). "
         "Pass a larger timeout (Shell has no upper limit). For work longer than a call can wait, "
-        "start it detached or with TaskCreate and check its result with a later call."
+        'start it with TaskCreate(name="…", command="…", schedule="NOW") and read its result with '
+        'GetTaskStatus("run-…") in a later call.'
     )
     assert time.monotonic() - started < 15
     assert _gone_within(int(grandchild_pid_file.read_text()), 5), "the grandchild survived the timeout"

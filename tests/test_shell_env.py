@@ -623,7 +623,8 @@ def test_a_plain_background_program_dies_with_the_shell_call(tree, tmp_path):
         "Command timed out after 2s and was stopped: the rest of the command did not run "
         "(work it had already handed to a service or a detached process may still be running). "
         "Pass a larger timeout (Shell has no upper limit). For work longer than a call can wait, "
-        "start it detached or with TaskCreate and check its result with a later call."
+        'start it with TaskCreate(name="…", command="…", schedule="NOW") and read its result with '
+        'GetTaskStatus("run-…") in a later call.'
     )
     pid = _pid_written_to(pidfile)
     try:

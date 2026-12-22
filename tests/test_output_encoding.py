@@ -605,7 +605,13 @@ def test_windows_launch_app_runs_powershell_under_the_trampoline(win_session, wi
     assert mod.launch_app("notepad", "C:\\Users\\Žltý kôň.txt") == "Launched notepad"
     [argv] = calls
     # #39: the name and the arguments are single-quoted literals, never expandable strings
-    assert_runs_powershell(argv, windows_python, "Start-Process 'notepad' -ArgumentList 'C:\\Users\\Žltý kôň.txt'")
+    assert_runs_powershell(
+        argv,
+        windows_python,
+        # #122: Normal first, so the application does not inherit the server's BelowNormal
+        "(Get-Process -Id $PID).PriorityClass = 'Normal'; "
+        "Start-Process 'notepad' -ArgumentList 'C:\\Users\\Žltý kôň.txt'",
+    )
 
 
 def test_windows_notification_runs_powershell_under_the_trampoline(win_session, windows_python, monkeypatch):

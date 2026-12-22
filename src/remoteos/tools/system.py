@@ -152,13 +152,21 @@ def TaskList(filter: str = "") -> str:
 )
 @reports_errors
 def TaskCreate(name: str, command: str, schedule: str) -> str:
-    """Create a scheduled task.
+    """Create a scheduled task, or run one long job now (schedule="NOW").
+
+    NOW is for work longer than a Shell call can wait (an installer, a driver, a big copy): the
+    command runs once, at once, in the same shell as the Shell tool, but outside this server, so a
+    restart or an upgrade of the server does not end it. The reply names its id, ``run-…``; read the
+    state, exit code and output with GetTaskStatus("run-…"). No scheduled task stays behind; the
+    result is kept for at least 7 days. On Linux it needs systemd.
 
     Args:
-        name: Task name.
+        name: Task name. For NOW only a label in the status.
         command: Command to execute.
-        schedule: Schedule type (ONCE, DAILY, WEEKLY, MONTHLY, ONSTART, ONLOGON, ONIDLE).
+        schedule: NOW, or a schedule type (ONCE, DAILY, WEEKLY, MONTHLY, ONSTART, ONLOGON, ONIDLE).
     """
+    if schedule.strip().upper() == "NOW":
+        return get_services().run_once(name, command)
     return get_services().task_create(name, command, schedule)
 
 

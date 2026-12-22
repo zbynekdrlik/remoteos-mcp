@@ -57,6 +57,9 @@ def App(
 ) -> str:
     """Launch, switch to, or resize an application.
 
+    On Windows a launched application runs at Normal priority; one started from Shell gets
+    Shell's BelowNormal.
+
     Args:
         action: 'launch', 'switch', or 'resize'.
         name: Application name or path (for launch/switch).
