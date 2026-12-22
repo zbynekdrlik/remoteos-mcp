@@ -14,13 +14,15 @@ end-to-end check test probes real loopback HTTP servers (``FakeFleetMachine``).
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import json
 
 import pytest
 from click.testing import CliRunner
-from fleet_harness import FakeFleetMachine, closed_port_url, footer_u, install_fake_airuleset
+from fleet_harness import FakeFleetMachine, closed_port_url, install_fake_airuleset, session_texts
 from test_gateway_sync import ME, Fleet
 
+from remoteos.gateway import check as check_module
 from remoteos.gateway import cli as gateway_cli
 from remoteos.gateway.registry import RegistryError, load_registry
 
@@ -312,7 +314,7 @@ def test_a_rename_dry_run_writes_nothing(fleet):
 # -- end to end: remove, then check ---------------------------------------------------------------
 
 
-def test_after_remove_check_forgets_the_box_in_the_status_and_the_fleet_down_item(fleet, monkeypatch):
+def test_after_remove_check_forgets_the_box_in_the_status_and_the_told_boxes(fleet, monkeypatch):
     project_dir = fleet.tmp / "devel" / "remoteos-mcp"
     (project_dir / ".git").mkdir(parents=True)
     script, _ = install_fake_airuleset(fleet.tmp / "airuleset", monkeypatch)
@@ -336,17 +338,21 @@ def test_after_remove_check_forgets_the_box_in_the_status_and_the_fleet_down_ite
 
     with FakeFleetMachine(healthz=True) as gateway:
         assert check(gateway).exit_code == 0
-        [down] = [body for key, body in footer_u(script.parent).items() if key.endswith("|fleet-down")]
+        later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=30)  # down long enough for a report
+        monkeypatch.setattr(check_module, "utc_now", lambda: later)
+        assert check(gateway).exit_code == 0
+        [down] = session_texts(script.parent)
         assert "linux-cam2" in down
 
         assert machine(fleet, "remove", "linux-cam2").exit_code == 0
         result = check(gateway)
 
     assert result.exit_code == 0, result.output
-    machines = json.loads(status.read_text(encoding="utf-8"))["machines"]
-    assert "linux-cam2" not in machines and "linux-cam1" in machines
-    [down] = [body for key, body in footer_u(script.parent).items() if key.endswith("|fleet-down")]
-    assert "linux-cam2" not in down and "linux-cam1" in down
+    written = json.loads(status.read_text(encoding="utf-8"))
+    assert "linux-cam2" not in written["machines"] and "linux-cam1" in written["machines"]
+    told = written["fleet_told"]["fleet-down"]
+    assert "linux-cam2" not in told and "linux-cam1" in told
+    assert len(session_texts(script.parent)) == 1  # without a word
 
 
 # -- the manifest text edit -------------------------------------------------------------------------

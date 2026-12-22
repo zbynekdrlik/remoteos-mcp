@@ -183,10 +183,10 @@
     machine; `enroll` / `enroll-finish` take `--org` and refuse a project holding another org's
     machines in `_check_request`, before any box or vault is touched.
   - `fleet-down` stays ONE text (the one-per-kind ruling), lines grouped under an org header
-    (Slovnormal, nlmedia, bez organizácie); `check` writes `org` into each status record and the
-    fingerprint is `[name, state, org-or-""]`, but only a changed BOX SET re-sends (#109, below): an
-    org change alone, or the fingerprint format change of an upgrade, is stored silently. `_fit_grouped` cuts BOX lines only, never leaves a header
-    without a box, and the "… a ďalších N (Slovnormal 3, nlmedia 2)" line counts boxes per org.
+    (Slovnormal, nlmedia, bez organizácie); `check` writes `org` into each status
+    record, but only a box not told before is news (#189, below):
+    an org change alone is not. The text is never cut:
+    a box counts as told once it is delivered, so it must be named (review of #189).
   - A known machine's org is changed ONLY by `set-org` (set_key / enroll refuse a different org;
     `set-org` warns about every project it would mix). `enroll` checks the named projects AND every
     project already holding the machine.
@@ -226,28 +226,28 @@
     `$HOME`. Never send `--owner-notice` otherwise: airuleset exits 2 (unknown flag) or 1 (bad
     `--cwd`), and the notice would be retried forever. A plain callable notifier (tests) is never
     per condition.
-  - **ONE U item per condition KIND, never per box** (owner ruling 2026-11-16, after 17 unreachable
-    boxes became 17 `state-<box>` items): `fleet_notice.py` builds `fleet-down` (every box not ok,
-    with its state), `fleet-stale` (drift) and `fleet-no-admin` from the FINAL status, each ONE text
-    (`fleet_notice.fit`: what does not fit `CHUNK_LIMIT` becomes "… a ďalších N"; an unreachable
-    box's boilerplate detail is left out so ~20 boxes fit). A FINGERPRINT per kind (down: name +
-    state; stale: name + version + stable tag; no-admin: names) is kept in the status file
-    `fleet_notices` once delivered: a different BOX SET re-sends the same slug (replaces; see the
-    #109 bullet below), an undelivered send keeps the old one (retried). A text must hold nothing the fingerprint does not
-    (no day count: "pozadu od <date>"), or the unchanged U item goes stale. An empty kind is
-    cleared by `_settle` from the book; one in U but NOT in the book (its book write failed) by
-    `fleet_notice.clear_unbooked` before the status write (a failed clear stays `[]` = owed, retried).
-    Each kind is built on its own in `reconcile`: one that raises never blocks the others. In per-kind mode
-    `check` sends no per-box message for a box going down (`fleet-down` marks it notified), and
+  - **U is only for what the owner must answer (#189, owner 22.12.2026; before it every kind was a U
+    item):** `gateway-health`, `check-failed`, `enroll-pending`. `fleet_notice.py` reports the boxes per
+    KIND, never per box (owner ruling 2026-11-16), each kind ONE text that names every box (only a U
+    item is cut to `CHUNK_LIMIT`, `fleet_notice.fit`): `fleet-down`, `fleet-no-admin`, `fleet-unchecked` to the
+    live remoteos-mcp session (`session_notice.py`), `fleet-stale` to the log. A message costs that
+    session a turn, so it names only NEWS: `fleet_told` in the status file holds the told boxes that are
+    still in the kind, a box not in it goes out, and counts as told only after exit 0. Never into U instead.
+  - **`fleet-down` waits 30 minutes (`DOWN_FOR`) from `down_since`, not `since`:** `since` starts again
+    when the state changes (unreachable -> error), so a box that alternates would never be reported.
+    An unreadable or future start is told at once. A skipped box stays told, and is never news.
+  - **Two lists, two meanings:** `fleet_notices` = what is in U (only `enroll-pending`, compared by
+    `_box_set`; `[]` = an owed clear), `fleet_told` = what the session was told. `told_before` fills the
+    second from the first once, for a status file from before #189. An item in U is cleared by `_settle`
+    from the book, one the book lost by `clear_unbooked` before the status write.
+    Each kind is reported on its own in `reconcile`: one that raises never blocks the others. In per-kind
+    mode `check` sends nothing for a single box, a box back to ok included (a log line), and
     `drift.update` / `no_admin.update` run with `announce=False`.
-  - **Only a changed BOX SET re-sends a kind (#109, owner 2026-11-17):** `reconcile` compares
-    `_box_set(delivered fingerprint)` (item[0] of each item, any format) with `notice.names`. The
-    same set with another state / version / org, or an older fingerprint format after an upgrade,
-    stores the new fingerprint silently: an acknowledged item never comes back for the same boxes.
-    `[]` (an owed clear) or a hand-edited value has no box set and is sent again. Accepted cost:
-    the U text keeps its old per-box detail while the set holds.
-  - `gateway-health`, `check-failed` stay their own slugs (`owner_notice.slug`; an upper-case or too long name
-    gets a sha1 tail). A change TO `ok` goes out plain: it is news, not an open condition. The
+  - **Tests:** a box is down for a report only in a second run 30 minutes later (move `check.utc_now`).
+    The fake `peer_channel.py` is written next to the fake `airuleset.py`; `session_texts` reads what the
+    session took. `check` finds the real one next to `--airuleset`, so a test never passes the real path.
+  - `gateway-health`, `check-failed` are their own slugs (`owner_notice.slug`; an upper-case or too long name
+    gets a sha1 tail). The gateway back to `ok` goes out plain: news, not an open condition. The
     recovery title ("opäť beží") goes out plain too.
   - Migration: an old per-box slug (`state-`/`stale-`/`no-admin-<box>`) left in the book is never
     in `open_notices`, so `settle` clears it once and removes it (clearing a slug U no longer
@@ -302,12 +302,12 @@
     `may_sleep: true` on a flagged one, `asleep: true` while EXCUSED. Excused = not ok AND (local time <
     10:00 OR `last_ok` >= local midnight). Local = `ZoneInfo("Europe/Bratislava")`; midnight from the
     LOCAL date (`datetime.combine`), never UTC date or now-24h (DST days are tested).
-  - `fleet_notice._is_down` skips `asleep is True`, so `fleet-down` and `open_in` drop the box; the
+  - `fleet_notice._is_down` skips `asleep is True`, so `fleet-down` drops the box; the
     plain path drops it from `pending` (its `notified` stays false, so it goes out the run it stops
     being excused). The state itself is never changed: `check` output shows `asleep (may_sleep)`.
   - Wake-up after an excused night (previous record `asleep` and not `notified`) is marked notified:
-    not news, keyed on the PREVIOUS record so it holds after `set-sleep off` too. A box reported at
-    10:00 announces its recovery normally. A box that stays dead leaves `fleet-down` at midnight and is
+    not news, keyed on the PREVIOUS record so it holds after `set-sleep off` too. With the
+    owner notices no recovery is ever sent (#189). A box that stays dead leaves `fleet-down` at midnight and is
     re-sent at 10:00 (the rule is per local day; the owner's wording, a known daily churn).
   - Tests inject the clock: `run_check(now=...)`, or `monkeypatch` `check.utc_now` for the CLI
     (`tests/test_gateway_may_sleep.py`).
@@ -528,13 +528,13 @@
   after 30 s without a finished read (`STALE_S`, from the START of the read). A missing or bad registry is a finished read. Counts use the monotonic clock only.
 - `check`: a skipped machine is in `status["machines"]` but not in `checked`. Anything that judges or
   announces takes `checked`. `sleep_rule.keep` copies `asleep` and never judges it again.
-- **A skipped box is part of a fleet notice only if the last DELIVERED fingerprint names it** and its
-  record has the condition (`fleet_notice._boxes`, for what is open, sent and cleared). Never use
+- **A skipped box is part of a fleet kind only if it was TOLD (`fleet_told`)** and its
+  record has the condition (`fleet_notice._boxes`, for what is told and forgotten). Never use
   `notified` for this: a later change that was not delivered resets it, and a skip then cleared the
   delivered alert of a box that was still down (review finding Y2).
 - **A window limit per file does not protect the watchdog:** windows are renewed. `status["skipped_since"]`
   (`unchecked.py`) does. It is apart from `machines` (a never-checked box has no record), only a real
-  check removes an entry, and after 24 h `fleet-unchecked` tells the owner without contacting the box.
+  check removes an entry, and after 24 h `fleet-unchecked` is reported without contacting the box.
 - **A repair logs in to its recipe's ssh host, which may be another box than the url's.** `hold_machines`
   blocks a held box (address or name) and, while any window is open, every host it cannot place.
 - **Tests:** the registry's default path is absolute, and a gateway started with the setting deletes and
@@ -624,9 +624,9 @@
   `releases_url`) itself, else the check read dev1's real queue from the tests.
 - The PowerShell relaunch command ends `$enrollCode = $LASTEXITCODE; try { Read-Host } catch {}; exit
   $enrollCode`: a window's exit code is its LAST statement's, and the Read-Host made every failure a 0.
-- **The owner notice** is a fourth fleet kind, `enroll-pending`, built from `status["enroll_pending"]`
+- **The owner notice** is the one fleet kind in U (#189), `enroll-pending`, built from `status["enroll_pending"]`
   (`[[id, hostname]]`, written by `check` from the queue; an unreadable queue keeps the last list, never
-  clears). Like the other kinds: ONE item, only a changed id set re-sends, an empty queue clears it.
+  clears). ONE item, only a changed id set re-sends, an empty queue clears it.
 - **The public hostname** (`enroll-dev1.newlevel.media` -> a named tunnel -> 127.0.0.1:8817) is an
   account-level Cloudflare change: airuleset's (#1241), never minted from this project. No Access app
   covers `*.newlevel.media` (checked 2026-11-17), so the hostname needs no Access bypass.

@@ -749,12 +749,12 @@ owner reconnected it. Now:
 | A machine's key changed | `remoteos-gateway machine set-key <machine>` with the key on stdin. Every project routed through the gateway gets it on its next call: no config change, no reconnect. The direct remoteos-mcp copy is refreshed by `remoteos-gateway sync-configs`. |
 | Add a machine to a project | Add it to the project's `machines` in `projects.toml`, then `remoteos-gateway sync-configs`. Running sessions reach it at once through the `fleet` server; its typed `mcp__<machine>__*` tools arrive with the next restart. |
 | Add a NEW machine | `remoteos-gateway machine set-key <machine> --url http://<box>:8092/mcp --org <nlmedia\|slovnormal>` (key on stdin), then the step above. |
-| Remove a machine (sold, gone) | `remoteos-gateway machine remove <machine> [<machine> ...] [--dry-run]`: out of `projects.toml` (comments kept), the key store, the registry (unexposed, out of every allow-list), then the normal `sync-configs`, which drops its entries from every config, the direct one included. All or nothing; it refuses when a project would be left with no machines (it names the project: remove or edit that project first). The next `check` forgets it (status file and `fleet-down`). |
+| Remove a machine (sold, gone) | `remoteos-gateway machine remove <machine> [<machine> ...] [--dry-run]`: out of `projects.toml` (comments kept), the key store, the registry (unexposed, out of every allow-list), then the normal `sync-configs`, which drops its entries from every config, the direct one included. All or nothing; it refuses when a project would be left with no machines (it names the project: remove or edit that project first). The next `check` forgets it (status file and the told boxes). |
 | Rename a machine | `remoteos-gateway machine rename <old> <new> [--dry-run]`: the key-store entry moves as it is (url, key, org, repair recipe, aliases), the manifest gets the new name in place, exposure and every consumer's access carry over (a kill-switched box stays unexposed), then `sync-configs` (the old entry goes, the new one comes). A NEW name still left in the registry (exposed or allowed after a hand removal), or one that is an alias, is refused. If either command stops half way it prints the steps done; rerun the same command to finish. |
 | Give a machine a further name | `remoteos-gateway machine add-alias <machine> <alias>`; `machine remove-alias <machine> <alias>` takes it away. See "Further names" below. |
 | Set a machine's company | `remoteos-gateway machine set-org <nlmedia\|slovnormal> <machine> [<machine> ...]` (all or nothing; keys are never shown). |
 | A box switched off after hours (a pokladna) | `remoteos-gateway machine set-sleep <machine> on` (`off` undoes it). `check` then reports it only when it has not come up today, see "Boxes that sleep after hours" below. |
-| A box switched on only now and then (a notebook) | `remoteos-gateway machine set-sleep <machine> occasional` (`on` / `off` change it back). `check` then never puts it in the owner notice while it is off (unreachable), however long (a `401` or `error` is still reported, it means the box is on and broken); its real state stays in `check`'s output and the `fleet` server. |
+| A box switched on only now and then (a notebook) | `remoteos-gateway machine set-sleep <machine> occasional` (`on` / `off` change it back). `check` then never reports it while it is off (unreachable), however long (a `401` or `error` is still reported, it means the box is on and broken); its real state stays in `check`'s output and the `fleet` server. |
 | Add a project | One `[projects.<name>]` table in `projects.toml`, then `remoteos-gateway sync-configs`. |
 | See what would change | `remoteos-gateway sync-configs --dry-run` (every key and token masked). |
 | See the machines | `remoteos-gateway machine list` (keys masked, org and `sleep on/off/occasional` per machine, aliases, counts per org) and `~/.local/state/remoteos-gateway/machines-status.json`. |
@@ -776,7 +776,7 @@ Any other value is refused.
   known machine (that is `machine set-org`, which warns about every project it would mix); `machine import` adds a new
   machine with no org (set it with `set-org` before the next `sync-configs`) and keeps the org of a
   known one.
-- The `fleet-down` owner notice stays one text, its boxes grouped under `Slovnormal:`, `nlmedia:`
+- The `fleet-down` report stays one text, its boxes grouped under `Slovnormal:`, `nlmedia:`
   and `bez organizácie:`. `check` writes each machine's `org` into the status file for this.
 
 The manifest:
@@ -927,22 +927,31 @@ notice an older version left in U, once.
   this kind of message: it counts as handled, and the text stays in the journal. A check that
   cannot run at all (an invalid key store) is announced once too, exits 1, and its recovery is
   announced.
-- **Owner notices in the footer U (#102).** When the installed airuleset has `notify
-  --owner-notice` (airuleset #1300; read once per run from `notify --help`), every open
-  condition is a notice with a slug. The machine conditions are ONE notice per KIND, never one
-  per box (owner ruling 2026-11-16: 17 unreachable boxes must not be 17 U items):
-  - `fleet-down` lists every box that is not ok (unreachable / 401 / error) with its state,
-  - `fleet-stale` every box behind the stable release, `fleet-no-admin` every box without admin.
+- **Who is told what (#102, #189).** When the installed airuleset has `notify --owner-notice`
+  (airuleset #1300; read once per run from `notify --help`), the owner's footer `U` holds only what
+  the owner must act on, one item per slug: `gateway-health` (the gateway does not answer),
+  `check-failed` (the check cannot run) and `enroll-pending` (a new box waits for `enroll-accept`).
+  The state of the boxes is reported per KIND, never per box, and never goes to `U`:
+  - `fleet-down`: a box that is not ok (unreachable / 401 / error) for 30 minutes or longer, over any
+    change between these states. A restart or an update is no outage.
+  - `fleet-no-admin`: a box without admin. `fleet-unchecked`: a box without a real check for 24 h.
+  - These three go to the live remoteos-mcp session, through `peer_channel.py send` next to
+    `airuleset.py`. A message wakes that session, so it names only the boxes not told before. With no
+    live session (or no such tool) the report is owed and tried again on the next run.
+  - `fleet-stale`: a box behind the stable release. Only a log line, and in the status file.
+  - A box back to ok is only a log line.
+  - The told boxes are in the status file (`fleet_told`). A box that leaves a kind leaves the list
+    without a word, so its next failure is news again.
   - **Boxes that sleep after hours (#118, owner 2026-11-17).** A machine with `may_sleep`
     (`machine set-sleep <machine> on`) is left out of `fleet-down` while it is not ok, unless it
     has not been ok at any moment since local midnight (Europe/Bratislava) and it is 10:00 local or
     later; then it is reported like any other box. So a pokladna closed at 18:00 raises nothing
     overnight, and one that did not come up by 10:00 is reported. A box without the flag is reported
-    at once, as before. `check`'s output and the status file still show its real state
+    after 30 minutes at any hour. `check`'s output and the status file still show its real state
     (`unreachable`, marked `asleep (may_sleep)`); each record keeps `last_ok` (the last run that saw
-    it ok). Waking up after an unreported night is not news; a box that WAS reported announces its
-    recovery as usual. The rule applies to the plain messages too. A box still down after a reported
-    day drops out of the item at midnight and comes back at 10:00 (the rule is per day).
+    it ok). Waking up after an unreported night is not news. The rule applies to the plain messages
+    too. A box still down after a reported day is forgotten at midnight and reported again at 10:00
+    (the rule is per day).
   - **Boxes switched on only occasionally (#130, owner 2026-11-19).** `machine set-sleep <machine>
     occasional` (key store `"occasional": true` next to `"may_sleep": true`; `occasional` without
     `may_sleep` is refused) is for a notebook that is off for days or weeks: it is left out of
@@ -950,23 +959,17 @@ notice an older version left in U, once.
     long. One that answers `401` or `error` is on and broken: the after-hours rule above applies. `check`'s
     output marks it `asleep (occasional)`, the status record carries `occasional: true`, and the
     `fleet` server shows its real state. Coming back up is not news, even after it was reported
-    before it was made occasional. Switching a reported box to occasional re-sends `fleet-down`
-    without it (or clears the item when it was the only box).
+    before it was made occasional. Switching a reported box to occasional takes it out of the told
+    boxes.
 
-  When the set of boxes (or a box's state) changes, the same slug is sent again with the new text
-  and replaces the item; when the set is empty the slug is cleared. What each kind's last
-  delivered text said (a fingerprint: the boxes with their state, version or stable tag) is kept
-  in the status file (`fleet_notices`), so a run that had to send plain does not re-send it. The
-  texts carry no day counts ("pozadu od <dátum>"), so an unchanged item stays true. Only a
-  changed SET of boxes is news (#109): the same boxes with another state, version or org, or a
-  fingerprint written by an older release, are not re-sent, so an item the owner acknowledged
-  does not come back after a deploy. The other slugs are `gateway-health` and `check-failed`. A suppressed notice becomes one item in the footer `U` of the
-  remoteos-mcp checkout, and `notify --clear-owner-notice <slug>` drops it once the condition is
-  gone (no box down, behind or without admin; the gateway answers; the check runs; an
-  old `restart-<project>` left by an earlier version is cleared once). A box going back to ok is plain news, not a U item. The
-  recorded slugs live in `~/.local/state/remoteos-gateway/owner-notices.json`; a clear that fails
-  stays there and is retried on the next run, and an old per-box slug (`state-<box>`,
-  `stale-<box>`, `no-admin-<box>`) still in that file is cleared once and forgotten. A notice
+  A suppressed notice becomes one item in the footer `U` of the remoteos-mcp checkout. When the set
+  of waiting registrations changes, `enroll-pending` is sent again and replaces the item; the set in
+  `U` is kept in the status file (`fleet_notices`), so the same one is not sent twice (#109).
+  `notify --clear-owner-notice <slug>` drops an item once its condition is gone. The recorded slugs
+  live in `~/.local/state/remoteos-gateway/owner-notices.json`; a clear that fails stays there and is
+  retried on the next run. Every other slug still in that file is cleared once: the `fleet-*` items of
+  a version before #189 (the boxes they named count as told), a `restart-<project>` and a per-box slug
+  (`state-<box>`, `stale-<box>`, `no-admin-<box>`). A notice
   airuleset did not record (exit 1) is not delivered and is retried too. Without the flag, the
   notices are the plain, grouped messages above.
   - `--notify-project-dir` (env `REMOTEOS_GATEWAY_NOTIFY_PROJECT_DIR`, default
@@ -1012,9 +1015,7 @@ journalctl --user -u remoteos-gateway-check          # each run's table
 **Adding the org to an existing key store (0.7.0.dev58, #105):** upgrade the venv, restart the
 gateway (an older gateway refuses a key store with `org`, an unknown key: at reload it keeps its last
 good copy), then `remoteos-gateway machine set-org slovnormal <boxes...>` and `machine set-org nlmedia
-<the rest...>`, check `machine list` shows no `org MISSING`, then `sync-configs`. The `fleet-down` U
-item is sent once more after the upgrade (its fingerprint now holds the org) and after each org change of
-a down box; it replaces the same item. Rolling back below
+<the rest...>`, check `machine list` shows no `org MISSING`, then `sync-configs`. Rolling back below
 0.7.0.dev58 needs the `org` fields removed from `machines.json` first.
 
 **Turning on `may_sleep` (0.7.0.dev64, #118):** upgrade the venv and restart the gateway FIRST, then
@@ -1104,7 +1105,7 @@ through `fleet` alike (a `ListMachines` `/health` read too):
 - The machine keeps its last record, marked `skipped`, so that record is OLD. A machine that was never
   checked has none. The summary counts them apart: `20 ok, 1 not ok, 2 skipped`.
 - A skip announces nothing: an alert still owed waits, and one already delivered stays open.
-- **After 24 h without a real check** the owner is told once (the `fleet-unchecked` notice, or a plain
+- **After 24 h without a real check** the box is reported once (`fleet-unchecked`, or a plain
   message), still without contacting the box. `skipped_since` in the status file keeps the start of
   each skip. Only a real check clears it: not another account's window, and not a gap without a run.
   A renamed machine starts a new 24 h.
