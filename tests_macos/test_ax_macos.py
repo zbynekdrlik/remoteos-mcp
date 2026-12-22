@@ -121,4 +121,4 @@ def test_a_ref_of_a_closed_window_is_stale(window):
 def test_the_front_window_is_the_app_that_was_activated(window):
     assert wait_for(lambda: desktop.element_tree().title == window.title, EFFECT_S)
     marked, _cut = desktop.marked_elements()
-    assert {"Field", "Save"} <= {entry["name"] for entry in marked}
+    assert {"Field", "Save"} <= {entry["text"] for entry in marked}
