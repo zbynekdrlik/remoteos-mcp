@@ -26,6 +26,7 @@ from remoteos.gateway.accesslog import AccessLog, read_access_log
 from remoteos.gateway.app import create_app
 from remoteos.gateway.registry import LiveConfig, load_registry, token_sha256
 from remoteos.gateway.rig_lease import RigLease
+from remoteos.gateway.rig_override import OVERRIDE_HEADER, encode_reason
 
 STRIH, STREAM, OTHER = "linux-strih-t", "linux-stream-t", "linux-not-on-the-rig"
 ALIAS = "strih-hostname"
@@ -232,6 +233,80 @@ def test_a_refused_call_is_still_refused_for_a_missing_right_first(rig):
     assert response.status_code == 403 and "camera-box" not in response.text
 
 
+# -- the emergency override ----------------------------------------------------------------------
+
+REASON = "obraz na vysielaní je čierny"
+OVERRIDDEN = {"resource": "strih-snv", "holder": "zbynekdrlik/camera-box", "overridden": True}
+
+
+def override(reason: str) -> dict[str, str]:
+    return {OVERRIDE_HEADER: encode_reason(reason)}
+
+
+def test_a_reason_overrides_the_lease_for_this_one_call(rig, caplog):
+    caplog.set_level(logging.DEBUG)
+    rig.read(answer(strih_snv=held(holder())))
+
+    assert rig.passes(headers=override(REASON))
+
+    record = rig.log()[-1]
+    assert (record["outcome"], record["rig_lease"]) == ("ok", OVERRIDDEN)
+    said = [r for r in caplog.records if REASON in r.getMessage()]
+    assert len(said) == 1 and said[0].levelno == logging.WARNING
+    for part in ("OVERRIDDEN", STRIH, RESTREAMER, "zbynekdrlik/camera-box"):
+        assert part in said[0].getMessage()
+    assert REASON not in rig.access_log.read_text(encoding="utf-8") and SECRET_ARGUMENT not in caplog.text
+    assert not rig.passes()  # the next call has no reason
+
+
+@pytest.mark.parametrize("value", ["", " ", "%20%0A"])
+def test_an_empty_reason_is_no_override(rig, value):
+    rig.read(answer(strih_snv=held(holder())))
+    assert not rig.passes(headers={OVERRIDE_HEADER: value})
+
+
+@pytest.mark.parametrize("document", [answer(strih_snv=held(holder())), answer()], ids=["held", "free"])
+def test_the_header_never_reaches_the_machine(rig, document):
+    rig.read(document)
+    assert rig.passes(headers=override(REASON)) and rig.passes(body=rpc("tools/list"), headers=override(REASON))
+    for request in rig.box.received:
+        assert OVERRIDE_HEADER not in {name.lower() for name, _ in request["headers"]}
+
+
+def test_an_override_nobody_needs_leaves_no_record(rig):
+    rig.read(answer(strih_snv=held(holder())))
+    assert rig.passes(CAMERA, headers=override(REASON))
+    assert "rig_lease" not in rig.log()[-1]
+
+
+def test_a_long_or_odd_reason_is_cleaned_and_capped_in_the_log(rig, caplog):
+    rig.read(answer(strih_snv=held(holder())))
+    assert rig.passes(headers={OVERRIDE_HEADER: "x%0Ay%1B[2J" + "z" * 5000})
+    line = next(r.getMessage() for r in caplog.records if "OVERRIDDEN" in r.getMessage())
+    assert line.isprintable() and "x y" in line and len(line) < 600
+
+
+def test_the_log_command_shows_the_lease_and_reads_odd_records(rig):
+    from click.testing import CliRunner
+
+    from remoteos.gateway import cli as gateway_cli
+
+    rig.read(answer(strih_snv=held(holder())))
+    rig.call()
+    rig.call(headers=override(REASON))
+    rig.call(CAMERA)
+    old = rig.log()[-1]
+    odd = [{**old, "rig_lease": value} for value in (None, "x", [], {}, {"resource": 5, "holder": "[2J"})]
+    with rig.access_log.open("a", encoding="utf-8") as log:
+        log.writelines(json.dumps(record) + "\n" for record in odd)
+    result = CliRunner().invoke(gateway_cli.main, ["--access-log", str(rig.access_log), "log"])
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines[0].endswith("rig lease: refused, strih-snv held by zbynekdrlik/camera-box")
+    assert lines[1].endswith("rig lease: OVERRIDDEN, strih-snv held by zbynekdrlik/camera-box")
+    assert len(lines) == 8 and not any("rig lease" in line for line in lines[2:]) and "\x1b" not in result.output
+
+
 # -- a lease server that is dead, slow or broken never locks the boxes ---------------------------
 
 
@@ -406,6 +481,19 @@ def test_the_fleet_server_refuses_the_same_call_by_name_and_by_alias(stack, name
     record = next(r for r in stack.log() if r["outcome"] == "refused_rig_lease")
     assert (record["machine"], record["consumer"], record["tool"]) == (STRIH, RESTREAMER, "Echo")
     assert "ahoj" not in stack.access_log.read_text(encoding="utf-8")
+
+
+def test_the_fleet_servers_call_takes_a_reason_too(stack, caplog):
+    shown(stack, answer(strih_snv=held(holder())))
+    assert stack.fleet_call(override_rig_lease="  ").is_error
+    assert stack.machine.received == []
+
+    done = stack.fleet_call(name=ALIAS, override_rig_lease=REASON)
+
+    assert not done.is_error and done.content[0].text == "echo: ahoj"
+    record = next(r for r in stack.log() if r["machine"] == STRIH and r["outcome"] == "ok" and r["tool"] == "Echo")
+    assert record["rig_lease"] == OVERRIDDEN
+    assert REASON in caplog.text and "čierny" not in stack.access_log.read_text(encoding="utf-8")
 
 
 def test_the_task_sees_the_release_and_ends_with_the_gateway(stack):
