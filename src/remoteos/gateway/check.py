@@ -21,7 +21,7 @@ the key in it is probed, and only a key the machine ACCEPTS is stored. Nothing i
 No key is ever logged, printed, written to the status file or put in a notification.
 
 A box with ``may_sleep`` in the key store (``sleep_rule.py``, #118) is switched off after hours:
-while it is not ok it is left out of the owner notice (``asleep`` on its record), unless it has not
+while it is not ok it is left out of the reports (``asleep`` on its record), unless it has not
 been ok since local midnight and it is 10:00 or later. ``last_ok`` is kept on every record. One
 also marked ``occasional`` (#130, a notebook off for weeks) is left out whenever it is not ok.
 
@@ -29,8 +29,8 @@ A box in ANY open measurement window (#151, ``measure_registry.py``), also one o
 account, is not contacted at all: no ``initialize``, no ``/health``, no repair (``hold_machines``).
 ``check`` is a standing job and never part of a measurement. Its record stays as it was, with
 ``"skipped": [{"box": ..., "account": ...}]``, and a skip causes no alert (an owed one waits, and a
-delivered one stays open). A box with no record yet gets none. After 24 hours without a real check the
-owner is told once (``unchecked.py``). The registry is read once, before the first contact, and the
+delivered one stays open). A box with no record yet gets none. After 24 hours without a real check it
+is reported once (``unchecked.py``). The registry is read once, before the first contact, and the
 wait for it is limited. If it cannot be read, every box is checked (logged).
 
 Each machine's public ``/health`` gives its version and whether it has admin rights: ``drift.py``

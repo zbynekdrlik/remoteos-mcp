@@ -8,9 +8,9 @@ checked has none)::
     "skipped_since": {"win-a": {"since": "<the first skipped run>", "notified": false}}
 
 Only a real check of the machine removes its entry. Windows of changing accounts, a gap without a
-run, and a run that failed all keep it. After ``LIMIT`` the owner is told once, still without
-contacting the box. That is the ``fleet-unchecked`` notice (``fleet_notice``), or a plain message when
-airuleset has no owner notices. It is retried until it is delivered.
+run, and a run that failed all keep it. After ``LIMIT`` it is reported once, still without
+contacting the box: as ``fleet-unchecked`` to the project's session (``fleet_notice``), or as a plain
+message when airuleset has no owner notices. It is retried until it is delivered.
 """
 
 from __future__ import annotations

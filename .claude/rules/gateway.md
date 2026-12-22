@@ -92,7 +92,7 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
   - 516: Only the managed gateway writes the counter (`counter_file.py`):
   - 526: The counter never claims history it does not have:
   - 529: `check`: a skipped machine is in `status["machines"]` but not in `checked`.
-  - 531: A skipped box is part of a fleet notice only if the last DELIVERED fingerprint names it
+  - 531: A skipped box is part of a fleet kind only if it was TOLD (`fleet_told`)
   - 535: A window limit per file does not protect the watchdog:
   - 538: A repair logs in to its recipe's ssh host, which may be another box than the url's.
   - 540: **Tests:** the registry's default path is absolute, and a gateway started with the setting deletes and writes its file there.
@@ -118,7 +118,7 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
   - 610: **The queue:** one 0600 file per registration (temp + rename), 0700 dirs, 24 h expiry (the key goes with the file), a repost of the same…
   - 617: **`enroll-accept`** = `finish_registration` (shared with `enroll-finish`) with `check_hostname`: the public `/health` of each candidate…
   - 625: The PowerShell relaunch command ends `$enrollCode = $LASTEXITCODE; try { Read-Host } catch {}; exit $enrollCode`: a window's exit code is…
-  - 627: **The owner notice** is a fourth fleet kind, `enroll-pending`, built from `status["enroll_pending"]` (`[[id, hostname]]`, written by…
+  - 627: **The owner notice** is the one fleet kind in U (#189), `enroll-pending`, built from `status["enroll_pending"]` (`[[id, hostname]]`, written by…
   - 630: **The public hostname** (`enroll-dev1.newlevel.media` -> a named tunnel -> 127.0.0.1:8817) is an account-level Cloudflare change…
   - 633: Tests: `test_gateway_enroll_listen.py` (real HTTP through uvicorn + the real command as a child), `test_gateway_enroll_accept.py`…
 
@@ -132,7 +132,7 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
 
 - **A window limit per file does not protect the watchdog:** windows are renewed. `status["skipped_since"]`
   (`unchecked.py`) does. It is apart from `machines` (a never-checked box has no record), only a real
-  check removes an entry, and after 24 h `fleet-unchecked` tells the owner without contacting the box.
+  check removes an entry, and after 24 h `fleet-unchecked` is reported without contacting the box.
 - **A repair logs in to its recipe's ssh host, which may be another box than the url's.** `hold_machines`
   blocks a held box (address or name) and, while any window is open, every host it cannot place.
 - **Tests:** the registry's default path is absolute, and a gateway started with the setting deletes and
@@ -222,9 +222,9 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
   `releases_url`) itself, else the check read dev1's real queue from the tests.
 - The PowerShell relaunch command ends `$enrollCode = $LASTEXITCODE; try { Read-Host } catch {}; exit
   $enrollCode`: a window's exit code is its LAST statement's, and the Read-Host made every failure a 0.
-- **The owner notice** is a fourth fleet kind, `enroll-pending`, built from `status["enroll_pending"]`
+- **The owner notice** is the one fleet kind in U (#189), `enroll-pending`, built from `status["enroll_pending"]`
   (`[[id, hostname]]`, written by `check` from the queue; an unreadable queue keeps the last list, never
-  clears). Like the other kinds: ONE item, only a changed id set re-sends, an empty queue clears it.
+  clears). ONE item, only a changed id set re-sends, an empty queue clears it.
 - **The public hostname** (`enroll-dev1.newlevel.media` -> a named tunnel -> 127.0.0.1:8817) is an
   account-level Cloudflare change: airuleset's (#1241), never minted from this project. No Access app
   covers `*.newlevel.media` (checked 2026-11-17), so the hostname needs no Access bypass.

@@ -17,7 +17,7 @@ consumer on its next call, with no consumer-side change. It is edited only throu
 - ``machine set-org``        — the company a machine belongs to (#105): ``nlmedia`` / ``slovnormal``;
 - ``machine set-sleep``      — a box switched off after hours (#118): ``check`` reports it only when
                                it has not been up today by 10:00 (``sleep_rule.py``); ``occasional``
-                               (#130): a box off for any length of time, never in the owner notice;
+                               (#130): a box off for any length of time, not reported while off;
 - ``machine add-alias`` / ``remove-alias`` — a further name for fleet calls (#162).
 
 Keys are never logged or printed: output shows ``mask_secret`` (length + a sha256 prefix).

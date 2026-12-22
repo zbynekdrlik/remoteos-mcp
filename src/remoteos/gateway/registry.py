@@ -447,7 +447,7 @@ class MachineEntry:
     repair: RepairRecipe | None = None
     org: str | None = None  # one of ORGS; None = not set yet (#105)
     may_sleep: bool = False  # switched off after hours (#118): check reports it only if not up today
-    occasional: bool = False  # off for any length of time (#130): never in the owner notice; needs may_sleep
+    occasional: bool = False  # off for any length of time (#130): not reported while off; needs may_sleep
     aliases: tuple[str, ...] = ()  # further names for fleet calls (#162); access always uses the machine's name
 
     @property

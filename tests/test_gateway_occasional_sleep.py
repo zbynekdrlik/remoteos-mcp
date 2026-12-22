@@ -212,7 +212,7 @@ def test_check_output_marks_an_occasional_box(tmp_path, monkeypatch, project, wi
     assert result.exit_code == 0, result.output
     line = next(line for line in result.output.splitlines() if line.startswith("  mac-david-nb"))
     assert "unreachable" in line and "asleep (occasional)" in line
-    assert "asleep (not in the owner notice): mac-david-nb" in result.output
+    assert "asleep (not reported): mac-david-nb" in result.output
 
 
 def test_a_box_reported_before_it_was_made_occasional_comes_back_without_news(

@@ -61,7 +61,7 @@ def compose_messages(pending: dict[str, dict], host: str) -> list[tuple[str, lis
 
 def _announce(machines: dict[str, dict], host: str, notifier: Notify | None) -> bool | None:
     """Send what is owed as the grouped plain messages. Returns None when nothing was, else whether
-    all of it went out. (Per condition, ``fleet_notice`` sends ONE ``fleet-no-admin`` instead, #102.)"""
+    all of it went out. (Per condition, ``fleet_notice`` reports ``fleet-no-admin`` instead, #102.)"""
     pending = {n: r for n, r in machines.items() if "no_admin" in r and not r["no_admin"]["notified"]}
     if not pending:
         return None
@@ -81,8 +81,8 @@ def update(
     *,
     announce: bool = True,
 ) -> bool | None:
-    """Judge and report one run (``announce=False``: judge only, the caller sends the
-    ``fleet-no-admin`` notice). Like drift, nothing here may cost the run its status write."""
+    """Judge and report one run (``announce=False``: judge only, the caller reports
+    ``fleet-no-admin``). Like drift, nothing here may cost the run its status write."""
     for name, record in machines.items():
         judge(record, previous.get(name), admins.get(name), stamp)
     if not announce:

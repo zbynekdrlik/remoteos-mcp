@@ -1,7 +1,7 @@
 """Boxes that sleep after hours (#118, owner 2026-11-17): reported only when they did not come up.
 
 The pokladne close at 17-18:30 and are switched off overnight. A key-store machine with
-``may_sleep`` (``machine set-sleep NAME on``) that is not ok is EXCUSED from the owner notice
+``may_sleep`` (``machine set-sleep NAME on``) that is not ok is EXCUSED from the reports
 unless it has not been ok at any moment since local midnight (Europe/Bratislava) AND the local time
 is 10:00 or later; then it is reported like any other box. A box without the flag is never excused.
 
@@ -19,8 +19,8 @@ state stays the real one.
 - ``asleep``    — ``true`` while the box is excused: ``fleet_notice`` leaves it out of ``fleet-down``
                   and ``check`` sends no per-box message for it. Its ``state`` stays the real one.
 
-Waking up after an excused night is not news (the record is marked notified); a box that WAS
-reported (not ok today at 10:00) announces its recovery like any other.
+Waking up after an excused night is not news (the record is marked notified). In plain messages a box
+that WAS reported (not ok today at 10:00) announces its recovery like any other.
 
 Local midnight is built from the LOCAL date (``datetime.combine`` with the zone), never as "now
 minus N hours" or the UTC date, so it is right on the days the clocks change (Bratislava changes

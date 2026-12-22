@@ -4,7 +4,7 @@
     remoteos-gateway machine set-key new-box --url http://new-box.lan:8092/mcp --org nlmedia < key-file
     remoteos-gateway machine set-org slovnormal win-office-server win-stock-pc   # the company (#105)
     remoteos-gateway machine set-sleep win-shop2-pokladna on     # off after hours: alert only if not up by 10:00 (#118)
-    remoteos-gateway machine set-sleep mac-david-nb occasional   # off for days: never in the owner notice (#130)
+    remoteos-gateway machine set-sleep mac-david-nb occasional   # off for days: not reported (#130)
     remoteos-gateway machine list                                # keys masked, org + sleep + aliases per machine
     remoteos-gateway machine import [--from <file.mcp.json> ... | --from-manifest] [--dry-run]
     remoteos-gateway machine repair-recipe linux-cam2 --ssh root@cam2.lan [--sudo]
@@ -122,7 +122,8 @@ def _notify_options(function):
         envvar="REMOTEOS_GATEWAY_AIRULESET",
         default=DEFAULT_AIRULESET_PATH,
         show_default=True,
-        help="airuleset.py whose `notify --body` tells the owner; missing = printed or logged instead.",
+        help="airuleset.py whose `notify --body` tells the owner; missing = printed or logged instead. "
+        "The peer_channel.py next to it tells the project's session (#189).",
     )(function)
 
 
@@ -310,9 +311,9 @@ def machine_set_org(paths, org: str, names: tuple[str, ...]) -> None:
 @click.pass_obj
 def machine_set_sleep(paths, name: str, value: str) -> None:
     """Say how machine NAME may be off. ``on`` (#118, a pokladna that closes at 18:00): `check`
-    leaves it out of the fleet-down owner notice while it is down, unless it has not been up at any
+    leaves it out of the fleet-down report while it is down, unless it has not been up at any
     moment since local midnight and it is 10:00 or later. ``occasional`` (#130, a notebook switched
-    on now and then): left out of the owner notice however long it is down. ``off``: reported at
+    on now and then): left out of the report however long it is down. ``off``: reported at
     once. Its real state always stays in `check`'s output."""
     try:
         changed = set_sleep(paths.machines, name, value)
@@ -326,7 +327,7 @@ def machine_set_sleep(paths, name: str, value: str) -> None:
 _SLEEP_SAYS = {
     SLEEP_OFF: "is expected up around the clock",
     SLEEP_ON: "may sleep after hours",
-    SLEEP_OCCASIONAL: "may be off for any length of time (never in the owner notice)",
+    SLEEP_OCCASIONAL: "may be off for any length of time (never reported while it is off)",
 }
 
 
@@ -617,7 +618,7 @@ def check_command(
     click.echo(f"{len(checked) - len(bad)} ok, {len(bad)} not ok{skipped}{names}")
     sleeping = [n for n, r in status["machines"].items() if r.get("asleep") is True]
     if sleeping:
-        click.echo(f"asleep (not in the owner notice): {', '.join(sleeping)}")
+        click.echo(f"asleep (not reported): {', '.join(sleeping)}")
     if report.skipped:
         click.echo(f"skipped, not contacted (any state shown is from an earlier check): {', '.join(report.skipped)}")
     if report.sent is False:
