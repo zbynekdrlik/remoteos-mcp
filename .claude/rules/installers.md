@@ -115,8 +115,8 @@ The full text of this rule is in `.claude/rules-reference/installers.md`, which 
 - A rollback whose window does not close is owed (`ROLLBACK_OWED`): on_exit tries the close once more and only
   then restarts and proves the old agent. A failed close is no upgrade attempt for the updater's limit of two.
 - `RESTARTED` empty = the old agent never stopped: a switch whose window does not close leaves it running.
-- `make_work_dir` picks the work directory by free space (200 MB; a run uses 83): a cam's `/tmp` is a 100 MB
-  tmpfs, `/var/cache` has 512. `/run` is no candidate: it is `noexec`, and pip loads its libraries from there.
+- `make_work_dir` picks the work directory by free space (120 MB; a run uses 83): a cam's `/tmp` is a 100 MB
+  tmpfs, `/var/cache` has 512. `/run` is left out: it is `noexec` there, and nobody tried a venv on it.
 - `/run/remoteos-mcp-install.window` marks an open window. A rw root with the mark is a window that a
   SIGKILL or a busy root left open: the next installer run closes it, and so does every updater run, before it
   reads the releases. The mode is read under the install lock, and the updater takes

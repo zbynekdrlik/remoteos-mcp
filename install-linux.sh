@@ -297,16 +297,22 @@ check_inputs() {
 # Set WORK_DIR: in the caller's TMPDIR, else in the first of WORK_ROOTS with room for the wheels.
 # A camera box's /tmp is a 100 MB tmpfs, its /var/cache has 512 MB (#174).
 make_work_dir() {
-    local root free
+    local root free old
     if [[ -n "${TMPDIR:-}" ]]; then
-        WORK_DIR=$(mktemp -d) || fail "TMPDIR (${TMPDIR}) is not writable — nothing was changed on this box"
+        WORK_DIR=$(mktemp -d -p "$TMPDIR" remoteos-install.XXXXXX) \
+            || fail "TMPDIR (${TMPDIR}) is not writable — nothing was changed on this box"
         return 0
     fi
     for root in "${WORK_ROOTS[@]}"; do
         [[ -d "$root" && -w "$root" ]] || continue
+        # A killed run's directory: nothing ages /var/cache, and it may hold the key. We have the lock.
+        for old in "$root"/remoteos-install.*; do
+            [[ -d "$old" && ! -L "$old" && -O "$old" ]] || continue
+            rm -rf "$old" || say "could not remove ${old}, left by a killed run"
+        done
         free=$(df -Pm "$root" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
         [[ "$free" =~ ^[0-9]+$ && "$free" -ge "$WORK_MB" ]] || continue
-        WORK_DIR=$(mktemp -d -p "$root") && return 0
+        WORK_DIR=$(mktemp -d -p "$root" remoteos-install.XXXXXX) && return 0
     done
     fail "no temporary directory with ${WORK_MB} MB free (${WORK_ROOTS[*]}; TMPDIR names another one) — nothing was changed on this box"
 }
@@ -1347,7 +1353,7 @@ main() {
     REPO="zbynekdrlik/remoteos-mcp"
     PORT=8092
     WORK_ROOTS=(/tmp /var/tmp /var/cache)
-    WORK_MB=200  # a run used 83 MB on the cams (22.12.2026)
+    WORK_MB=120  # a run used 83 MB on the cams (22.12.2026)
     SERVICE_NAME="remoteos-mcp"
     CONFIG_DIR="/etc/remoteos-mcp"
     UNIT_PATH="/etc/systemd/system/remoteos-mcp.service"

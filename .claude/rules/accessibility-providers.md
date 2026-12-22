@@ -60,6 +60,8 @@ paths:
 - **`tests_macos/` runs against the real API** (CI job `macos-desktop`): GitHub's macOS runner has the GUI
   session and the Accessibility permission. `window_app.py` is an AppKit window; its Save button writes the
   field to a file. Proven there: roles, bounds, AXPress, AXValue, mouse and typed diacritics, refusals.
+  Not proven: the refusal text with the permission off. `_axvalue` takes both shapes `AXValueGetValue` is
+  documented with; which one the wheel returns is not recorded.
 - **A macOS text role with a non-settable AXValue is refused as read-only** (real for an NSTextView). Terminal's
   AXTextArea may still take keys, not tried: a false refusal beats keys typed into nothing.
 - **`HIServices` is not in Quartz:** `pyobjc-framework-ApplicationServices` (a darwin pin, it brings
