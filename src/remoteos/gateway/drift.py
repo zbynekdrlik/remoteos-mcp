@@ -136,7 +136,7 @@ def _announce(
     notifier: Notify | None,
 ) -> bool | None:
     """Send what is owed as the grouped plain messages. Returns None when nothing was, else whether
-    all of it went out. (Per condition, ``fleet_notice`` sends ONE ``fleet-stale`` instead, #102.)"""
+    all of it went out. (Per condition, ``fleet_notice`` only logs ``fleet-stale`` instead, #189.)"""
     pending = {n: r for n, r in machines.items() if "drift" in r and not r["drift"]["notified"]}
     if not pending:
         return None
@@ -159,7 +159,7 @@ def update(
     announce: bool = True,
 ) -> bool | None:
     """Record versions and report drift for one run (``announce=False``: judge only, the caller
-    sends the ``fleet-stale`` notice). Nothing here may cost the run its status write: a failure
+    reports ``fleet-stale``). Nothing here may cost the run its status write: a failure
     only skips drift (logged), and every record keeps the drift it had."""
     for name, record in machines.items():
         record_versions(record, previous.get(name), versions.get(name), stamp)

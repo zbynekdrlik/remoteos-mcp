@@ -106,6 +106,12 @@ class World:
         assert len(self.free.seen_methods) > before[2]  # the other box is always checked
         return result
 
+    def run_until_reported(self) -> None:
+        """A box that is not ok is worth a report after 30 minutes (#189)."""
+        self.run(contacted=True)
+        self.pass_hours(0.5)
+        self.run(contacted=True)
+
     def record(self, name: str = HELD) -> dict:
         return self.check.state()["machines"][name]
 
@@ -285,40 +291,39 @@ def test_every_box_held_still_checks_the_gateway(tmp_path, monkeypatch):
 
 def test_a_reported_box_stays_reported_while_it_is_skipped(notices):
     notices.held.accept_keys = []
-    notices.run(contacted=True)
-    assert "fleet-down" in notices.check.u()
-    calls, item, before = len(notices.check.calls()), notices.check.u()["fleet-down"], notices.record()
+    notices.run_until_reported()
+    assert notices.check.told_boxes() == [HELD] and len(notices.check.told()) == 1
+    before = notices.record()
     notices.hold()
     notices.held.accept_keys = [notices.key]  # back, but nobody asks
 
     for _ in range(2):
         notices.run(contacted=False)
 
-    assert len(notices.check.calls()) == calls  # neither sent again nor cleared
-    assert notices.check.u() == {"fleet-down": item}
+    assert notices.check.told_boxes() == [HELD]  # neither told again nor forgotten
     assert _without(notices.record(), "skipped") == before
 
     notices.release()
     notices.run(contacted=True)
-    assert notices.check.u() == {}
+    assert notices.check.told_boxes() == [] and notices.check.tries() == 1 and notices.check.calls() == []
 
 
 def test_an_owed_alert_waits_until_the_box_is_checked_again(notices, monkeypatch):
-    monkeypatch.setenv("FAKE_RECORD_EXIT", "1")  # airuleset does not take the notice
+    monkeypatch.setenv("FAKE_PEER_EXIT", "1")  # no live session takes the report
     notices.held.accept_keys = []
-    notices.run(contacted=True)
-    assert notices.record()["notified"] is False
-    monkeypatch.setenv("FAKE_RECORD_EXIT", "0")
-    calls = len(notices.check.calls())
+    notices.run_until_reported()
+    assert notices.record()["notified"] is False and notices.check.tries() == 1
+    monkeypatch.setenv("FAKE_PEER_EXIT", "0")
     notices.hold()
 
     notices.run(contacted=False)
-    assert len(notices.check.calls()) == calls and notices.check.u() == {}
+    assert notices.check.tries() == 1 and notices.check.told_boxes() == []
     assert notices.record()["notified"] is False
 
     notices.release()
     notices.run(contacted=True)
-    assert HELD in notices.check.u()["fleet-down"] and notices.record()["notified"] is True
+    [body] = notices.check.told()
+    assert HELD in body and notices.record()["notified"] is True
 
 
 def test_an_owed_plain_alert_waits_too(world, monkeypatch):
@@ -343,21 +348,23 @@ def test_an_owed_plain_alert_waits_too(world, monkeypatch):
 
 @pytest.mark.parametrize("delivered", [True, False])
 def test_version_drift_and_no_admin_stay_as_they_were(notices, monkeypatch, delivered):
-    monkeypatch.setenv("FAKE_RECORD_EXIT", "0" if delivered else "1")
+    monkeypatch.setenv("FAKE_PEER_EXIT", "0" if delivered else "1")
     notices.held.version, notices.held.admin = OLD_VERSION, False
     notices.github.releases = soaked()
     notices.run(contacted=True)
-    monkeypatch.setenv("FAKE_RECORD_EXIT", "0")
-    before, calls, items = notices.record(), len(notices.check.calls()), notices.check.u()
-    assert (before["drift"]["notified"], before["no_admin"]["notified"]) == (delivered, delivered)
-    assert set(items) == ({"fleet-stale", "fleet-no-admin"} if delivered else set())
+    monkeypatch.setenv("FAKE_PEER_EXIT", "0")
+    before = notices.record()
+    assert (before["drift"]["notified"], before["no_admin"]["notified"]) == (True, delivered)  # drift is only logged
+    boxes = {kind: notices.check.told_boxes(kind) for kind in ("fleet-stale", "fleet-no-admin")}
+    assert boxes == {"fleet-stale": [HELD], "fleet-no-admin": [HELD] if delivered else []}
     notices.hold()
     notices.held.version, notices.held.admin = "99.0.0", True
 
     notices.run(contacted=False)
 
     assert _without(notices.record(), "skipped") == before
-    assert len(notices.check.calls()) == calls and notices.check.u() == items
+    assert notices.check.tries() == 1
+    assert {kind: notices.check.told_boxes(kind) for kind in boxes} == boxes
 
 
 def test_a_sleeping_box_is_not_reported_at_ten_because_it_was_skipped(tmp_path, monkeypatch):
@@ -453,8 +460,8 @@ def test_a_window_that_ends_too_late_does_not_hide_a_valid_one_of_the_same_accou
 UNCHECKED = "fleet-unchecked"
 
 
-def _unchecked_sends(check) -> int:
-    return sum(1 for argv in check.calls() if "--owner-notice" in argv and UNCHECKED in argv)
+def _unchecked_texts(check) -> list[str]:
+    return [text for text in check.told() if "bez kontroly" in text]
 
 
 def test_renewed_windows_of_changing_accounts_cannot_silence_the_watchdog(notices):
@@ -465,19 +472,19 @@ def test_renewed_windows_of_changing_accounts_cannot_silence_the_watchdog(notice
         notices.now = start + dt.timedelta(hours=hour)
         notices.hold(("alpha", "beta", OWN)[hour // 8 % 3], seconds=12 * 3600)
         notices.run(contacted=False)
-        assert (UNCHECKED in notices.check.u()) is (hour >= 24)
+        assert notices.check.told_boxes(UNCHECKED) == ([HELD] if hour >= 24 else [])
 
-    assert _unchecked_sends(notices.check) == 1  # told once, for the whole week
-    text = notices.check.u()[UNCHECKED]
+    [text] = notices.check.told()  # told once, for the whole week
     assert HELD in text and FREE not in text
     assert "T" not in re.findall(r"od (\S+)", text)[0] and "+00:00" not in text  # local time, no raw UTC
     assert (notices.record()["state"], notices.skipped_since()[HELD]["notified"]) == ("ok", True)
 
     for account in ("alpha", "beta", OWN):
         notices.release(account)
-    notices.run(contacted=True)
-    assert set(notices.check.u()) == {"fleet-down"}  # the real state, and the old notice is cleared
-    assert "skipped_since" not in notices.check.state()
+    notices.run_until_reported()
+    assert notices.check.told_boxes() == [HELD] and "401" in notices.check.told()[1]  # the real state
+    assert notices.check.told_boxes(UNCHECKED) == [] and "skipped_since" not in notices.check.state()
+    assert notices.check.u() == {} and notices.check.calls() == []
 
 
 def test_the_alert_comes_at_exactly_24_hours_also_for_a_never_checked_box(notices):
@@ -491,8 +498,9 @@ def test_the_alert_comes_at_exactly_24_hours_also_for_a_never_checked_box(notice
         notices.now = since + dt.timedelta(minutes=minutes - 1)  # the run itself is a minute later
         notices.hold()
         notices.run(contacted=False)
-        assert (UNCHECKED in notices.check.u()) is told
-    assert HELD in notices.check.u()[UNCHECKED]
+        assert notices.check.told_boxes(UNCHECKED) == ([HELD] if told else [])
+    [text] = notices.check.told()
+    assert HELD in text
     assert HELD not in notices.check.state()["machines"]
 
 
@@ -517,7 +525,7 @@ def test_only_a_real_check_starts_the_24_hours_again(notices, monkeypatch):
     notices.hold()
     notices.run(contacted=False)
     assert notices.skipped_since()[HELD]["since"] == notices.now.isoformat(timespec="milliseconds")
-    assert UNCHECKED not in notices.check.u()
+    assert notices.check.told_boxes(UNCHECKED) == [] and notices.check.tries() == 0
 
 
 def test_an_alert_that_was_not_delivered_is_sent_again(notices, monkeypatch):
@@ -525,12 +533,12 @@ def test_an_alert_that_was_not_delivered_is_sent_again(notices, monkeypatch):
     notices.run(contacted=False)
     notices.pass_hours(24)
     for exit_code, told in (("1", False), ("1", False), ("0", True), ("0", True)):
-        monkeypatch.setenv("FAKE_RECORD_EXIT", exit_code)
+        monkeypatch.setenv("FAKE_PEER_EXIT", exit_code)
         notices.hold()
         notices.run(contacted=False)
-        assert (UNCHECKED in notices.check.u()) is told
+        assert notices.check.told_boxes(UNCHECKED) == ([HELD] if told else [])
         assert notices.skipped_since()[HELD]["notified"] is told
-    assert _unchecked_sends(notices.check) == 3
+    assert notices.check.tries() == 3 and notices.check.calls() == []
 
 
 def test_the_plain_alert_is_sent_once_and_again_only_when_it_failed(world, monkeypatch):
@@ -563,8 +571,8 @@ def test_one_window_over_many_machines_is_one_alert_that_names_them_all(tmp_path
         assert notices.check.run(notices.gateway.base_url).exit_code == 0
 
     assert set(notices.skipped_since()) == set(names)
-    assert _unchecked_sends(notices.check) == 1
-    assert all(name in notices.check.u()[UNCHECKED] for name in names)
+    [text] = _unchecked_texts(notices.check)
+    assert all(name in text for name in names)
 
 
 def test_hand_edited_or_future_start_times_never_break_the_run_or_stop_the_alert(notices):
@@ -582,48 +590,46 @@ def test_hand_edited_or_future_start_times_never_break_the_run_or_stop_the_alert
     notices.pass_hours(24)
     notices.hold()
     notices.run(contacted=False)
-    assert UNCHECKED in notices.check.u()
+    assert notices.check.told_boxes(UNCHECKED) == [HELD]
 
 
 # -- a skip never changes a delivered alert ----------------------------------------------------
 
 
 @pytest.mark.parametrize("other_box_recovers", [True, False])
-def test_a_skip_never_drops_a_box_from_a_delivered_alert(notices, monkeypatch, other_box_recovers):
+def test_a_skip_never_drops_a_told_box(notices, monkeypatch, other_box_recovers):
     notices.held.accept_keys = []
-    notices.run(contacted=True)
-    assert HELD in notices.check.u()["fleet-down"]
+    notices.run_until_reported()
+    assert notices.check.told_boxes() == [HELD]
 
-    notices.held.status = 500  # another state, so its own change is not announced yet
     notices.free.accept_keys = []
-    monkeypatch.setenv("FAKE_RECORD_EXIT", "1")
-    notices.run(contacted=True)
-    assert notices.record()["notified"] is False
-    monkeypatch.setenv("FAKE_RECORD_EXIT", "0")
+    monkeypatch.setenv("FAKE_PEER_EXIT", "1")
+    notices.run_until_reported()
+    assert notices.record(FREE)["notified"] is False  # its report is owed
+    monkeypatch.setenv("FAKE_PEER_EXIT", "0")
+    before = notices.record()
 
     notices.hold()
     if other_box_recovers:
         notices.free.accept_keys = [notices.key]
     for _ in range(2):
         notices.run(contacted=False)
-        assert HELD in notices.check.u()["fleet-down"]
-        assert (FREE in notices.check.u()["fleet-down"]) is not other_box_recovers
-        assert notices.record()["notified"] is False  # the skipped record stays as it was
+        assert notices.check.told_boxes() == sorted([HELD] if other_box_recovers else [HELD, FREE])
+        assert _without(notices.record(), "skipped") == before  # the skipped record stays as it was
+    assert len(notices.check.told()) == (1 if other_box_recovers else 2)
 
 
-def test_a_box_really_seen_ok_leaves_the_alert_even_when_it_is_skipped_next(notices, monkeypatch):
+def test_a_box_really_seen_ok_is_forgotten_even_when_it_is_skipped_next(notices):
     notices.held.accept_keys = notices.free.accept_keys = []
-    notices.run(contacted=True)
-    assert HELD in notices.check.u()["fleet-down"] and FREE in notices.check.u()["fleet-down"]
+    notices.run_until_reported()
+    assert notices.check.told_boxes() == sorted([HELD, FREE])
     notices.held.accept_keys = [notices.key]
-    monkeypatch.setenv("FAKE_RECORD_EXIT", "1")
-    notices.run(contacted=True)  # ok again, but the shorter notice is not delivered
-    assert HELD in notices.check.u()["fleet-down"]
-    monkeypatch.setenv("FAKE_RECORD_EXIT", "0")
+    notices.run(contacted=True)
+    assert notices.check.told_boxes() == [FREE]
 
     notices.hold()
     notices.run(contacted=False)
-    assert HELD not in notices.check.u()["fleet-down"] and FREE in notices.check.u()["fleet-down"]
+    assert notices.check.told_boxes() == [FREE] and len(notices.check.told()) == 1
 
 
 # -- a registry that hangs ---------------------------------------------------------------------

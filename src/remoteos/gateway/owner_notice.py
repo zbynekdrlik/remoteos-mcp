@@ -1,7 +1,6 @@
 """Owner notices through ``airuleset.py notify`` (#51, #102): one footer-U item per open condition.
 
-Every gateway notice (a box changed state, fell behind stable, has no admin rights, the check
-cannot run) goes out through airuleset's ``notify --body``. For owner
+What the gateway has to tell the owner goes out through airuleset's ``notify --body``. For owner
 zbynek airuleset's owner policy posts nothing (it prints ``suppressed``), so since airuleset #1300 a
 send can carry ``--owner-notice <slug> --cwd <project dir>``: a suppressed send then becomes ONE
 item in the footer ``U`` of that project, the same slug replaces it, and
@@ -10,10 +9,10 @@ NOT recorded, so it is not delivered and is retried like any undelivered notice.
 
 Whether the installed airuleset has the flag is read ONCE per run from ``notify --help``. Without
 it (or without a usable project directory) every notice goes out as before: plain ``--body``,
-grouped. With it, each open condition has its own slug: the machine conditions ONE per kind
-(``fleet_notice``: ``fleet-down`` / ``fleet-stale`` / ``fleet-no-admin``, listing their boxes),
-plus ``gateway-health`` and ``check-failed`` (``slug``). ``restart-<project>`` is no longer sent
-(#109: sync-configs prints its restart list only); ``check`` clears one an older version left.
+grouped. With it, each open condition the owner must act on has its own slug: ``gateway-health``,
+``check-failed`` and ``enroll-pending``. The machine conditions go elsewhere (``fleet_notice``, #189).
+``restart-<project>`` is no longer sent (#109: sync-configs prints its restart list only); ``check``
+clears one an older version left.
 
 The slugs recorded in U are kept in the notice BOOK (``owner-notices.json`` in the state dir),
 edited under a lock (``check`` writes it; ``sync-configs`` did before #109). ``settle`` clears every
@@ -289,8 +288,8 @@ def announce(
     pending: dict[str, dict],
     compose: Callable[[dict[str, dict]], list[tuple[str, list[str]]]],
 ) -> tuple[bool, list[str]]:
-    """Send the grouped plain messages *compose* makes of *pending* (an owner notice per condition
-    KIND is ``fleet_notice``'s, never one per box). Returns (all delivered, the names delivered)."""
+    """Send the grouped plain messages *compose* makes of *pending* (per condition
+    KIND the boxes are ``fleet_notice``'s). Returns (all delivered, the names delivered)."""
     sent, done = True, []
     for text, names in compose(pending):
         logger.warning("check: %s", text.replace("\n", " "))
