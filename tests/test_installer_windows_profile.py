@@ -96,6 +96,11 @@ def test_the_uninstaller_stops_before_its_first_change_when_there_is_no_profile(
     assert "nothing was changed on this box" in block and block.splitlines()[-1].strip().startswith(
         "Exit-RemoteOSUninstaller")
     assert "exit 1" in _function(text, "Exit-RemoteOSUninstaller")
+    # Nobody at the console: the account of the server's task or a stop, never the admin who runs this (#167 review)
+    assert "$desktopUser = $env:USERNAME" not in text
+    unknown = text.split("if (-not $desktopUser) {\n")
+    assert len(unknown) == 3 and "Get-ScheduledTask" in unknown[1] and "RemoteOSMCP" in unknown[1]
+    assert unknown[2].split("\n}\n", 1)[0].splitlines()[-1].strip() == "Exit-RemoteOSUninstaller"
     flow = text.index("if (-not $desktopProfile) {")
     for change in ("schtasks /End", "Stop-Process -Id", "Unregister-ScheduledTask", "Remove-NetFirewallRule",
                    "Remove-RemoteOSTree $folder"):

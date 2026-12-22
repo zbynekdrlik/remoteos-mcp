@@ -50,7 +50,7 @@ $global:Signer = 'Microsoft Corporation'
 function New-FakeProcess($Name, $Owner) { [pscustomobject]@{ Name = $Name; Owner = $Owner; ProcessId = 4242 } }
 function Get-CimInstance { param($ClassName, $Filter)
     if ($Filter -like 'ProcessId*') { $global:Procs | Where-Object { $Filter -eq "ProcessId=$($_.ProcessId)" } }
-    else { $global:Procs } }
+    else { $global:Procs | Where-Object { $Filter -like "*Name='$($_.Name)'*" } } }
 function Invoke-CimMethod { param($InputObject, $MethodName) [pscustomobject]@{ Sid = $InputObject.Owner } }
 # Task Scheduler's COM objects, one folder: the reader itself is tested with optimize.ps1
 function New-FakeTaskList($Items) {
@@ -247,7 +247,7 @@ def test_the_newer_build_is_removed_when_nothing_of_it_is_left(pc):
     ("function Drop-Tasks { $global:TaskNames = @($global:TaskNames[1]) }\n", "the task OneDrive Standalone Update"),
     # Nothing says whose it is
     ("function Drop-Tasks { $global:TaskNames = @('OneDrive Standalone Update Task v2') }\n",
-     "the task OneDrive Standalone Update")])
+     "the task OneDrive Standalone Update (account unknown)")])
 def test_what_the_newer_build_leaves_behind_is_named_and_a_run_after_its_removal_is_ok(pc, keeps, says):
     _newer(pc)
     pc.files("a")
@@ -268,7 +268,8 @@ def test_only_leftovers_and_no_uninstall_entry_are_named_and_not_an_ok(pc):
     (pc.local / REST).write_bytes(b"fake")
     code, out = pc.run("$global:TaskNames = @(\"OneDrive Reporting Task-$global:Mine\")\n")
     assert code == 1
-    _refused(pc, out, "its uninstall entry is missing", f"the file {REST}, the task OneDrive Reporting", "step 6e (b)")
+    left = f"the file {REST}, the task OneDrive Reporting"
+    _refused(pc, out, "its uninstall command is missing", left, "step 6e (b)")
 
 
 def test_what_belongs_to_another_user_or_to_everybody_does_not_count(pc):
@@ -461,7 +462,7 @@ def test_a_missing_uninstall_entry_is_not_an_unexpected_command(pc, gone):
     code, out = pc.run()
     assert code == 1 and "not the expected one" not in out, out
     # It names the case, what is left, and where the steps by hand are
-    _refused(pc, out, "its uninstall entry is missing", "OneDrive.exe, the autostart", "step 6e (b)")
+    _refused(pc, out, "its uninstall command is missing", "OneDrive.exe, the autostart", "step 6e (b)")
 
 
 @pytest.mark.parametrize("user", [True, False])

@@ -23,6 +23,9 @@ FAKES = """
 function query { $env:REMOTEOS_TEST_SESSIONS -split '\\|' }
 function schtasks { Write-Host 'CHANGE schtasks' }
 function Get-CimInstance { }
+function Get-ScheduledTask { param($TaskName, $TaskPath)
+    $user = $env:REMOTEOS_TEST_TASK_USER
+    if ($user) { [pscustomobject]@{ Principal = [pscustomobject]@{ UserId = $user } } } }
 function Stop-Process { Write-Host 'CHANGE Stop-Process' }
 function Unregister-ScheduledTask { Write-Host 'CHANGE Unregister-ScheduledTask' }
 function Remove-NetFirewallRule { Write-Host 'CHANGE Remove-NetFirewallRule' }
@@ -49,8 +52,11 @@ class Box:
                 (folder / name / "config.json").write_text("{}")
         (self.data / "remoteos-mcp").mkdir(parents=True)
 
-    def uninstall(self, desktop_user: str, running_user: str, profile: Path | None) -> subprocess.CompletedProcess:
-        """*profile* = the folder that the ProfileList names for the runner's own SID; None = no entry."""
+    def uninstall(self, desktop_user: str, running_user: str, profile: Path | None,
+                  task_user: str = "") -> subprocess.CompletedProcess:
+        """*desktop_user* "" = nobody at the console, *task_user* = the account of the server's task, *profile* = the
+        folder that the ProfileList names for the runner's own SID (None = no entry)."""
+        console = f"|>{desktop_user}  console  1  Active" if desktop_user else "| otheradmin  rdp-tcp#1  2  Active"
         text = UNINSTALLER.read_text(encoding="utf-8")
         assert text.count(PROFILE_LIST) == 1
         entry = "" if profile is None else f"""
@@ -67,7 +73,8 @@ New-ItemProperty -Path $key.PSPath -Name ProfileImagePath -Value {_q(profile)} |
             made = _run(setup)
             assert made.returncode == 0, made.stdout + made.stderr
             return _run(script, USERNAME=running_user, USERPROFILE=str(self.admin), ProgramData=str(self.data),
-                        REMOTEOS_TEST_SESSIONS=f" USERNAME  SESSIONNAME  ID  STATE|>{desktop_user}  console  1  Active")
+                        REMOTEOS_TEST_SESSIONS=" USERNAME  SESSIONNAME  ID  STATE" + console,
+                        REMOTEOS_TEST_TASK_USER=task_user)
         finally:
             _run(clean)
 
@@ -104,6 +111,22 @@ def test_no_profile_of_the_desktop_user_stops_it_before_the_first_change(box, ca
     assert box.left() == ALL
 
 
+@pytest.mark.parametrize("form", ["{user}", "{computer}\\{user}"])
+def test_with_nobody_at_the_console_the_server_s_task_names_the_user(box, form):
+    user = form.format(user=os.environ["USERNAME"], computer=os.environ["COMPUTERNAME"])
+    result = box.uninstall("", "otheradmin", box.desktop, task_user=user)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert box.left() == {"otheradmin/.remoteos-mcp", "otheradmin/.winremote-mcp"}, result.stdout
+
+
+def test_with_nobody_at_the_console_and_no_task_nothing_is_removed(box):
+    # The admin who runs it is no guess for the desktop user
+    result = box.uninstall("", "otheradmin", box.desktop)
+    assert result.returncode == 1 and "CHANGE" not in result.stdout, result.stdout + result.stderr
+    assert "the desktop user is unknown" in result.stdout and "nothing was changed on this box" in result.stdout
+    assert box.left() == ALL
+
+
 def test_the_desktop_user_s_own_run_uses_its_own_profile(box):
     # No entry in the ProfileList: it is not needed for the account that runs the script
     user = os.environ["USERNAME"]
@@ -115,6 +138,8 @@ def test_the_desktop_user_s_own_run_uses_its_own_profile(box):
 @pytest.mark.parametrize(("sessions", "expected"), [
     ([" USERNAME  SESSIONNAME  ID  STATE", ">foh  console  1  Active"], "foh"),
     ([" admin  rdp-tcp#1  2  Active", " foh  console  1  Active"], "foh"),
+    ([">some user             console             1  Active      none   1/1/2026 8:00 AM"], "some user"),
+    ([" foh  console  1  Disc"], ""),
     (["No User exists for *"], ""),
 ])
 def test_the_desktop_user_is_the_one_at_the_console(tmp_path, sessions, expected):

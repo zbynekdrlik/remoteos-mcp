@@ -387,14 +387,17 @@ def test_the_skill_says_what_the_newer_onedrive_leaves_and_how_it_is_removed_by_
     source = (SKILL / "onedrive.ps1").read_text()
     for word in ("OneDrive.Sync.Service.exe", "OneDriveStandaloneUpdater.exe", "/removeonedrive"):
         assert word in step and word in source, word
-    for word in ("`Reporting`", "`Standalone Update`", "its uninstall entry is missing", "more than one form",
-                 "every snapshot without a `.done` file", "not covered here"):
+    for word in ("`Reporting`", "`Standalone Update`", "its uninstall command is missing", "more than one form",
+                 "every snapshot without a `.done` file", "not covered here", "the scheduled tasks could not be read",
+                 "no official source"):
         assert word in step, word
     partly = step.split("**(b) Only partly removed", 1)[1].split("**(c)", 1)[0]
     order = [partly.index(word) for word in (
         "approves", "only these are left", "End the process", "Delete the tasks", "Delete the files",
         "run `onedrive` again. Without a first snapshot")]
     assert order == sorted(order)
+    for word in ("no first snapshot", "ends with this user's SID", "`(account unknown)`"):
+        assert word in partly, word
     assert "step 6e (b)" in source and "Unregister" not in source and "DeleteTask" not in source
 
 
