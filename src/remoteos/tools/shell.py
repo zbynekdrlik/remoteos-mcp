@@ -59,7 +59,9 @@ def Shell(command: str, timeout: int = SHELL_DEFAULT_TIMEOUT_S, cwd: str = "") -
 
     On Windows the command runs unchanged in a console switched to UTF-8 before PowerShell
     starts, so PowerShell's output comes back as exact Unicode; error records, exit codes and
-    ``param(...)`` are plain PowerShell's. On macOS/Linux the output is read in the locale's
+    ``param(...)`` are plain PowerShell's. The command, and every program it starts, runs at
+    BelowNormal priority on Windows: start an application with App(action="launch"), which gives
+    it Normal. On macOS/Linux the output is read in the locale's
     encoding. On Linux the command also gets the server user's own session variables the
     service lacks (XDG_RUNTIME_DIR, the D-Bus session bus, DISPLAY), so ``systemctl --user``
     works. Start a GUI program detached (``setsid -f prog >/dev/null 2>&1``): a plain

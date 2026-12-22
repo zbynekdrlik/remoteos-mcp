@@ -634,8 +634,11 @@ def launch_app(name: str, args: str = "") -> str:
     """Launch application via PowerShell Start-Process; a non-zero exit (e.g. no such app) raises (#32).
 
     The name and the arguments are single-quoted literals (#39): ``$(...)`` in either is text.
+
+    The launching PowerShell first raises itself to Normal (#122): Task Scheduler runs the server
+    BelowNormal, and Windows hands that class down to every child, so the application kept it for life.
     """
-    cmd = f"Start-Process {ps_literal(name)}"
+    cmd = f"(Get-Process -Id $PID).PriorityClass = 'Normal'; Start-Process {ps_literal(name)}"
     if args:
         cmd += f" -ArgumentList {ps_literal(args)}"
     run_command(powershell_argv(cmd), timeout=10, check=True, label="PowerShell")

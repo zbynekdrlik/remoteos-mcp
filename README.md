@@ -1269,7 +1269,8 @@ irm https://raw.githubusercontent.com/zbynekdrlik/remoteos-mcp/main/uninstall.ps
   approves every client, so OAuth WITHOUT `--oauth-client-secret` lets anyone obtain a token
   (accepted next to the auth key): never turn it on without a secret (the server warns at start)
 - **App (Windows):** the name and the arguments are taken literally since #39: `$env:VAR` or
-  `$(...)` in them is no longer expanded by PowerShell
+  `$(...)` in them is no longer expanded by PowerShell. The application runs at Normal priority
+  (#122); one started from Shell inherits the agent's BelowNormal and loses the CPU to other programs
 - **`remoteos.toml` booleans** are real TOML booleans or the strings `true`/`false`/`1`/`0`/
   `yes`/`no`; anything else stops the server with an error naming the key (#39)
 - **Dependency audit (#39):** CI runs `pip-audit -r constraints.txt` (Python 3.12 on Linux,

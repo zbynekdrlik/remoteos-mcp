@@ -1000,7 +1000,7 @@
    "readOnlyHint": null,
    "title": "App"
   },
-  "description": "Launch, switch to, or resize an application.",
+  "description": "Launch, switch to, or resize an application.\n\nOn Windows a launched application runs at Normal priority; one started from Shell gets\nShell's BelowNormal.",
   "execution": null,
   "icons": null,
   "inputSchema": {
@@ -1067,7 +1067,7 @@
    "readOnlyHint": null,
    "title": "Shell"
   },
-  "description": "Execute a shell command (PowerShell on Windows, zsh on macOS, bash on Linux).\n\nOn Windows the command runs unchanged in a console switched to UTF-8 before PowerShell\nstarts, so PowerShell's output comes back as exact Unicode; error records, exit codes and\n``param(...)`` are plain PowerShell's. On macOS/Linux the output is read in the locale's\nencoding. On Linux the command also gets the server user's own session variables the\nservice lacks (XDG_RUNTIME_DIR, the D-Bus session bus, DISPLAY), so ``systemctl --user``\nworks. Start a GUI program detached (``setsid -f prog >/dev/null 2>&1``): a plain\n``prog &`` keeps the output open, so the call runs to its timeout and the program is\nstopped with it. A prompt (ssh, sudo -A, a locked keyring) may open a dialog on the screen\ninstead of failing: run it non-interactively (``ssh -o BatchMode=yes``,\n``env -u DBUS_SESSION_BUS_ADDRESS``).\n\nThe text reply is stdout, ``[STDERR] \u2026`` and ``[Exit code: N]``; the structured content has\nthe exact ``stdout``, ``stderr`` and ``exit_code``, for a client that must not parse text.",
+  "description": "Execute a shell command (PowerShell on Windows, zsh on macOS, bash on Linux).\n\nOn Windows the command runs unchanged in a console switched to UTF-8 before PowerShell\nstarts, so PowerShell's output comes back as exact Unicode; error records, exit codes and\n``param(...)`` are plain PowerShell's. The command, and every program it starts, runs at\nBelowNormal priority on Windows: start an application with App(action=\"launch\"), which gives\nit Normal. On macOS/Linux the output is read in the locale's\nencoding. On Linux the command also gets the server user's own session variables the\nservice lacks (XDG_RUNTIME_DIR, the D-Bus session bus, DISPLAY), so ``systemctl --user``\nworks. Start a GUI program detached (``setsid -f prog >/dev/null 2>&1``): a plain\n``prog &`` keeps the output open, so the call runs to its timeout and the program is\nstopped with it. A prompt (ssh, sudo -A, a locked keyring) may open a dialog on the screen\ninstead of failing: run it non-interactively (``ssh -o BatchMode=yes``,\n``env -u DBUS_SESSION_BUS_ADDRESS``).\n\nThe text reply is stdout, ``[STDERR] \u2026`` and ``[Exit code: N]``; the structured content has\nthe exact ``stdout``, ``stderr`` and ``exit_code``, for a client that must not parse text.",
   "execution": null,
   "icons": null,
   "inputSchema": {
