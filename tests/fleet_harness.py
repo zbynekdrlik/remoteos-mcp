@@ -271,6 +271,20 @@ sys.exit(int(os.environ.get("FAKE_NOTIFY_EXIT", "0")))
 """
 
 
+# airuleset's `peer_channel.py send` (#189): the text on stdin, exit 0 only when a live session took it,
+# what happened on stderr. FAKE_PEER_EXIT=1 = no live session, FAKE_PEER_SLEEP = a call that hangs.
+_FAKE_PEER_CHANNEL = """#!{python}
+import json, os, sys, time
+text = sys.stdin.buffer.read().decode("utf-8")
+code = int(os.environ.get("FAKE_PEER_EXIT", "0"))
+with open(os.environ["FAKE_PEER_LOG"], "a") as log:
+    log.write(json.dumps({{"argv": sys.argv[1:], "text": text, "exit": code}}) + "\\n")
+time.sleep(float(os.environ.get("FAKE_PEER_SLEEP", "0")))
+print("delivered to 1 session(s)" if code == 0 else "remoteos-mcp has no live session", file=sys.stderr)
+sys.exit(code)
+"""
+
+
 def install_fake_airuleset(directory: Path, monkeypatch) -> tuple[Path, Path]:
     """A stand-in ``airuleset.py`` whose ``notify`` logs its argv (JSON line) to the returned log.
 
@@ -291,7 +305,20 @@ def install_fake_airuleset(directory: Path, monkeypatch) -> tuple[Path, Path]:
     log = directory / "notify-calls.jsonl"
     monkeypatch.setenv("FAKE_NOTIFY_LOG", str(log))
     monkeypatch.setenv("FAKE_NOTIFY_U", str(directory / "footer-u.json"))
+    peer = directory / "peer_channel.py"  # next to airuleset.py, as in the real checkout (#189)
+    peer.write_text(_FAKE_PEER_CHANNEL.format(python=sys.executable), encoding="utf-8")
+    monkeypatch.setenv("FAKE_PEER_LOG", str(directory / "peer-calls.jsonl"))
     return script, log
+
+
+def peer_calls(directory: Path) -> list[dict]:
+    """What the fake ``peer_channel.py`` in *directory* got: ``{"argv", "text", "exit"}`` per call (#189)."""
+    return remote_calls(directory / "peer-calls.jsonl")
+
+
+def session_texts(directory: Path) -> list[str]:
+    """The reports the live session of the fake peer channel really took, oldest first."""
+    return [call["text"] for call in peer_calls(directory) if call["exit"] == 0]
 
 
 def footer_u(directory: Path) -> dict[str, str]:
