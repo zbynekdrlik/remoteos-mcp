@@ -783,7 +783,9 @@ def test_the_text_of_an_unexpected_error_is_never_printed(pc, breaks, helpers):
     assert MARKER not in out and pc.profile.name not in "".join(
         line for line in out.splitlines() if not line.startswith("START ")), out
     # A case that the script does not cover: what to do is part of the line
-    assert "an unexpected error (IOException): not covered here, so remove nothing by hand and tell the owner" in out
+    # PowerShell wraps what is thrown inside a method call (the fake WaitForExit) in its own type
+    assert re.search(r"an unexpected error \((IOException|MethodInvocationException)\): "
+                     r"not covered here, so remove nothing by hand and tell the owner", out), out
 
 
 # --- real parts -----------------------------------------------------------------------------------------
