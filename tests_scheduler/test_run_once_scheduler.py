@@ -65,13 +65,14 @@ def test_a_job_runs_as_this_user_and_what_it_left_running_outlives_it(tmp_path):
 
 def test_a_killed_job_is_lost_and_does_not_run_again(tmp_path):
     ran = tmp_path / "ran"
-    job_id = _start(f"echo $$ >> '{ran}'; sleep 300")
+    job_id = _start(f"echo $$ >> '{ran}'; exec sleep 300")
     _until(lambda: ran.exists() and ran.read_text().strip())
     assert _registered(job_id)
     assert run_jobs.status(job_id)["status"] == "running"
     shell = int(ran.read_text())
     psutil.Process(shell).parent().kill()  # the runner
+    assert _ended(job_id)["status"] == "lost"
+    os.kill(shell, signal.SIGKILL)  # systemd keeps the unit (failed) for as long as the command runs on
     _until(lambda: not _registered(job_id))  # launchd starts the runner again: it only removes itself
     assert run_jobs.status(job_id)["status"] == "lost"
     assert ran.read_text() == f"{shell}\n"
-    os.kill(shell, signal.SIGKILL)
