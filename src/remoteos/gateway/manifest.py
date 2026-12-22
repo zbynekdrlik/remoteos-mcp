@@ -24,6 +24,17 @@ keys themselves, so it is allowed only for the gateway's own account (``sync.py`
 ``fleet_only = true`` (gateway mode only, #153) gives the project the ``fleet`` server alone: no
 per-machine entries, the same allow-list (``machines``).
 A project lists at least one machine; to take a project off, remove its table.
+
+An optional table names the rig lease and the boxes it covers (#165, ``rig_lease.py``)::
+
+    [rig_lease]
+    url = "http://lease-host:8890/rig-lease.json"
+
+    [rig_lease.machines]                             # <resource in the lease> = "<machine>"
+    strih-snv = "linux-strih-snv"
+
+While another project holds such a box, the gateway refuses a tool call to it. No table = off. A
+``direct`` project reaches these boxes through the gateway too, so the rule has no way around it.
 """
 
 from __future__ import annotations
@@ -37,9 +48,16 @@ import stat
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from remoteos.gateway import fileops
-from remoteos.gateway.registry import RegistryError, is_valid_machine_name, validate_consumer_name
+from remoteos.gateway.registry import (
+    RegistryError,
+    file_signature,
+    is_http_url,
+    is_valid_machine_name,
+    validate_consumer_name,
+)
 
 DEFAULT_MANIFEST_PATH = Path.home() / ".config" / "remoteos-gateway" / "projects.toml"
 DEFAULT_GATEWAY_URL = "http://100.104.8.125:8796"  # dev1's tailscale address + the gateway port
@@ -52,7 +70,10 @@ _HOST_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
 _ACCOUNT_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 _GATEWAY_URL_RE = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+")
 
-_TOP_KEYS = frozenset({"gateway", "projects"})
+_RESOURCE_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")  # as the lease's own resource table spells them
+
+_TOP_KEYS = frozenset({"gateway", "projects", "rig_lease"})
+_RIG_LEASE_KEYS = frozenset({"url", "machines"})
 _GATEWAY_KEYS = frozenset({"url"})
 _PROJECT_KEYS = frozenset({"host", "account", "config", "machines", "mode", "fleet_only"})
 _REQUIRED = ("host", "account", "config", "machines")
@@ -87,12 +108,45 @@ class Project:
 
 
 @dataclass(frozen=True)
+class RigLeaseTable:
+    url: str
+    machines: dict[str, str]  # the lease's resource -> the machine's name
+
+
+@dataclass(frozen=True)
 class Manifest:
     gateway_url: str
     projects: dict[str, Project]
+    rig_lease: RigLeaseTable | None = None
 
     def machine_url(self, machine: str) -> str:
         return f"{self.gateway_url}/{machine}/mcp"
+
+    def routed(self, project: Project) -> tuple[str, ...]:
+        """The machines *project* reaches through the gateway: all of them, or of a direct project
+        the rig boxes only (#165)."""
+        if project.mode == MODE_GATEWAY:
+            return project.machines
+        rig = set(self.rig_lease.machines.values()) if self.rig_lease is not None else set()
+        return tuple(machine for machine in project.machines if machine in rig)
+
+
+class ManifestFile:
+    """The manifest as a running gateway follows it: read again only when the file has changed."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._signature: object = object()  # never equal to a real one: the first read loads it
+
+    def changed(self) -> Manifest | None:
+        """The manifest when it changed since the last good read, else None. A missing file is an
+        empty manifest. One that cannot be used raises, now and at every call until it can be."""
+        signature = file_signature(self.path)
+        if signature == self._signature:
+            return None
+        manifest = load_manifest(self.path) if signature else Manifest(DEFAULT_GATEWAY_URL, {})
+        self._signature = signature
+        return manifest
 
 
 def load_manifest(path: Path) -> Manifest:
@@ -114,7 +168,9 @@ def load_manifest(path: Path) -> Manifest:
 def parse_manifest(data: dict, source: object = "manifest") -> Manifest:
     unknown = set(data) - _TOP_KEYS
     if unknown:
-        raise ManifestError(f"{source}: unknown top-level keys {sorted(unknown)} (use [gateway] and [projects.<name>])")
+        raise ManifestError(
+            f"{source}: unknown top-level keys {sorted(unknown)} (use [gateway], [projects.<name>] and [rig_lease])"
+        )
     gateway = data.get("gateway", {})
     if not isinstance(gateway, dict) or set(gateway) - _GATEWAY_KEYS:
         raise ManifestError(f"{source}: [gateway] may only set url")
@@ -133,7 +189,29 @@ def parse_manifest(data: dict, source: object = "manifest") -> Manifest:
         if where in files:
             raise ManifestError(f"{source}: projects {files[where]!r} and {name!r} write the same config file")
         files[where] = name
-    return Manifest(gateway_url=gateway_url.rstrip("/"), projects=projects)
+    rig_lease = _parse_rig_lease(data["rig_lease"], source) if "rig_lease" in data else None
+    return Manifest(gateway_url=gateway_url.rstrip("/"), projects=projects, rig_lease=rig_lease)
+
+
+def _parse_rig_lease(raw: object, source: object) -> RigLeaseTable:
+    where = f"{source}: [rig_lease]"
+    if not isinstance(raw, dict):
+        raise ManifestError(f"{where} must be a table")
+    if set(raw) - _RIG_LEASE_KEYS:
+        raise ManifestError(f"{where} has unknown keys {sorted(set(raw) - _RIG_LEASE_KEYS)}")
+    url, machines = raw.get("url"), raw.get("machines")
+    if not isinstance(url, str) or not is_http_url(url) or "@" in urlsplit(url).netloc:
+        raise ManifestError(f"{where} url must be an http(s) url without a login")  # never repeated
+    if (
+        not isinstance(machines, dict)
+        or not machines
+        or not all(_RESOURCE_RE.fullmatch(resource) for resource in machines)
+        or not all(isinstance(m, str) and is_valid_machine_name(m) for m in machines.values())
+    ):
+        raise ManifestError(f'{where} machines must be a table of <lease resource> = "<machine name>"')
+    if len(set(machines.values())) != len(machines):
+        raise ManifestError(f"{where} machines names a machine twice")
+    return RigLeaseTable(url=url, machines=dict(machines))
 
 
 def _same_file_key(account: str, config: str) -> str:
@@ -201,6 +279,7 @@ def remove_machines(path: Path, names: list[str], *, dry_run: bool = False) -> M
     gone = set(names)
     with _manifest_lock(path, dry_run):
         manifest = load_manifest(path)
+        _refuse_rig_boxes(path, manifest, gone)
         emptied = sorted(n for n, p in manifest.projects.items() if p.machines and set(p.machines) <= gone)
         if emptied:
             raise ManifestError(
@@ -223,6 +302,7 @@ def rename_machine(path: Path, old: str, new: str, *, dry_run: bool = False) -> 
         raise ManifestError(f"invalid machine name {new!r}: use letters, digits and . _ -")
     with _manifest_lock(path, dry_run):
         manifest = load_manifest(path)
+        _refuse_rig_boxes(path, manifest, {old})
         clash = sorted(n for n, p in manifest.projects.items() if new in p.machines)
         if clash and not any(old in p.machines for p in manifest.projects.values()):
             return manifest  # already renamed (a rerun after a later step failed): nothing to do
@@ -235,6 +315,17 @@ def rename_machine(path: Path, old: str, new: str, *, dry_run: bool = False) -> 
                 text = _edit_machines(text, name, lambda value: new if value == old else value)
                 expected[name] = replace(project, machines=tuple(new if m == old else m for m in project.machines))
         return _commit_edit(path, text, manifest, expected, f"rename {old} to {new}", dry_run)
+
+
+def _refuse_rig_boxes(path: Path, manifest: Manifest, names: set[str]) -> None:
+    """A machine that ``[rig_lease.machines]`` names is not removed or renamed: the table would then
+    name a machine that is gone, and the box would lose its protection without a word (#165)."""
+    named = sorted(names & set(manifest.rig_lease.machines.values())) if manifest.rig_lease is not None else []
+    if named:
+        raise ManifestError(
+            f"{path}: {', '.join(named)} is a rig box: change its line in [rig_lease.machines] by hand first;"
+            " nothing changed"
+        )
 
 
 def _manifest_lock(path: Path, dry_run: bool):
@@ -250,7 +341,7 @@ def _commit_edit(
         after = parse_manifest(tomllib.loads(edited), path)
     except (tomllib.TOMLDecodeError, ManifestError) as exc:
         raise ManifestError(f"{path}: could not {what}: {exc} — edit it by hand") from exc
-    if after.projects != expected or after.gateway_url != manifest.gateway_url:
+    if after != replace(manifest, projects=expected):
         raise ManifestError(f"{path}: could not {what}: edit it by hand")
     if not dry_run and after != manifest:
         target = fileops.expand(str(path))

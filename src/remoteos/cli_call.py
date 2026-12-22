@@ -18,6 +18,9 @@ switched to ``fleet_only`` keeps working that way; ``--list`` of a config with n
 asks the fleet's ``ListMachines``. A fleet reply is at most 20 MB, so a
 ``get`` of a file over about 7 MB needs the machine's own entry.
 
+A broadcast box that another project has reserved refuses the call (the gateway's rig lease, #165: a tool
+error, 125, that names the holder). ``--override-rig-lease REASON`` is the emergency way through.
+
 Exit codes:
 
 - ``Shell``: the remote command's exit code (Shell's structured ``exit_code``; from an older
@@ -48,8 +51,9 @@ import re
 import secrets
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import click
 
@@ -61,6 +65,7 @@ from remoteos.gateway.registry import (
     is_valid_machine_name,
     read_json_file,
 )
+from remoteos.gateway.rig_override import OVERRIDE_HEADER, encode_reason
 from remoteos.mcp_sse import allow_large_replies
 from remoteos.taskmanager import declared_runtime
 
@@ -123,6 +128,17 @@ class Machine:
     url: str
     authorization: str | None = field(default=None, repr=False)  # "Bearer <token>": never printed
     via_fleet: bool = False  # url is the gateway's /fleet/mcp: each tool goes through its Call
+    rig_override: str | None = None  # the reason to override another project's rig lease (#165)
+
+    def override_header(self) -> dict[str, str]:
+        """For the machine's own url at the gateway (``.../<name>/mcp``) only: at a direct url nothing
+        checks a lease, and nothing would take the header out."""
+        if self.rig_override is None or self.via_fleet or not self._is_gateway_url():
+            return {}
+        return {OVERRIDE_HEADER: encode_reason(self.rig_override)}
+
+    def _is_gateway_url(self) -> bool:
+        return urlsplit(self.url).path.rstrip("/").endswith(f"/{self.name}/mcp")
 
 
 def config_path(config: Path | None, project: str | None, cwd: Path | None = None) -> Path:
@@ -386,8 +402,6 @@ def _protocol_failure(exc: BaseException, machine: Machine) -> CallFailed | None
 
 def _display_url(url: str) -> str:
     """The url without a query string or userinfo (neither should hold a secret, but never show one)."""
-    from urllib.parse import urlsplit
-
     parts = urlsplit(url)  # resolve_machine let only is_http_url() urls through: this cannot raise
     port = f":{parts.port}" if parts.port else ""
     return f"{parts.scheme}://{parts.hostname or ''}{port}{parts.path}"
@@ -438,6 +452,7 @@ async def call_tool(machine: Machine, tool: str, arguments: dict, wait_s: float)
         return client
 
     headers = {"Authorization": machine.authorization} if machine.authorization else {}
+    headers.update(machine.override_header())
     transport = StreamableHttpTransport(machine.url, headers=headers, httpx_client_factory=http_client)
     # "legacy" = the plain initialize handshake every fleet machine (old and new fastmcp) and the
     # gateway's own probe use; "auto" would first probe server/discover on every call.
@@ -449,6 +464,8 @@ async def call_tool(machine: Machine, tool: str, arguments: dict, wait_s: float)
             connected = True
             if machine.via_fleet:
                 wrapped = {"machine": machine.name, "tool": tool, "arguments": arguments}
+                if machine.rig_override is not None:
+                    wrapped["override_rig_lease"] = machine.rig_override
                 result = await client.call_tool("Call", wrapped, raise_on_error=False, timeout=wait_s)
                 refused = _fleet_refusal(result, machine)
                 if refused is not None:
@@ -651,12 +668,14 @@ def plan(
     return lambda machine: run_tool(machine, tool, {}, wait)
 
 
-def _check_options(machine, tool, project, list_machines, timeout, cwd, json_args) -> None:
+def _check_options(machine, tool, project, list_machines, timeout, cwd, json_args, override) -> None:
     if project is not None and not _PROJECT_RE.fullmatch(project):
         raise click.UsageError(f"invalid project name {project!r}")
+    if override is not None and not override.strip():
+        raise click.UsageError("--override-rig-lease needs a reason")
     if list_machines:
-        if machine or tool or timeout is not None or cwd is not None or json_args is not None:
-            raise click.UsageError("--list takes no MACHINE, TOOL, --timeout, --cwd or --json")
+        if machine or tool or any(option is not None for option in (timeout, cwd, json_args, override)):
+            raise click.UsageError("--list takes no MACHINE, TOOL, --timeout, --cwd, --json or --override-rig-lease")
     elif not machine or not tool:
         raise click.UsageError("MACHINE and TOOL are required (or --list)")
 
@@ -675,8 +694,14 @@ def _check_options(machine, tool, project, list_machines, timeout, cwd, json_arg
 )
 @click.option("--cwd", help="Shell: the remote working directory.")
 @click.option("--json", "json_args", help="The tool's arguments as a JSON object (any tool).")
+@click.option(
+    "--override-rig-lease",
+    "override",
+    metavar="REASON",
+    help="Emergency only: run on a broadcast box although another project has reserved it. The reason is logged.",
+)
 @click.version_option(__version__, prog_name="remoteos-call")
-def main(machine, tool, args, config, project, list_machines, timeout, cwd, json_args) -> None:
+def main(machine, tool, args, config, project, list_machines, timeout, cwd, json_args, override) -> None:
     """Run TOOL on MACHINE over MCP: Shell COMMAND, put LOCAL REMOTE, get REMOTE LOCAL, or TOOL --json.
 
     Exit codes: Shell = the remote exit code; 0 = success; 125 = the tool failed; 126 = no result
@@ -685,7 +710,7 @@ def main(machine, tool, args, config, project, list_machines, timeout, cwd, json
     """
     if config is not None and project is not None:
         raise click.UsageError("--config and --project are exclusive")
-    _check_options(machine, tool, project, list_machines, timeout, cwd, json_args)
+    _check_options(machine, tool, project, list_machines, timeout, cwd, json_args, override)
     call = None if list_machines else plan(tool, args, timeout, cwd, json_args)
     target = None  # the resolved machine: its token is scrubbed from any unexpected message
     try:
@@ -701,7 +726,13 @@ def main(machine, tool, args, config, project, list_machines, timeout, cwd, json
                 _echo(name)
             code = 0
         else:
-            target = resolve_machine(load_servers(path), machine, path)
+            target = replace(resolve_machine(load_servers(path), machine, path), rig_override=override)
+            if override is not None and not target.via_fleet and not target.override_header():
+                _echo(
+                    f"remoteos-call: --override-rig-lease was not sent: the url of {target.name} does not end in"
+                    f" /{target.name}/mcp, as the gateway's do",
+                    err=True,
+                )
             prepare_process()
             code = call(target)
         sys.stdout.flush()  # a closed pipe surfaces here, inside the handler, not at exit
