@@ -55,7 +55,15 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install pip-audit==2.10.1
-      - run: pip-audit -r constraints.txt
+      # One exception, allowed by the owner on 22.12.2026 (#184): CVE-2026-137940 has no fixed Pillow
+      # yet, and it needs ImageMath, which nothing here uses. The second step fails as soon as the
+      # advisory names a fixed release: then update the pin and delete both the ignore and that step.
+      - run: pip-audit -r constraints.txt --ignore-vuln CVE-2026-137940
+      - name: The Pillow exception ends when a fixed release exists
+        shell: bash
+        run: >-
+          curl -fsS --retry 3 https://pypi.org/pypi/Pillow/13.0.0/json |
+          jq -e '[.vulnerabilities[] | select(.aliases | index("CVE-2026-137940")) | .fixed_in[]] | length == 0'
 
   # The bash installers (#12): shellcheck, and the macOS installer tests under bash 3.2 (macOS's
   # /bin/bash, which `curl | bash` runs there: no heredoc in $(...), no mapfile, no
