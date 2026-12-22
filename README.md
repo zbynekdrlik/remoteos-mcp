@@ -1188,12 +1188,15 @@ stream-pp = "linux-stream-pp"
   pass the lease by. `sync-configs` writes gateway entries for them (its consumer may use exactly those
   boxes) and direct entries for all other machines. **When the gateway is down:** comment both tables out
   and run `remoteos-gateway sync-configs`. It needs no running gateway and writes the direct entries
-  again; `remoteos-call` uses them at once, a Claude session after a restart. Afterwards undo both.
+  again; `remoteos-call` uses them at once, a Claude session after a restart. Afterwards undo it, run
+  `sync-configs` and restart the session once more.
 - **Turning it on:** upgrade the venv and restart the gateway FIRST, then add the tables, then run
   `sync-configs`. An older version refuses a `projects.toml` that has them. The running gateway picks an
   edit of the tables up by itself.
 - `machine remove` and `machine rename` refuse a machine that the table names: change its line first.
-  `sync-configs` refuses a table that names a machine the key store does not have.
+  `sync-configs` refuses a table that names a machine the key store does not have, and a key store that
+  holds a rig box under a second name (the same address): only the name in the table is protected. A
+  second name with another address of the box is not noticed.
 
 ## Scripts: `remoteos-call` (#70)
 

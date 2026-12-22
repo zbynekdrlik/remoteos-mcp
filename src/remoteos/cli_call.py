@@ -53,6 +53,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import click
 
@@ -132,9 +133,12 @@ class Machine:
     def override_header(self) -> dict[str, str]:
         """For the machine's own url at the gateway (``.../<name>/mcp``) only: at a direct url nothing
         checks a lease, and nothing would take the header out."""
-        if self.rig_override is None or self.via_fleet or not self.url.rstrip("/").endswith(f"/{self.name}/mcp"):
+        if self.rig_override is None or self.via_fleet or not self._is_gateway_url():
             return {}
         return {OVERRIDE_HEADER: encode_reason(self.rig_override)}
+
+    def _is_gateway_url(self) -> bool:
+        return urlsplit(self.url).path.rstrip("/").endswith(f"/{self.name}/mcp")
 
 
 def config_path(config: Path | None, project: str | None, cwd: Path | None = None) -> Path:
@@ -398,8 +402,6 @@ def _protocol_failure(exc: BaseException, machine: Machine) -> CallFailed | None
 
 def _display_url(url: str) -> str:
     """The url without a query string or userinfo (neither should hold a secret, but never show one)."""
-    from urllib.parse import urlsplit
-
     parts = urlsplit(url)  # resolve_machine let only is_http_url() urls through: this cannot raise
     port = f":{parts.port}" if parts.port else ""
     return f"{parts.scheme}://{parts.hostname or ''}{port}{parts.path}"
@@ -725,6 +727,12 @@ def main(machine, tool, args, config, project, list_machines, timeout, cwd, json
             code = 0
         else:
             target = replace(resolve_machine(load_servers(path), machine, path), rig_override=override)
+            if override is not None and not target.via_fleet and not target.override_header():
+                _echo(
+                    f"remoteos-call: --override-rig-lease was not sent: the entry {target.name} does not go through"
+                    " the gateway",
+                    err=True,
+                )
             prepare_process()
             code = call(target)
         sys.stdout.flush()  # a closed pipe surfaces here, inside the handler, not at exit

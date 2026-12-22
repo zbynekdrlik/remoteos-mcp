@@ -250,6 +250,6 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
 - **A direct project is mixed:** `Manifest.routed(project)` says which machines go through the gateway, and
   sync, the allow-list and the withdrawal all use it. Never test `mode` for "has a consumer".
 - `machine remove` / `rename` refuse a machine the table names, and sync refuses a table that names an unknown
-  machine: either would drop a box's protection without a word.
+  machine or a box with a second key store name at the same address: each would drop a box's protection without a word.
 - Deploy order: install -> restart the gateway -> add the table -> `sync-configs`. An older version refuses a
   manifest with the table.

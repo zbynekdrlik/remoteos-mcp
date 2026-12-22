@@ -58,6 +58,7 @@ from remoteos.gateway.direct_record import Record, load_record, record_path, sav
 from remoteos.gateway.keystore import bearer_value, mask_secret, missing_orgs
 from remoteos.gateway.live_sessions import report_restarts
 from remoteos.gateway.manifest import MODE_DIRECT, MODE_GATEWAY, Manifest, Project
+from remoteos.gateway.measure_registry import machine_host
 from remoteos.gateway.registry import (
     FLEET_SERVER,
     ORG_MISSING_HINT,
@@ -471,12 +472,7 @@ def validate_run(manifest: Manifest, keystore: dict[str, MachineEntry], *, local
             "manifest machines missing from the key store: " + ", ".join(missing)
             + " — add them with `remoteos-gateway machine set-key <name> --url <url>`; nothing was changed"
         )
-    rig = sorted(set(manifest.rig_lease.machines.values()) - set(keystore)) if manifest.rig_lease is not None else []
-    if rig:
-        raise SyncError(
-            f"[rig_lease.machines] names machines missing from the key store: {', '.join(rig)} — a box under a wrong"
-            " name has no protection; nothing was changed"
-        )
+    _validate_rig_boxes(manifest, keystore)
     unset = missing_orgs(keystore, sorted({m for p in manifest.projects.values() for m in p.machines}))
     if unset:
         raise SyncError(
@@ -498,6 +494,29 @@ def validate_run(manifest: Manifest, keystore: dict[str, MachineEntry], *, local
                 f" only for the gateway's own account ({me}@{local_host}); {project.name} is"
                 f" {project.account}@{project.host}. Nothing was changed."
             )
+
+
+def _validate_rig_boxes(manifest: Manifest, keystore: dict[str, MachineEntry]) -> None:
+    """The lease (#165) protects a box by its machine name, so that name must exist and be the only one."""
+    if manifest.rig_lease is None:
+        return
+    boxes = set(manifest.rig_lease.machines.values())
+    if missing := sorted(boxes - set(keystore)):
+        raise SyncError(
+            f"[rig_lease.machines] names machines missing from the key store: {', '.join(missing)} — a box under a"
+            " wrong name has no protection; nothing was changed"
+        )
+    names_at: dict[str, set[str]] = {}
+    for name, entry in keystore.items():
+        if (address := machine_host(entry.url)) is not None:
+            names_at.setdefault(address, set()).add(name)
+    double = sorted(" = ".join(sorted(names)) for names in names_at.values() if names & boxes and len(names) > 1)
+    if double:
+        raise SyncError(
+            f"a rig box has two machines in the key store: {'; '.join(double)} — the rig lease protects only the name"
+            " in [rig_lease.machines]: remove the other one (`remoteos-gateway machine remove`), or make it an alias."
+            " Nothing was changed."
+        )
 
 
 def _org_mix(project: Project, keystore: dict[str, MachineEntry]) -> str:
@@ -599,19 +618,25 @@ def sync_configs(
                 logger.info("sync-configs: project %s in place (%s)", project.name, target.label)
 
             gateway_consumers = {p.consumer for p in manifest.projects.values() if manifest.routed(p)}
+            present = {p.consumer: p.name for p in manifest.projects.values()}
             for name, consumer in sorted(registry.consumers.items()):
                 if consumer.managed_by != SYNC_MANAGER or name in gateway_consumers:
                     continue
+                if name in present:  # its entries are direct now, so the token left its file
+                    why = f"{present[name]} reaches no machine through the gateway now"
+                    undo = "the way back writes a new token and needs a restart"
+                else:
+                    why = "its project left the manifest"
+                    undo = "its token stays registered, so putting the project back needs no restart"
                 # Access goes (never broader than the manifest), the token hash stays: a mistaken
                 # manifest edit, undone, restores the project with the SAME token and no restart.
                 if prune:
-                    echo(f"consumer {name}: its project left the manifest (or is direct now) — "
+                    echo(f"consumer {name}: {why} — "
                          + ("would be removed (dry run)" if dry_run else "removed (--prune)"))
                     del registry.consumers[name]
                     continue
                 withdrawn = "access withdrawn" if consumer.machines else "access stays withdrawn"
-                echo(f"consumer {name}: its project left the manifest (or is direct now) — {withdrawn} (no machines;"
-                     f" its token stays registered, so putting the project back needs no restart)."
+                echo(f"consumer {name}: {why} — {withdrawn} (no machines; {undo})."
                      " `sync-configs --prune` removes the consumer.")
                 consumer.machines = []
             saver.commit()  # a no-op in a dry run

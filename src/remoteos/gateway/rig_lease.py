@@ -130,6 +130,7 @@ class RigLease:
     ) -> None:
         self._manifest = ManifestFile(manifest_path)
         self._manifest_ok = True
+        self._manifest_read: asyncio.Task | None = None  # one that still hangs
         self._monotonic = monotonic
         self._refresh_s = refresh_s
         self._table: RigLeaseTable | None = None
@@ -201,9 +202,13 @@ class RigLease:
         return bytes(body)
 
     async def _follow_manifest(self) -> None:
-        """A broken manifest keeps the last good table and projects, like the gateway's other files."""
+        """A broken manifest keeps the last good table and projects, like the gateway's other files. A
+        read that hangs holds up no round, and no second one starts beside it."""
+        if self._manifest_read is None:
+            self._manifest_read = asyncio.create_task(in_daemon_thread(self._manifest.changed))
+        reading = self._manifest_read
         try:
-            manifest = await in_daemon_thread(self._manifest.changed)
+            manifest = await asyncio.wait_for(asyncio.shield(reading), READ_S)
         except (ManifestError, OSError, RecursionError) as exc:
             if self._manifest_ok:  # the type only: the manifest's error texts repeat values
                 logger.warning(
@@ -214,6 +219,9 @@ class RigLease:
                 )
             self._manifest_ok = False
             return
+        finally:
+            if reading.done():
+                self._manifest_read = None
         self._manifest_ok = True
         if manifest is not None:
             self._apply(manifest)
@@ -229,7 +237,7 @@ class RigLease:
             logger.info("rig lease: off, no [rig_lease] table")
         else:
             boxes = ", ".join(f"{resource} = {machine}" for resource, machine in self._table.machines.items())
-            logger.info("rig lease: on, %s (%s)", self._table.url, boxes)
+            logger.info("rig lease: on, %s (%s)", self._table.url.partition("?")[0], boxes)
 
     def _say_known(self, problem: str) -> None:
         known = self._known()
@@ -264,6 +272,8 @@ class RigLease:
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            if self._manifest_read is not None:
+                self._manifest_read.cancel()
             await self._transport.aclose()
 
     async def _run(self) -> None:
