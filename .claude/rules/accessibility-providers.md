@@ -56,6 +56,8 @@ paths:
 - **A hung Mac app is an error, never an empty tree.** `_copy` raises `_NotAnswered` on CannotComplete
   and APIDisabled; `None` means only that the attribute is not there. In a walk it costs that part
   and the reply says so (`_walk`); a window that gives nothing is the error.
+- **An app that ended answers "cannot complete" (-25204), like a hung one** (seen on the runner), not
+  "invalid element": `_live` asks whether its process still runs.
 - **AX never reads `AXValue`:** a field can be a password. `name` = AXTitle, AXDescription, AXPlaceholderValue.
 - **`tests_macos/` runs against the real API** (CI job `macos-desktop`): GitHub's macOS runner has the GUI
   session and the Accessibility permission. `window_app.py` is an AppKit window; its Save button writes the
