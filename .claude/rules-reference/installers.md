@@ -79,6 +79,9 @@ The live-deploy procedure lives in the `/remoteos-install` skill. This file cove
 - `install.sh` resolves no short sha, so `macos_plan` refuses one. raw caches `main` for minutes: an
   upgrade right after a merge may run the previous installer against the new source; pass a sha.
 - The runners' `curl` has `--max-time 120`: a transient unit or a launchd job has no runtime limit.
+- **Linux runs it with `Nice=19`, idle I/O and `CPUQuota=50%` (#174):** nice alone does not reach OBS in
+  `user.slice`. "Not while live" is the box owner's `ExecCondition=` drop-in on the updater's unit
+  (README), never knowledge of OBS or the rig lease in here.
 - `systemd-run` answers 0 once the unit is queued, so a held install lock (or a failed download)
   still replies "started": `/health` decides, as the reply says.
 

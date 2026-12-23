@@ -44,6 +44,9 @@ WINDOWS_LOG_FILE = "upgrade.log"
 START_TIMEOUT_S = 30
 # The unattended runners have no runtime limit: a stalled download must end (as the installers' own).
 _CURL = "curl -fsSL --max-time 120"
+# The box may be streaming (#174). Nice orders only tasks of one slice, and OBS runs in another
+# (user.slice), so the quota is the hard limit. The server is its own unit: its priority stays.
+_LINUX_LOW_PRIORITY = ("Nice=19", "IOSchedulingClass=idle", "CPUQuota=50%")
 _SHORT_SHA = re.compile(r"[0-9a-f]{7,39}")
 _REF = re.compile(r"[A-Za-z0-9._/-]{1,100}")
 
@@ -92,6 +95,7 @@ def linux_plan(ref: str, stamp: str, euid: int) -> UpgradePlan:
         f"--setenv=REMOTEOS_MCP_REF={ref}",
         f"--property=StandardOutput=file:{log_path}",
         "--property=StandardError=inherit",
+        *(f"--property={limit}" for limit in _LINUX_LOW_PRIORITY),
         "/bin/bash",
         "-c",
         script,

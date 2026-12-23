@@ -105,6 +105,20 @@ def test_a_rerun_changes_no_updater_file_and_adds_no_reload(tmp_path):
     assert sum(argv == ["daemon-reload"] for argv in box.calls("systemctl")) == reloads + 1
 
 
+def test_the_box_owners_not_now_condition_survives_every_run(tmp_path):
+    """An ExecCondition= drop-in is how a box holds its updates while it streams (#174)."""
+    box = linux_box(tmp_path)
+    assert box.run().returncode == 0
+    drop_in = box.updater_service.with_name(box.updater_service.name + ".d") / "not-while-live.conf"
+    drop_in.parent.mkdir()
+    drop_in.write_text("[Service]\nExecCondition=/usr/local/bin/not-live\n")
+    box.updater_service.write_text("an older unit\n")  # so the run rewrites the unit next to it
+    result = box.run()
+    assert result.returncode == 0, output(result)
+    assert "ExecStart=" in box.updater_service.read_text()
+    assert drop_in.read_text() == "[Service]\nExecCondition=/usr/local/bin/not-live\n"
+
+
 def test_the_linux_uninstaller_removes_the_timer_before_the_venv(tmp_path):
     box = linux_box(tmp_path)
     assert box.run().returncode == 0

@@ -91,6 +91,18 @@ fails on a box is tried twice, then left alone until a newer one exists or an in
 The log: Windows and macOS `.remoteos-mcp\updater.log`, Linux `journalctl -u remoteos-mcp-updater`.
 Camera-box's enable-only cams get no timer: its provisioning updates them.
 
+On Linux the upgrade runs at the lowest CPU and disk priority and takes at most half of one core. A
+box that must not be upgraded at some moments (it streams or records) says so with a systemd drop-in
+of its own, `/etc/systemd/system/remoteos-mcp-updater.service.d/<name>.conf`, then `systemctl daemon-reload`:
+
+```ini
+[Service]
+ExecCondition=/usr/local/bin/<command>
+```
+
+Exit 0 = go on. Exit 1-254 = this run is skipped, not failed, and the next daily run asks again. The
+command must be quick. The installers never touch the drop-in; a `SelfUpgrade` call does not ask it.
+
 That's it. The script will:
 
 1. Check/install Python 3.11+
