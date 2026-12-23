@@ -66,6 +66,13 @@ class TestLinux:
     def test_a_root_unit_needs_no_sudo(self):
         assert selfupgrade.linux_plan("main", STAMP, 0).argv[0] == "systemd-run"
 
+    def test_the_installer_gives_way_to_what_the_box_is_for(self):
+        """OBS streams next to it (#174). Nice does not reach another slice, so the quota is the limit."""
+        argv = selfupgrade.linux_plan("main", STAMP, 0).argv
+        options = argv[: argv.index("/bin/bash")]
+        for wanted in ("--property=Nice=19", "--property=IOSchedulingClass=idle", "--property=CPUQuota=50%"):
+            assert wanted in options
+
     def test_the_command_line_gives_systemd_nothing_to_expand(self):
         line = selfupgrade.linux_plan("main", STAMP, 0).argv[-1]
         assert "$" not in line and "%" not in line
