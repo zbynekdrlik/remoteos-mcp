@@ -134,7 +134,7 @@ foreach ($folder in @($ConfigDir, $DataDir)) {
 Write-Host "        Done" -ForegroundColor Green
 
 # Also clean up legacy winremote-mcp if present
-Unregister-ScheduledTask -TaskName "WinRemoteMCP" -Confirm:$false -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName "WinRemoteMCP", "WinRemote MCP Server" -Confirm:$false -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "WinRemote MCP" -ErrorAction SilentlyContinue
 try { Remove-RemoteOSTree "$desktopProfile\.winremote-mcp" } catch {}
 

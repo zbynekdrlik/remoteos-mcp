@@ -1331,7 +1331,7 @@ if (Test-Path $oldConfigDir) {
     try { Remove-RemoteOSTree $oldConfigDir } catch { Write-Host "        [!] Could not remove ${oldConfigDir}: $_" -ForegroundColor Yellow }
     Write-Host "        Cleaned up old .winremote-mcp config" -ForegroundColor Gray
 }
-Unregister-ScheduledTask -TaskName "WinRemoteMCP" -Confirm:$false -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName "WinRemoteMCP", "WinRemote MCP Server" -Confirm:$false -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "WinRemote MCP" -ErrorAction SilentlyContinue
 $ErrorActionPreference = $prevEAP
 # Run as another account, pip and the import check would see THAT account's user site; the server
