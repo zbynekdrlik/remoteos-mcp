@@ -6,7 +6,9 @@ remoteos.toml, the ACL) is tested in real PowerShell 5.1: tests_windows/test_ins
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
+import pytest
 from installer_harness import INSTALLER_WINDOWS
 
 
@@ -551,3 +553,10 @@ def test_the_saved_pythonuserbase_starts_empty_and_an_uncaught_error_restores_it
     restore = "if ($script:remoteosUserBase) { $env:PYTHONUSERBASE = $script:remoteosUserBase.Previous }"
     trap = flow.index("trap {")
     assert flow[trap + 1] == restore and flow[trap + 2] == "break" and flow[trap + 3] == "}", flow[trap:trap + 4]
+
+
+@pytest.mark.parametrize("script", ["install.ps1", "uninstall.ps1"])
+def test_both_scripts_name_both_tasks_of_the_old_product(script):
+    """#204; tests_windows runs the line against a real task."""
+    text = (Path(__file__).parent.parent / script).read_text(encoding="utf-8")
+    assert 'Unregister-ScheduledTask -TaskName "WinRemoteMCP", "WinRemote MCP Server" ' in text
