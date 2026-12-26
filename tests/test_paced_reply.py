@@ -135,3 +135,24 @@ def test_small_messages_pass_unchanged():
 def test_get_asks_for_at_most_one_megabyte_at_a_time():
     """Measured harmless on the audio PC: 0 stalls in 14 reads."""
     assert cli_call.GET_CHUNK_BYTES <= 1_000_000
+
+
+def test_a_ping_from_another_task_never_lands_inside_a_reply():
+    """sse-starlette pings from its own task, without a lock: inside an event it is broken JSON."""
+    from remoteos.paced_reply import PIECE_BYTES, PacedReplyMiddleware
+
+    reply, ping = b"r" * (3 * PIECE_BYTES), b": ping\r\n\r\n"
+
+    async def app(scope, receive, send):
+        async with asyncio.TaskGroup() as tasks:
+            for body in (reply, ping):
+                tasks.create_task(send({"type": "http.response.body", "body": body, "more_body": True}))
+
+    sent = []
+
+    async def send(message):
+        await asyncio.sleep(0)  # the socket drains: the other task gets its turn
+        sent.append(message["body"])
+
+    asyncio.run(PacedReplyMiddleware(app)({"type": "http"}, None, send))
+    assert b"".join(sent) == reply + ping
