@@ -16,6 +16,7 @@ import remoteos.tools  # noqa: F401  (registers every tool on mcp)
 from remoteos import __version__, app, ha_app
 from remoteos.app import log, mcp
 from remoteos.config import discover_config_path, load_config
+from remoteos.paced_reply import PacedReplyMiddleware
 from remoteos.platform import is_linux, is_macos, is_windows
 from remoteos.security import IPAllowlistMiddleware, check_bind_exposure, parse_ip_allowlist
 from remoteos.taskmanager import manager as task_manager
@@ -345,7 +346,8 @@ def cli(
         oauth_validator = lambda tok: validate_oauth_token(oauth_store, tok)  # noqa: E731
 
     # ---- Middleware ----
-    middleware: list[Middleware] = []
+    # First = outermost: every reply leaves in small pieces (#202)
+    middleware: list[Middleware] = [Middleware(PacedReplyMiddleware)]
 
     if allowlist_entries:
         allowlist_networks = parse_ip_allowlist(allowlist_entries)
@@ -399,9 +401,9 @@ def cli(
         mcp.run(transport="stdio")
     else:
         logging.getLogger("uvicorn.error").addFilter(BannerFilter())
-        run_kwargs = dict(transport="streamable-http", host=host, port=port, stateless_http=True)
-        if middleware:
-            run_kwargs["middleware"] = middleware
+        run_kwargs = dict(
+            transport="streamable-http", host=host, port=port, stateless_http=True, middleware=middleware
+        )
         if platform.system() == "Windows":
             os.environ.setdefault("NO_COLOR", "1")
         # FastMCP 4.x run_http_async takes uvicorn_config, never uvicorn_args (#31; still so in 4.1.2).

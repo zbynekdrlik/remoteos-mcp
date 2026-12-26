@@ -96,9 +96,10 @@ CONNECT_TIMEOUT_S = 30.0
 # One FileUpload call of a put: 2.5 MB is 3.34 MB of base64, under a machine's 4 MiB per request.
 PUT_CHUNK_BYTES = 2_500_000
 PUT_SUFFIX = ".part"
-# One ranged FileDownload of a get (#180): 4 MB is ~5.3 MB of base64, twice in a reply (text and
-# structured content), under the fleet server's 20 MB per reply.
-GET_CHUNK_BYTES = 4_000_000
+# One ranged FileDownload of a get (#180): 1 MB is ~1.3 MB of base64, twice in a reply (text and
+# structured content). Measured harmless for the Dante audio of a PC whose agent still sends a
+# reply in one write (#202), where 4 MB and more are not proven.
+GET_CHUNK_BYTES = 1_000_000
 # A transfer call that failed for a transport reason is retried this many times in a row (#180);
 # the count starts again once the transfer moved forward. The waits between them, in seconds:
 TRANSFER_ATTEMPTS = 6
