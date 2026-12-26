@@ -33,7 +33,7 @@ paths:
   (`fleet._refusal` / `_session`): `_fleet_refusal` turns it into 126 like a 403/404/503 on the
   machine url; the machine's own errors stay 125. `--list` asks `ListMachines` only when the config
   has no machine entries (fleet_only), so a normal config lists offline. A fleet reply is capped
-  at 20 MB (`fleet._ReplyBudget`): `get` reads 4 MB ranges (#180), so only an old box's
+  at 20 MB (`fleet._ReplyBudget`): `get` reads 1 MB ranges (#180, #202), so only an old box's
   whole-file get meets it.
 - **`--override-rig-lease` (#165):** `Machine.rig_override` travels as a header on the machine's own gateway
   url, as the `override_rig_lease` argument through `fleet`, and not at all to a direct url. The gateway
