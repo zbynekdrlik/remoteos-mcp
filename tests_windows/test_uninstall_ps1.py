@@ -162,7 +162,8 @@ def test_the_old_product_s_second_task_goes_too(tmp_path, source):
 $ErrorActionPreference = 'Stop'
 $name = 'WinRemote MCP Server'
 $find = {{ @(Get-ScheduledTask | Where-Object TaskName -eq $name).Count }}
-Register-ScheduledTask -TaskName $name -Action (New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit') | Out-Null
+$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit'
+Register-ScheduledTask -TaskName $name -Action $action | Out-Null
 try {{
     $before = & $find
     {lines[0]}
