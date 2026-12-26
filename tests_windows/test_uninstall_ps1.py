@@ -4,6 +4,9 @@ The whole script runs. Every command that would change the runner is a function 
 profiles and ProgramData are folders of the test, and the ProfileList is a key of the test's own under HKCU. The
 running account is always the runner's: a test that needs "another administrator" gives the child another USERNAME
 and USERPROFILE, which is what the script compares and falls back to.
+
+The one exception is the test of the old product's second task (#204): it registers a real scheduled task and runs the
+real clean-up line, which also removes a real `WinRemoteMCP` task of the machine that runs it.
 """
 
 from __future__ import annotations
