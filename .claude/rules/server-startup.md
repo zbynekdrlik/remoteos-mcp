@@ -39,7 +39,8 @@ paths:
 - **`PacedReplyMiddleware` stays the FIRST middleware (#202).** The SDK hands a reply over as one body
   message and uvicorn waits only BEFORE a message, so without it a big reply is one `WSASend`: Windows
   holds it in non-paged memory and freeing it stalled an audio PC's Dante reception for up to 4 ms.
-  Inside `BaseHTTPMiddleware` its `send` would be a memory stream that never waits for the socket.
+  Its per-request lock keeps a message whole: sse-starlette pings from another task, and a ping between
+  two pieces is broken JSON at the client. Over TLS asyncio still writes up to about 512 KB at once.
 - **`--reload` cannot work.** FastMCP hands uvicorn an app OBJECT, and uvicorn reloads only an
   import-string app via `uvicorn.run`. The flag only prints a warning.
 - **stdio: stdout IS the JSON-RPC stream.** Every CLI status line goes to stderr
