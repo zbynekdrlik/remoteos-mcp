@@ -18,6 +18,7 @@ import pytest
 from test_install_ps1_key import _q
 
 UNINSTALLER = Path(__file__).parent.parent / "uninstall.ps1"
+INSTALLER = Path(__file__).parent.parent / "install.ps1"
 PROFILE_LIST = r"HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
 FAKES = """
 function query { $env:REMOTEOS_TEST_SESSIONS -split '\\|' }
@@ -149,3 +150,26 @@ def test_the_desktop_user_is_the_one_at_the_console(tmp_path, sessions, expected
     script.write_text("".join(functions) + f'Write-Host "<$({call})>"', encoding="utf-8-sig")
     result = _run(script)
     assert result.stdout.strip() == f"<{expected}>", result.stderr
+
+
+@pytest.mark.parametrize("source", [INSTALLER, UNINSTALLER], ids=lambda path: path.name)
+def test_the_old_product_s_second_task_goes_too(tmp_path, source):
+    """#204: the old product's task also had this name. The real cmdlet, and the first name does not exist."""
+    lines = re.findall(r'^Unregister-ScheduledTask .*"WinRemoteMCP".*$', source.read_text(encoding="utf-8"), re.M)
+    assert len(lines) == 1
+    script = tmp_path / "t.ps1"
+    script.write_text(f"""
+$ErrorActionPreference = 'Stop'
+$name = 'WinRemote MCP Server'
+$find = {{ @(Get-ScheduledTask | Where-Object TaskName -eq $name).Count }}
+Register-ScheduledTask -TaskName $name -Action (New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit') | Out-Null
+try {{
+    $before = & $find
+    {lines[0]}
+    Write-Host "<$before $(& $find)>"
+}} finally {{
+    Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+}}
+""", encoding="utf-8-sig")
+    result = _run(script)
+    assert result.stdout.strip() == "<1 0>", result.stdout + result.stderr
