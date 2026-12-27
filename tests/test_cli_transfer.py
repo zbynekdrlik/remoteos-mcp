@@ -47,6 +47,20 @@ def small_chunks(monkeypatch):
     monkeypatch.setattr(cli_call, "GET_CHUNK_BYTES", 100_000)
 
 
+@pytest.fixture
+def small_blocks(monkeypatch, small_chunks):
+    monkeypatch.setattr(cli_call, "GET_BLOCK_BYTES", 200_000)
+
+
+@pytest.fixture
+def files(tmp_path):
+    """A remote file of 650 000 bytes, its bytes, and where the get goes."""
+    payload = secrets.token_bytes(650_000)
+    remote = tmp_path / "remote.bin"
+    remote.write_bytes(payload)
+    return payload, remote, tmp_path / "back.bin"
+
+
 class Cut:
     """Wrap the real ``_run``: the Nth call of *tool* fails, before or after it reached the machine."""
 
@@ -197,7 +211,9 @@ def test_get_reads_in_ranges_and_matches_the_sha256(run, tmp_path, monkeypatch, 
         (300_000, 100_000),
         (400_000, 50_000),
     ]
-    assert cut.tools()[0] == "FileHash"
+    hashes = [args for tool, args in cut.calls if tool == "FileHash"]
+    assert all(0 < args["length"] <= cli_call.GET_BLOCK_BYTES for args in hashes)  # never the whole file at once
+    assert cut.tools()[0] == "FileHash" and cut.tools()[-2:] == ["FileHash", "FileHash"]
     assert not (tmp_path / "back.bin.part").exists()
 
 
@@ -248,28 +264,162 @@ def test_a_resumed_part_that_does_not_match_is_fetched_again_once(run, tmp_path,
     assert ran.code == 0, ran.stderr
     assert back.read_bytes() == payload
     offsets = [args["offset"] for tool, args in cut.calls if tool == "FileDownload"]
-    assert offsets == [100_000, 200_000, 0, 100_000, 200_000]
+    assert offsets == [0, 100_000, 200_000]  # the part is checked before anything is added to it
     assert "did not match" in ran.stderr
 
 
-def test_a_file_that_changes_during_a_fresh_get_is_an_error_and_writes_nothing(run, tmp_path, monkeypatch):
+def test_a_file_that_changes_after_every_read_is_an_error_and_writes_nothing(run, tmp_path, monkeypatch):
     remote = tmp_path / "remote.bin"
     remote.write_bytes(secrets.token_bytes(250_000))
     back = tmp_path / "back.bin"
     real = cli_call._run
 
-    def changes_after_the_hash(machine, tool, arguments, wait_s):
+    def changes_after_the_read(machine, tool, arguments, wait_s):
         reply = real(machine, tool, arguments, wait_s)
-        if tool == "FileHash":
+        if tool == "FileDownload":
             remote.write_bytes(secrets.token_bytes(250_000))
         return reply
 
-    monkeypatch.setattr(cli_call, "_run", changes_after_the_hash)
+    monkeypatch.setattr(cli_call, "_run", changes_after_the_read)
     ran = run(MACHINE, "get", str(remote), str(back))
     assert ran.code == 125
     assert "sha256 mismatch" in ran.stderr
     assert not back.exists()
     assert not (tmp_path / "back.bin.part").exists()
+
+
+@pytest.mark.parametrize("nth", [1, 2])
+def test_a_file_rewritten_at_the_same_size_during_a_get_is_never_mixed(run, tmp_path, monkeypatch, small_blocks, nth):
+    """Every block matches at its own moment, and the size stays: only the time of the change tells."""
+    remote = tmp_path / "remote.bin"
+    remote.write_bytes(secrets.token_bytes(450_000))
+    back = tmp_path / "back.bin"
+    real, hashes = cli_call._run, []
+
+    def changes_after_a_hash(machine, tool, arguments, wait_s):
+        reply = real(machine, tool, arguments, wait_s)
+        if tool == "FileHash":
+            hashes.append(arguments)
+            if len(hashes) == nth:
+                remote.write_bytes(secrets.token_bytes(450_000))
+        return reply
+
+    monkeypatch.setattr(cli_call, "_run", changes_after_a_hash)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    if nth == 1:  # before the first byte was copied: all of it is the new file
+        assert ran.code == 0, ran.stderr
+        assert back.read_bytes() == remote.read_bytes()
+        return
+    assert ran.code == 125 and "changed while it was read" in ran.stderr
+    assert not back.exists()
+
+    monkeypatch.setattr(cli_call, "_run", real)
+    assert run(MACHINE, "get", str(remote), str(back)).code == 0
+    assert back.read_bytes() == remote.read_bytes()
+
+
+def test_a_log_that_grows_during_a_get_gives_what_was_there_at_the_start(run, tmp_path, monkeypatch, small_blocks):
+    """It is only added to, so the bytes from before are still one file: checked once more, not refused."""
+    remote = tmp_path / "remote.log"
+    before = secrets.token_bytes(450_000)
+    remote.write_bytes(before)
+    back = tmp_path / "back.log"
+    real = cli_call._run
+
+    def grows_with_every_call(machine, tool, arguments, wait_s):
+        reply = real(machine, tool, arguments, wait_s)
+        with remote.open("ab") as log:
+            log.write(b"one more line\n")
+        return reply
+
+    monkeypatch.setattr(cli_call, "_run", grows_with_every_call)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 0, ran.stderr
+    assert back.read_bytes() == before
+
+
+def test_a_check_of_a_long_part_goes_on_where_the_line_dropped(run, files, monkeypatch, small_chunks):
+    payload, remote, back = files
+    monkeypatch.setattr(cli_call, "GET_BLOCK_BYTES", 50_000)
+    (back.parent / "back.bin.part").write_bytes(payload)
+    real, asked = cli_call._run, []
+
+    def every_fourth_call_drops(machine, tool, arguments, wait_s):
+        asked.append(arguments["offset"])
+        if len(asked) > 60:
+            raise cli_call.CallFailed(126, "the check never ends")
+        if len(asked) % 4 == 0:
+            raise _dropped()
+        return real(machine, tool, arguments, wait_s)
+
+    monkeypatch.setattr(cli_call, "_run", every_fourth_call_drops)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 0, ran.stderr
+    assert back.read_bytes() == payload
+    assert "resuming at 650000 of 650000 bytes" in ran.stderr
+    assert len(asked) == 15 + 4  # the size, 13 blocks, the size again, and the four that dropped
+
+
+def test_a_second_get_to_the_same_file_is_refused_and_hurts_nothing(run, files, monkeypatch, small_blocks):
+    payload, remote, back = files
+    real, second = cli_call._run, []
+
+    def another_get_meanwhile(machine, tool, arguments, wait_s):
+        if tool == "FileDownload" and arguments["offset"] == 300_000 and not second:
+            second.append(None)
+            second[0] = pytest.raises(cli_call.CallFailed, cli_call.run_get, machine, str(remote), back, wait_s)
+        return real(machine, tool, arguments, wait_s)
+
+    monkeypatch.setattr(cli_call, "_run", another_get_meanwhile)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 0, ran.stderr
+    assert back.read_bytes() == payload
+    assert second[0].value.code == 126 and "another get is writing" in second[0].value.message
+
+
+def test_a_part_that_became_the_finished_file_is_not_written(tmp_path, monkeypatch):
+    """The other get renamed the part between this one's open and its lock."""
+    import fcntl
+    import os
+
+    from remoteos import cli_transfer
+
+    part, back = tmp_path / "back.bin.part", tmp_path / "back.bin"
+    part.write_bytes(b"finished")
+    monkeypatch.setattr(fcntl, "flock", lambda *_: os.replace(part, back))
+    with pytest.raises(cli_call.CallFailed, match="another get"):
+        cli_transfer._open_part(part, None)
+    assert back.read_bytes() == b"finished"
+
+
+def test_a_file_system_without_locks_still_takes_a_get(tmp_path, monkeypatch):
+    import errno
+    import fcntl
+    import os
+
+    from remoteos import cli_transfer
+
+    def no_locks(*_):
+        raise OSError(errno.ENOLCK, "no locks")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    os.close(cli_transfer._open_part(tmp_path / "back.bin.part", None))
+
+
+def test_a_full_disk_leaves_no_empty_part(run, files, monkeypatch):
+    import errno
+
+    from remoteos import cli_transfer
+
+    _, remote, back = files
+
+    def full(*_):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(cli_transfer, "_read_range", full)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 126 and "No space left" in ran.stderr
+    assert not back.exists() and not (back.parent / "back.bin.part").exists()
 
 
 def test_a_get_through_the_fleet_is_not_limited_by_its_reply_cap(fleet_run, tmp_path):
@@ -283,6 +433,164 @@ def test_a_get_through_the_fleet_is_not_limited_by_its_reply_cap(fleet_run, tmp_
     assert _sha256(back.read_bytes()) == _sha256(payload)
 
 
+# -- blocks, checked against the machine (#212) -------------------------------------------------
+
+
+def asked_ranges(cut: Cut, tool: str) -> list[tuple[int, int]]:
+    return [(args["offset"], args["length"]) for name, args in cut.calls if name == tool]
+
+
+def test_each_block_is_hashed_right_after_it_was_copied(run, files, monkeypatch, small_blocks):
+    payload, remote, back = files
+    cut = Cut(monkeypatch, "none", nth=1)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert (ran.code, ran.stderr) == (0, "")
+    assert back.read_bytes() == payload
+    block = ["FileDownload", "FileDownload", "FileHash"]
+    assert cut.tools() == ["FileHash", *block * 3, "FileDownload", "FileHash", "FileHash"]
+    assert asked_ranges(cut, "FileHash")[1:] == [
+        (0, 200_000), (200_000, 200_000), (400_000, 200_000), (600_000, 50_000), (650_000, 1)
+    ]  # fmt: skip
+
+
+def damage(monkeypatch, offset: int, times: int):
+    """The reply that carries the range at *offset* has other bytes, *times* times."""
+    real, done = cli_call._run, []
+
+    def damaged(machine, tool, arguments, wait_s):
+        reply = real(machine, tool, arguments, wait_s)
+        if tool == "FileDownload" and arguments["offset"] == offset and len(done) < times:
+            done.append(True)
+            return _reply(f"base64:{arguments['length']}bytes:{'A' * (arguments['length'] * 4 // 3)}")
+        return reply
+
+    monkeypatch.setattr(cli_call, "_run", damaged)
+
+
+def test_a_wrong_block_is_read_once_more(run, files, monkeypatch, small_blocks):
+    payload, remote, back = files
+    monkeypatch.setattr(cli_call, "GET_CHUNK_BYTES", 60_000)  # whole base64 groups, for damage()
+    damage(monkeypatch, 260_000, times=1)
+    cut = Cut(monkeypatch, "none", nth=1)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 0, ran.stderr
+    assert back.read_bytes() == payload
+    assert ran.stderr.count("the block at 200000 did not match") == 1
+    offsets = [offset for offset, _ in asked_ranges(cut, "FileDownload")]
+    assert offsets.count(200_000) == 2 and offsets.count(0) == offsets.count(400_000) == 1
+
+
+def test_a_block_that_is_wrong_twice_ends_the_get_and_the_good_blocks_stay(run, files, monkeypatch, small_blocks):
+    payload, remote, back = files
+    monkeypatch.setattr(cli_call, "GET_CHUNK_BYTES", 60_000)
+    back.write_bytes(b"old")
+    damage(monkeypatch, 260_000, times=2)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 125 and "sha256 mismatch" in ran.stderr
+    assert back.read_bytes() == b"old"
+    assert (back.parent / "back.bin.part").read_bytes() == payload[:200_000]
+
+
+def test_a_resumed_part_is_cut_back_to_the_last_block_that_matches(run, files, monkeypatch, small_blocks):
+    payload, remote, back = files
+    part = back.parent / "back.bin.part"
+    part.write_bytes(payload[:250_000] + b"\0" + payload[250_001:500_000])
+    cut = Cut(monkeypatch, "none", nth=1)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 0, ran.stderr
+    assert back.read_bytes() == payload
+    assert min(offset for offset, _ in asked_ranges(cut, "FileDownload")) == 200_000
+    assert "300000 bytes" in ran.stderr and "resuming at 200000 of 650000 bytes" in ran.stderr
+
+
+@pytest.mark.parametrize("extra", [0, 10])
+def test_a_part_as_long_as_the_file_or_longer_needs_no_new_read(run, files, monkeypatch, small_blocks, extra):
+    payload, remote, back = files
+    (back.parent / "back.bin.part").write_bytes(payload + b"x" * extra)
+    cut = Cut(monkeypatch, "none", nth=1)
+    assert run(MACHINE, "get", str(remote), str(back)).code == 0
+    assert back.read_bytes() == payload
+    assert "FileDownload" not in cut.tools()
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["never-arrived", "reply-lost"])
+@pytest.mark.parametrize("nth", [1, 2, 3, 6])
+def test_a_dropped_hash_call_is_retried(run, files, monkeypatch, small_blocks, nth, after):
+    payload, remote, back = files
+    (back.parent / "back.bin.part").write_bytes(payload[:300_000])  # so call 2 and 3 check the resumed part
+    Cut(monkeypatch, "FileHash", nth=nth, after=after)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 0, ran.stderr
+    assert back.read_bytes() == payload and "retry 1 of 5" in ran.stderr
+
+
+def test_a_file_that_gets_shorter_is_an_error_and_the_next_get_goes_on(run, files, monkeypatch, small_blocks):
+    payload, remote, back = files
+    changed = payload[:640_000]
+    real = cli_call._run
+
+    def changes_at_the_end(machine, tool, arguments, wait_s):
+        if tool == "FileHash" and arguments["offset"] == len(payload):
+            remote.write_bytes(changed)
+        return real(machine, tool, arguments, wait_s)
+
+    monkeypatch.setattr(cli_call, "_run", changes_at_the_end)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 125 and "changed while it was read" in ran.stderr
+    assert not back.exists()
+
+    monkeypatch.setattr(cli_call, "_run", real)
+    cut = Cut(monkeypatch, "none", nth=1)
+    assert run(MACHINE, "get", str(remote), str(back)).code == 0
+    assert back.read_bytes() == changed
+    assert all(offset >= 600_000 for offset, _ in asked_ranges(cut, "FileDownload"))
+
+
+def test_a_file_whose_size_the_system_does_not_know_is_read_the_older_way(run, tmp_path, monkeypatch):
+    # /proc reports 0 bytes; the older way counts what it reads
+    from pathlib import Path
+
+    cut = Cut(monkeypatch, "none", nth=1)
+    back = tmp_path / "version"
+    ran = run(MACHINE, "get", "/proc/version", str(back))
+    assert (ran.code, ran.stderr) == (0, "")
+    assert back.read_bytes() == Path("/proc/version").read_bytes() != b""
+    assert [args for tool, args in cut.calls if tool == "FileHash"][1] == {"path": "/proc/version"}
+
+
+def test_an_agent_without_ranged_hashes_gets_todays_way(run, files, monkeypatch, small_blocks):
+    """0.7.0.dev86 to dev97: the whole file's sha256 first, then the ranges. A resumed part that does not
+    match in the end is dropped and read once more."""
+    payload, remote, back = files
+    (back.parent / "back.bin.part").write_bytes(secrets.token_bytes(100_000))
+    real = cli_call._run
+    monkeypatch.setattr(
+        cli_call,
+        "_run",
+        lambda machine, tool, arguments, wait_s: (
+            _NO_RANGED_HASH if tool == "FileHash" and "length" in arguments else real(machine, tool, arguments, wait_s)
+        ),
+    )
+    cut = Cut(monkeypatch, "none", nth=1)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 0, ran.stderr
+    assert back.read_bytes() == payload
+    assert [args for tool, args in cut.calls if tool == "FileHash"][1:] == [{"path": str(remote)}]
+    offsets = [offset for offset, _ in asked_ranges(cut, "FileDownload")]
+    assert (offsets[0], offsets.count(0), offsets.count(100_000)) == (100_000, 1, 2)
+    assert "did not match" in ran.stderr
+
+
+def test_a_part_that_is_no_file_of_ours_is_refused_and_left_alone(run, files):
+    import os
+
+    _, remote, back = files
+    planted = back.parent / "back.bin.part"
+    planted.mkdir()
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 126 and planted.is_dir() and not os.listdir(planted)
+
+
 # -- replies a real server cannot give (faked at the boundary) ------------------------------------
 
 
@@ -292,10 +600,17 @@ def _reply(text: str, is_error: bool = False):
     )
 
 
+_NO_RANGED_HASH = _reply(
+    "[task:0] 1 validation error\noffset\n  Unexpected keyword argument [type=unexpected_keyword_argument]",
+    is_error=True,
+)
+
+
 def test_a_box_without_ranges_gets_the_whole_file_as_before(monkeypatch, tmp_path):
     payload = b"hello"
     asked: list[tuple[str, dict]] = []
     replies = [
+        _NO_RANGED_HASH,
         _reply(f"[task:a] sha256:{_sha256(payload)} 5 bytes"),
         _reply(
             "[task:b] 1 validation error\noffset\n  Unexpected keyword argument [type=unexpected_keyword_argument]",
@@ -312,8 +627,8 @@ def test_a_box_without_ranges_gets_the_whole_file_as_before(monkeypatch, tmp_pat
     back = tmp_path / "back.bin"
     assert cli_call.run_get(_M, "/r", back, 9.0) == 0
     assert back.read_bytes() == payload
-    assert [tool for tool, _ in asked] == ["FileHash", "FileDownload", "FileDownload"]
-    assert asked[2][1] == {"path": "/r"}
+    assert [tool for tool, _ in asked] == ["FileHash", "FileHash", "FileDownload", "FileDownload"]
+    assert asked[1][1] == asked[3][1] == {"path": "/r"}
     assert not (tmp_path / "back.bin.part").exists()
 
 
@@ -405,6 +720,7 @@ def test_the_waits_between_tries_grow(run, tmp_path, monkeypatch, small_chunks):
 
 def test_the_whole_file_fallback_checks_the_sha256(monkeypatch, tmp_path):
     replies = [
+        _NO_RANGED_HASH,
         _reply(f"[task:a] sha256:{_sha256(b'other')} 5 bytes"),
         _reply("[task:b] offset\n  Unexpected keyword argument [type=unexpected_keyword_argument]", is_error=True),
         _reply("[task:c] base64:5bytes:aGVsbG8="),
@@ -424,6 +740,7 @@ def test_an_old_box_is_never_asked_for_a_big_file_in_one_reply(monkeypatch, tmp_
     size = 32 * 1024 * 1024 + over
     asked: list[dict] = []
     replies = [
+        _NO_RANGED_HASH,
         _reply(f"[task:a] sha256:{_sha256(b'other')} {size} bytes"),
         _reply("[task:b] offset\n  Unexpected keyword argument [type=unexpected_keyword_argument]", is_error=True),
         _reply("[task:c] base64:5bytes:aGVsbG8="),
@@ -440,16 +757,17 @@ def test_an_old_box_is_never_asked_for_a_big_file_in_one_reply(monkeypatch, tmp_
     assert caught.value.code == 125
     assert not back.exists() and not (tmp_path / "back.bin.part").exists()
     if over:
-        assert len(asked) == 2, "the whole file was asked for"
+        assert len(asked) == 3, "the whole file was asked for"
         assert "0.7.0.dev86" in caught.value.message and str(size) in caught.value.message
     else:
-        assert asked[2] == {"path": "/r"}
+        assert asked[3] == {"path": "/r"}
 
 
 def test_the_client_and_the_agent_have_the_same_limit_for_one_reply():
     from remoteos.tools import files
 
     assert cli_call.WHOLE_FILE_GET_MAX_BYTES == files.REPLY_MAX_FILE_BYTES
+    assert cli_call.GET_BLOCK_BYTES == files.HASH_RANGE_MAX_BYTES
 
 
 def test_python_m_cli_call_runs_put_with_the_same_exit_codes(tmp_path):

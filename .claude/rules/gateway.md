@@ -243,6 +243,12 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
   exception is the lease's own word: `held` with no readable holder refuses everybody.
 - The box's own `resources.<name>` entry decides, never the top-level `holder` (one of several). The format
   is dcontroller's (`rig/lease/rig_lease_state.py`); `degraded_view` has no `resources` at all.
+- **The one exception is a gentle copy (#212, owner 27.12.2026):** `copy_size` knows the two calls of
+  `remoteos-call get`; both sizes are pinned equal to the client's and the agent's by a test. A `length` that is not a small int
+  means the whole file at full disk speed: never widen this to another tool or to an unranged call.
+- A copy's turn (`RigLease.copy_turn`) ends in `_record`, like `end_call`, and after `COPY_TURN_S` at the latest. Starlette
+  does not cancel a handler whose client left, so `Gateway._copy_turn` watches `receive()`; the fleet's path IS
+  cancelled, and anyio cancels every further `await` there, so clean up without one. The lease is asked again after the wait.
 - The refusal's text must not start with `Machine '<name>'`: `remoteos-call` reads that as the gateway's own
   refusal (126). It is a tool error (125) on both paths.
 - **The poll uses the bare `AsyncHTTPTransport`:** an `httpx2` client logs every request at INFO, one line
