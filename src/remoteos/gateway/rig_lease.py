@@ -15,6 +15,9 @@ answers one question, :meth:`RigLease.held_against`.
 - **The box's own entry decides** (``resources.<name>``), never the top-level ``holder``: several
   projects can hold different boxes. ``stale: true`` = its holder is dead = free. ``held`` with no
   readable repo = held by nobody we know, so everybody is refused.
+- **A gentle copy passes** (#212): one small ranged read of a file (:func:`copy_size`), one at a time
+  per box (:meth:`RigLease.copy_turn`) and paced to ``copy_mb_per_s``, unless the holder's entry says
+  ``no_copies: true``. The gateway keeps the pace, so no client can ignore it.
 - **Whose lease it is:** the consumer's project (``projects.toml``, only a consumer that ``sync-configs``
   manages) against the last part of the holder's ``repo``.
 
@@ -48,8 +51,23 @@ STALE_S = 30.0  # without a good read for this long, the lease is unknown
 MAX_ANSWER_BYTES = 256 * 1024
 _JOB_CHARS = 120
 
+# The calls of `remoteos-call get`, and the most bytes one of them may read (#212)
+COPY_CALLS = {"FileDownload": 1_000_000, "FileHash": 16 * 1024 * 1024}
+# A turn ends when its call ends. A client that stops reading, or a box that hangs, ends no call.
+COPY_TURN_S = 300.0
+
 _REPO_RE = re.compile(r"(?:[A-Za-z0-9._-]{1,100}/)?[A-Za-z0-9._-]{1,100}")
 _TIME_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", re.ASCII)
+
+
+def copy_size(tool: object, arguments: object) -> int | None:
+    """The bytes a gentle copy call reads, or None: any other call, also the same tool without a small
+    ``length``. An agent that knows no ranges refuses the arguments and reads nothing."""
+    limit = COPY_CALLS.get(tool) if isinstance(tool, str) else None
+    length = arguments.get("length") if isinstance(arguments, dict) else None
+    if limit is None or type(length) is not int or not 1 <= length <= limit:
+        return None
+    return length
 
 
 class BadAnswer(Exception):
@@ -64,6 +82,7 @@ class Hold:
     repo: str | None  # None: held, but by nobody we can name
     job: str | None = None
     until: str | None = None  # the holder's own estimate, UTC
+    no_copies: bool = False  # the holder forbids gentle copies too (#212)
 
     @property
     def holder(self) -> str:
@@ -72,12 +91,22 @@ class Hold:
     def belongs_to(self, project: str | None) -> bool:
         return None not in (project, self.repo) and self.repo.rsplit("/", 1)[-1].casefold() == project.casefold()
 
-    def refusal(self) -> str:
-        """What the caller reads instead of the tool's result."""
+    def refusal(self, copies_on: bool) -> str:
+        """What the caller reads instead of the tool's result. *copies_on*: the gateway lets copies through."""
         job = f' (job "{self.job}")' if self.job else ""
         until = f"expected release {self.until}" if self.until else "no release time given"
+        if self.no_copies:
+            copies = " The holder also forbids copying files from it meanwhile."
+        elif copies_on:
+            copies = (
+                " Meanwhile only `remoteos-call <machine> get <remote> <local>` passes, slowly, and only when"
+                " the box's agent is 0.7.0.dev98 or newer."
+            )
+        else:
+            copies = " Copying files from a reserved box is switched off on this gateway."
         return (
             f"Refused, the tool did not run: the rig box {self.resource} is reserved by {self.holder}{job}, {until}."
+            f"{copies}"
             " Wait until it is released. Only in an emergency, override it for this one call and say why:"
             " `override_rig_lease` of the fleet server's Call, or"
             ' `remoteos-call --override-rig-lease "<reason>" ...`.'
@@ -117,7 +146,16 @@ def _hold(resource: str, entry: dict) -> Hold:
         repo=repo if isinstance(repo, str) and _REPO_RE.fullmatch(repo) else None,
         job=clean(job, _JOB_CHARS) or None if isinstance(job, str) else None,
         until=until if isinstance(until, str) and _TIME_RE.fullmatch(until) else None,
+        no_copies=entry.get("no_copies") is True,
     )
+
+
+class _CopyLane:
+    """The gentle copies from one box: one at a time, each after the pause the one before it earned."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.free_at = 0.0
 
 
 class RigLease:
@@ -138,6 +176,7 @@ class RigLease:
         self._projects: dict[str, str] = {}  # consumer -> project
         self._held: dict[str, Hold] = {}  # resource -> its holder, from the last good read
         self._read_at: float | None = None  # when that read began; None = unknown
+        self._copies: dict[str, _CopyLane] = {}  # machine -> its lane
         # what the log said last, so it speaks once per change
         self._said_known: bool | None = None
         self._said_unknown: frozenset[str] = frozenset()
@@ -158,6 +197,44 @@ class RigLease:
             if hold is not None and not hold.belongs_to(project):
                 return hold
         return None
+
+    def refusal(self, hold: Hold) -> str:
+        return hold.refusal(self._copy_pace() > 0)
+
+    def lets_copy(self, hold: Hold) -> bool:
+        return self._copy_pace() > 0 and not hold.no_copies
+
+    def _copy_pace(self) -> float:
+        return self._table.copy_mb_per_s * 1e6 if self._table is not None else 0.0
+
+    async def copy_turn(self, machine: str, size: int) -> Callable[[], None]:
+        """Wait until *machine* may send *size* bytes of a gentle copy. The result ends the turn: call it
+        when the call is over, any number of times. The pause counts from the start of the call, so a
+        call that is cut off has paid for what the box still reads."""
+        lane = self._copies.setdefault(machine, _CopyLane())
+        await lane.lock.acquire()
+        try:
+            await asyncio.sleep(max(0.0, lane.free_at - time.monotonic()))
+        except BaseException:
+            lane.lock.release()
+            raise
+        pace = self._copy_pace()  # 0: switched off meanwhile, and the caller asks again
+        lane.free_at = time.monotonic() + (size / pace if pace else 0.0)
+        ended = False
+
+        def end() -> None:
+            nonlocal ended
+            if not ended:
+                ended = True
+                limit.cancel()
+                lane.lock.release()
+
+        def cut() -> None:
+            logger.warning("rig lease: a copy call to %s runs over %d s, the next may start", machine, COPY_TURN_S)
+            end()
+
+        limit = asyncio.get_running_loop().call_later(COPY_TURN_S, cut)
+        return end
 
     def _known(self) -> bool:
         return self._read_at is not None and self._monotonic() - self._read_at <= STALE_S
@@ -242,7 +319,8 @@ class RigLease:
             logger.info("rig lease: off, no [rig_lease] table")
         else:
             boxes = ", ".join(f"{resource} = {machine}" for resource, machine in self._table.machines.items())
-            logger.info("rig lease: on, %s (%s)", self._table.url.partition("?")[0], boxes)
+            pace = f"at most {self._table.copy_mb_per_s:g} MB/s" if self._table.copy_mb_per_s else "none"
+            logger.info("rig lease: on, %s (%s), copies: %s", self._table.url.partition("?")[0], boxes, pace)
 
     def _say_known(self, problem: str) -> None:
         known = self._known()
@@ -258,7 +336,9 @@ class RigLease:
         if unknown - self._said_unknown:
             logger.warning("rig lease: no usable entry for %s: calls to it pass", ", ".join(sorted(unknown)))
         self._said_unknown = unknown
-        held = {resource: hold.holder for resource, hold in self._held.items()}
+        held = {
+            resource: hold.holder + (", no copies" if hold.no_copies else "") for resource, hold in self._held.items()
+        }
         for resource in sorted(held.keys() | self._said_held.keys()):
             if held.get(resource) == self._said_held.get(resource):
                 continue

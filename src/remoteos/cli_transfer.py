@@ -9,15 +9,17 @@ reply cap (20 MB of JSON, about 7 MB of file) was the largest file a fleet-only 
 - put: ``FileHash(<remote>.part)``. Its size is the offset to continue from, but only when its
   sha256 equals the sha256 of the same local prefix; anything else (no part, a longer part,
   another file's part) starts from zero, and the first chunk then replaces the part.
-- get: the size of ``<local>.part``. It cannot be compared with a remote prefix, so a resumed part
-  whose whole-file sha256 does not match is dropped and the get runs once more from zero.
+- get: ``<local>.part``, checked block by block (``GET_BLOCK_BYTES``) against ranged ``FileHash`` calls
+  and cut back to the last block that matches (#212). Nothing reads the whole file at once: each new
+  block is hashed on the machine right after it was copied, while it is still in its cache. An agent
+  without ranged ``FileHash`` (before 0.7.0.dev98) gets the older way: the whole file's sha256 first.
 
 A call that left no tool result for a transport reason (``CallFailed.retryable``: a timeout, a
 closed connection, a connect error, HTTP 5xx, the fleet's "unreachable") is tried again after a
 backoff, and every try starts with that resync, so a chunk that landed while its reply was lost is
 never appended twice. ``TRANSFER_ATTEMPTS`` failures in a row without progress end the transfer;
 a refusal (401/403/404/413) or a tool error is never retried. A killed run is resumed by the next
-run with the same rule. The final whole-file sha256 check and the rename stay as they were.
+run with the same rule. A put ends with a whole-file sha256 check, both end with the rename.
 
 Every remote call goes through ``cli_call._run`` (the network boundary the tests use), and the
 constants are read from ``cli_call`` at call time. This module imports ``cli_call`` lazily:
@@ -39,6 +41,7 @@ log = logging.getLogger("remoteos.cli_transfer")
 
 _READ_BYTES = 1024 * 1024
 _NOT_FOUND = "File not found: "
+_SIZE_PROBE_BYTES = 64 * 1024
 
 
 def _c():
@@ -103,12 +106,13 @@ def _hash(machine, path: str, wait_s: float, label: str) -> tuple[str, int] | No
     return match.group(1), int(match.group(2))
 
 
-def _local_digest(local: Path, size: int | None = None) -> tuple[str, int]:
-    """sha256 and size of *local*, or of its first *size* bytes."""
+def _local_digest(local: Path, size: int | None = None, offset: int = 0) -> tuple[str, int]:
+    """sha256 and size of *local* from *offset* on, or of *size* bytes there."""
     digest = hashlib.sha256()
     read = 0
     try:
         with local.open("rb") as source:
+            source.seek(offset)
             while (size is None or read < size) and (
                 piece := source.read(_READ_BYTES if size is None else min(_READ_BYTES, size - read))
             ):
@@ -230,6 +234,26 @@ class _NoRanges(Exception):
     """The machine's FileDownload takes no offset/length (older than 0.7.0.dev86)."""
 
 
+class _NoRangedHash(Exception):
+    """FileHash cannot check this file in blocks: the agent is older than 0.7.0.dev98, or the file system
+    does not know the file's size (``/proc``, a device)."""
+
+
+def _hash_range(machine, remote: str, offset: int, length: int, wait_s: float) -> tuple[str, int, int]:
+    """FileHash of a range: (sha256, the bytes that were there, the size of the whole file)."""
+    c = _c()
+    result = c._run(machine, "FileHash", {"path": remote, "offset": offset, "length": length}, wait_s)
+    reply = c.result_text(result)
+    if result.is_error:
+        if "unexpected_keyword_argument" in reply:
+            raise _NoRangedHash
+        raise c._tool_failed(result)
+    match = c._RANGE_HASH_RE.match(reply)
+    if not match:
+        raise c.CallFailed(c.EXIT_TOOL_ERROR, f"get: unexpected FileHash reply: {reply[:200]}")
+    return match.group(1), int(match.group(2)), int(match.group(3))
+
+
 def _decode_download(reply: str, label: str) -> bytes:
     c = _c()
     match = c._DOWNLOAD_RE.match(reply)
@@ -313,11 +337,123 @@ def _whole_file_get(machine, remote: str, local: Path, sha256: str, wait_s: floa
     return 0
 
 
+class _BlockGet:
+    """One get in checked blocks. ``part[:checked]`` is known to equal the machine's file; None = the part
+    an earlier run left has not been looked at yet."""
+
+    def __init__(self, machine, remote: str, local: Path, part: Path, mode, size: int, wait_s: float) -> None:
+        self.machine, self.remote, self.local, self.wait_s = machine, remote, local, wait_s
+        self.part, self.mode, self.size = part, mode, size
+        self.checked: int | None = None
+        self.failed_at: int | None = None  # the block that did not match once already
+        self.progress = _Progress()
+        self.opened = False
+
+    def attempt(self) -> None:
+        """Copy the rest; after a transport failure it runs again and goes on from what is there."""
+        c = _c()
+        with os.fdopen(_open_part(self.part, self.mode), "ab") as handle:
+            self.opened = True
+            if self.checked is None:
+                self._check_resumed(handle)
+            have = handle.seek(0, os.SEEK_END)
+            self.progress.offset = have
+            while self.checked < self.size:
+                end = min(self.checked + c.GET_BLOCK_BYTES, self.size)
+                while have < end:
+                    data = _read_range(self.machine, self.remote, have, min(c.GET_CHUNK_BYTES, end - have), self.wait_s)
+                    handle.write(data)
+                    handle.flush()
+                    have += len(data)
+                    self.progress.moved(have)
+                if self._matches(self.checked, end):
+                    self.checked = end
+                    self.progress.moved(end)
+                    continue
+                handle.truncate(self.checked)
+                if self.failed_at == self.checked:
+                    raise c.CallFailed(
+                        c.EXIT_TOOL_ERROR,
+                        f"get: sha256 mismatch, {self.remote} changed during the get? {self.local} is untouched",
+                    )
+                _say(f"get: the block at {self.checked} did not match the file's sha256; reading it again")
+                self.failed_at = have = self.checked
+
+    def _check_resumed(self, handle) -> None:
+        """Keep the part's blocks that match the machine's file, cut off the rest."""
+        have = handle.seek(0, os.SEEK_END)
+        good, usable = 0, min(have, self.size)
+        while good < usable:
+            end = min(good + _c().GET_BLOCK_BYTES, usable)
+            if not self._matches(good, end):
+                break
+            good = end
+            self.progress.moved(good)
+        if good < have:
+            handle.truncate(good)
+            _say(f"get: {have - good} bytes of {self.part} did not match the file; reading them again")
+        if good:
+            _say(f"get: resuming at {good} of {self.size} bytes ({self.part})")
+        self.checked = good
+
+    def _matches(self, start: int, end: int) -> bool:
+        """The bytes on this disk against the machine's own hash of the same range."""
+        there, _, _ = _hash_range(self.machine, self.remote, start, end - start, self.wait_s)
+        return there == _local_digest(self.part, end - start, start)[0]
+
+    def check_size(self) -> None:
+        """The file must still end where it did when the get began."""
+        c = _c()
+        _, more, size = _hash_range(self.machine, self.remote, self.size, 1, self.wait_s)
+        if more or size != self.size:
+            raise c.CallFailed(
+                c.EXIT_TOOL_ERROR,
+                f"get: {self.remote} no longer has the {self.size} bytes it had when the get began: is it still being"
+                f" written? {self.local} is untouched; the next get continues",
+            )
+
+
 def run_get(machine, remote: str, local: Path, wait_s: float) -> int:
-    """Read *remote* in ranges into ``<local>.part`` (resumed, retried), check its sha256, rename it."""
+    """Read *remote* into ``<local>.part`` (resumed, retried) in blocks checked by sha256, rename it."""
     c = _c()
     target, mode = c.write_target(local)
     part = target.parent / (target.name + c.PUT_SUFFIX)
+    probe: list = []
+    try:
+        _with_retries(
+            "get", _Progress(), lambda: probe.append(_hash_range(machine, remote, 0, _SIZE_PROBE_BYTES, wait_s))
+        )
+        _, read, size = probe[-1]
+        if read != min(size, _SIZE_PROBE_BYTES):
+            raise _NoRangedHash
+    except _NoRangedHash:
+        return _get_by_whole_hash(machine, remote, local, target, mode, part, wait_s)
+    copy = _BlockGet(machine, remote, local, part, mode, size, wait_s)
+    try:
+        _with_retries("get", copy.progress, copy.attempt)
+        _with_retries("get", copy.progress, copy.check_size)
+    except c.CallFailed:
+        if copy.opened:  # else the part is not ours to touch
+            _drop_empty(part)
+        raise
+    except OSError as exc:
+        raise c.CallFailed(c.EXIT_NO_CALL, f"cannot write {local}: {exc.strerror}") from None
+    c.move_into_place(part, target, mode, local)
+    return 0
+
+
+def _drop_empty(part: Path) -> None:
+    """A failed get keeps its part for the next one, but not one that holds nothing."""
+    try:
+        if part.stat().st_size == 0:
+            part.unlink()
+    except OSError as exc:
+        log.debug("an empty part was left: %s", type(exc).__name__)
+
+
+def _get_by_whole_hash(machine, remote: str, local: Path, target: Path, mode, part: Path, wait_s: float) -> int:
+    """The get before #212: the whole file's sha256 first, then the ranges."""
+    c = _c()
     found: list = []
     _with_retries("get", _Progress(), lambda: found.append(_hash(machine, remote, wait_s, "get")))
     if found[-1] is None:

@@ -6,6 +6,7 @@ paths:
   - "tests/test_cli_transfer.py"
   - "tests/test_cli_put_and_shell_fields.py"
   - "tests/test_cli_rig_override.py"
+  - "tests/test_gateway_rig_copy.py"
 ---
 
 # `remoteos-call`, the script client (#70) — gotchas
@@ -78,15 +79,19 @@ paths:
 - **Retry + resume (#180, `cli_transfer.py`; `cli_call` re-exports `run_put`/`run_get` at its END
   and `cli_transfer` imports `cli_call` lazily, so never import `cli_call` at `cli_transfer`'s top):**
   one rule, continue from what is really there. put: `FileHash(<remote>.part)` = the offset only when
-  it equals the sha256 of the same local prefix; get: the size of `<local>.part` (next to the
-  realpath target), and a resumed part that fails the final sha256 is dropped and read once more.
+  it equals the sha256 of the same local prefix; get: `<local>.part` (next to the realpath target),
+  checked block by block and cut back to what matches (`_BlockGet`, #212: `GET_BLOCK_BYTES` per ranged FileHash,
+  never one of the whole file). `_get_by_whole_hash` is the older way, still needed for an agent before
+  0.7.0.dev98 and for a file whose size the system does not know (`/proc`: the 64 KB probe brings more or fewer
+  bytes than the size says).
   Every retry starts with that resync: a blind retry appends a chunk twice when only the REPLY was
   lost (tested: `Cut(after=True)`). `CallFailed.retryable` is set where the reason is classified
   (`_transport_failure`: no status or >= 500; `_fleet_refusal`: "is unreachable through the gateway");
   a hand-made `CallFailed(126, ...)` is NOT retryable (the kill tests rely on it). Constants are read
   from `cli_call` at call time (`PUT_CHUNK_BYTES`, `GET_CHUNK_BYTES`, `TRANSFER_ATTEMPTS`,
-  `RETRY_BACKOFF_S`), so tests patch them there. Every put / get now asks FileHash FIRST: a
-  fake-reply test queues a `File not found: /r.part` (put) or the file's hash (get) before the rest.
+  `RETRY_BACKOFF_S`), so tests patch them there. Every put / get asks FileHash FIRST: a
+  fake-reply test queues a `File not found: /r.part` (put) or a ranged reply `… 5 bytes of 5` (get) before the rest,
+  and a get asks twice more: the block and, at the end, the size.
   A box without `FileDownload(offset, length)` (`unexpected_keyword_argument`) gets the whole-file get, but only
   up to `WHOLE_FILE_GET_MAX_BYTES` (32 MiB, equal to the agent's own `REPLY_MAX_FILE_BYTES`, #207).
 - **The MCP SDK hides HTTP statuses.** A non-2xx answer to a request becomes a JSON-RPC error

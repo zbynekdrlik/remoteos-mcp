@@ -3,7 +3,8 @@
 Each line carries: time, consumer, machine, HTTP method, JSON-RPC ``method``,
 ``params.name`` for ``tools/call``, status, outcome and duration, and ``measure_window`` only
 when the call reached a box another account holds (#151, ``measure.py``), and ``rig_lease`` only when
-it met another project's rig lease (#165: resource, holder, whether it was overridden). It NEVER carries
+it met another project's rig lease (#165: resource, holder, whether it was overridden, ``copy`` when it
+passed as a gentle copy, #212). It NEVER carries
 the bearer token, the machine key, any tool argument, or the reason of an override. Once the file passes
 ``max_bytes`` the writer moves it to ``<name>.<UTC time>.gz`` (#209: one overwritten ``.1`` held only
 two hours of calls). Each rotation deletes the rotated files older than ``keep_days`` and the oldest ones

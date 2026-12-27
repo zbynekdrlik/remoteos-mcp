@@ -30,10 +30,13 @@ An optional table names the rig lease and the boxes it covers (#165, ``rig_lease
     [rig_lease]
     url = "http://lease-host:8890/rig-lease.json"
 
+    copy_mb_per_s = 5                                # optional: the pace of a file copy, 0 = none
+
     [rig_lease.machines]                             # <resource in the lease> = "<machine>"
     strih-snv = "linux-strih-snv"
 
-While another project holds such a box, the gateway refuses a tool call to it. No table = off. A
+While another project holds such a box, the gateway refuses a tool call to it, except the small reads
+of a file copy, which it paces (#212). No table = off. A
 ``direct`` project reaches these boxes through the gateway too, so the rule has no way around it.
 """
 
@@ -73,7 +76,10 @@ _GATEWAY_URL_RE = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]+")
 _RESOURCE_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")  # as the lease's own resource table spells them
 
 _TOP_KEYS = frozenset({"gateway", "projects", "rig_lease"})
-_RIG_LEASE_KEYS = frozenset({"url", "machines"})
+_RIG_LEASE_KEYS = frozenset({"url", "machines", "copy_mb_per_s"})
+DEFAULT_COPY_MB_PER_S = 5.0
+# Slower, the pause after one 16 MiB hash comes near the 300 s a client waits for a call
+_MIN_COPY_MB_PER_S = 0.1
 _GATEWAY_KEYS = frozenset({"url"})
 _PROJECT_KEYS = frozenset({"host", "account", "config", "machines", "mode", "fleet_only"})
 _REQUIRED = ("host", "account", "config", "machines")
@@ -111,6 +117,7 @@ class Project:
 class RigLeaseTable:
     url: str
     machines: dict[str, str]  # the lease's resource -> the machine's name
+    copy_mb_per_s: float = DEFAULT_COPY_MB_PER_S  # MB = 1,000,000 bytes; 0 = no copy passes (#212)
 
 
 @dataclass(frozen=True)
@@ -211,7 +218,14 @@ def _parse_rig_lease(raw: object, source: object) -> RigLeaseTable:
         raise ManifestError(f'{where} machines must be a table of <lease resource> = "<machine name>"')
     if len(set(machines.values())) != len(machines):
         raise ManifestError(f"{where} machines names a machine twice")
-    return RigLeaseTable(url=url, machines=dict(machines))
+    pace = raw.get("copy_mb_per_s", DEFAULT_COPY_MB_PER_S)
+    if (
+        isinstance(pace, bool)
+        or not isinstance(pace, (int, float))
+        or not (pace == 0 or _MIN_COPY_MB_PER_S <= pace <= 1000)  # also refuses nan and inf
+    ):
+        raise ManifestError(f"{where} copy_mb_per_s must be 0 (no copies) or {_MIN_COPY_MB_PER_S} to 1000")
+    return RigLeaseTable(url=url, machines=dict(machines), copy_mb_per_s=float(pace))
 
 
 def _same_file_key(account: str, config: str) -> str:
