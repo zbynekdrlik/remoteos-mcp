@@ -6,8 +6,8 @@ when the call reached a box another account holds (#151, ``measure.py``), and ``
 it met another project's rig lease (#165: resource, holder, whether it was overridden). It NEVER carries
 the bearer token, the machine key, any tool argument, or the reason of an override. Once the file passes
 ``max_bytes`` the writer moves it to ``<name>.<UTC time>.gz`` (#209: one overwritten ``.1`` held only
-two hours of calls). Rotated files older than ``keep_days``, and the oldest above ``keep_files``, are
-deleted, so an unattended service cannot fill the disk.
+two hours of calls). Each rotation deletes the rotated files older than ``keep_days`` and the oldest ones
+above ``keep_bytes`` together, so an unattended service cannot fill the disk.
 """
 
 from __future__ import annotations
@@ -24,14 +24,15 @@ import zlib
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TextIO
 
 logger = logging.getLogger("remoteos.gateway.accesslog")
 
 DEFAULT_ACCESS_LOG_PATH = Path.home() / ".local" / "state" / "remoteos-gateway" / "access.jsonl"
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024
 DEFAULT_KEEP_DAYS = 14
-# 20 MiB of records compress to about 1 MB, so this is about 200 MB
-DEFAULT_KEEP_FILES = 200
+# 20 MiB of records compress to about 1 MB, so this is about 6 GB of records
+DEFAULT_KEEP_BYTES = 300 * 1024 * 1024
 
 # "1" is the single rotated file of the versions before #209; it sorts before every time
 _ROTATED = re.compile(r"\.(1|\d{8}T\d{12})(\.gz)?")
@@ -42,7 +43,7 @@ def _rotated_files(path: Path) -> list[Path]:
     found: dict[str, Path] = {}
     for file in sorted(path.parent.glob(f"{path.name}.*")):
         if match := _ROTATED.fullmatch(file.name[len(path.name) :]):
-            found[match[1]] = file  # the .gz sorts last and wins: both exist for a moment
+            found.setdefault(match[1], file)  # with both there, the whole one: its .gz may be cut
     return [found[stamp] for stamp in sorted(found)]
 
 
@@ -52,12 +53,12 @@ class AccessLog:
         path: Path,
         max_bytes: int = DEFAULT_MAX_BYTES,
         keep_days: float = DEFAULT_KEEP_DAYS,
-        keep_files: int = DEFAULT_KEEP_FILES,
+        keep_bytes: int = DEFAULT_KEEP_BYTES,
     ) -> None:
         self.path = Path(path)
         self.max_bytes = max_bytes
         self.keep_days = keep_days
-        self.keep_files = keep_files
+        self.keep_bytes = keep_bytes
         self.tidying: threading.Thread | None = None
         if not self.path.parent.exists():
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -90,8 +91,12 @@ class AccessLog:
         # In a thread: on a busy host the compression takes seconds, and this is the gateway's event loop.
         # One at a time; what a running one misses is done after the next rotation.
         if self.tidying is None or not self.tidying.is_alive():
-            self.tidying = threading.Thread(target=self._tidy, name="access-log-tidy", daemon=True)
-            self.tidying.start()
+            tidying = threading.Thread(target=self._tidy, name="access-log-tidy", daemon=True)
+            try:
+                tidying.start()
+                self.tidying = tidying
+            except RuntimeError as exc:  # a thread limit; the record still has to be written
+                logger.error("access log: the rotated files could not be tidied (%s)", exc)
 
     def _tidy(self) -> None:
         for file in _rotated_files(self.path):
@@ -105,37 +110,63 @@ class AccessLog:
         try:
             times = file.stat()
             os.close(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
-            with file.open("rb") as source, gzip.open(part, "wb", compresslevel=6) as packed:
-                shutil.copyfileobj(source, packed, 1024 * 1024)
+            with file.open("rb") as source, part.open("wb") as target_file:
+                with gzip.GzipFile(filename="", fileobj=target_file, mode="wb", compresslevel=6) as packed:
+                    shutil.copyfileobj(source, packed, 1024 * 1024)
+                target_file.flush()
+                os.fsync(target_file.fileno())  # the original goes next
             os.utime(part, ns=(times.st_atime_ns, times.st_mtime_ns))  # its age is that of its records
             os.replace(part, target)
             file.unlink()
         except OSError as exc:
-            logger.error("access log %s could not be compressed (%s); it is kept as it is", file, exc)
+            logger.error("access log %s could not be compressed and removed (%s); it is kept", file, exc)
             try:
                 part.unlink(missing_ok=True)
             except OSError as left:
                 logger.error("access log: %s could not be deleted (%s)", part, left)
 
     def _prune(self) -> None:
-        files = _rotated_files(self.path)
         oldest_kept = time.time() - self.keep_days * 86400
-        for index, file in enumerate(files):
+        total = 0
+        for file in reversed(_rotated_files(self.path)):
             try:
-                if len(files) - index > self.keep_files or file.stat().st_mtime < oldest_kept:
+                info = file.stat()
+                total += info.st_size
+                if total > self.keep_bytes or info.st_mtime < oldest_kept:
                     file.unlink()
                     logger.info("access log: deleted the old %s", file)
             except OSError as exc:
                 logger.error("access log: the old %s could not be deleted (%s)", file, exc)
 
 
-def _open_text(file: Path):
+def _open_text(file: Path) -> TextIO:
+    """Open a log file, rotated or live. A line cut inside a character must not end the reading."""
     if file.suffix != ".gz":
         try:
-            return file.open(encoding="utf-8")
+            return file.open(encoding="utf-8", errors="replace")
         except FileNotFoundError:  # compressed since it was listed
             file = file.with_name(file.name + ".gz")
-    return gzip.open(file, "rt", encoding="utf-8")
+    return gzip.open(file, "rt", encoding="utf-8", errors="replace")
+
+
+def _open_live(path: Path) -> tuple[TextIO | None, list[Path]]:
+    """The live file and the rotated ones that belong to it, also when the gateway rotates meanwhile."""
+    while True:
+        try:
+            live = path.open(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            live = None
+        rotated = _rotated_files(path)
+        try:
+            now = path.stat()
+        except FileNotFoundError:
+            now = None
+        if live is None and now is None:
+            return None, rotated
+        if live is not None and now is not None and os.path.samestat(os.fstat(live.fileno()), now):
+            return live, rotated
+        if live is not None:
+            live.close()
 
 
 def read_access_log(path: Path, consumer: str | None = None, tail: int = 20) -> list[dict]:
@@ -146,19 +177,23 @@ def read_access_log(path: Path, consumer: str | None = None, tail: int = 20) -> 
     """
     path = Path(path)
     found: list[dict] = []
-    for candidate in (path, *reversed(_rotated_files(path))):
+    wanted = json.dumps(consumer, ensure_ascii=False) if consumer is not None else None
+    live, rotated = _open_live(path)
+    for candidate in (path, *reversed(rotated)):
         if len(found) >= tail:
             break
         try:
-            handle = _open_text(candidate)
+            handle = live if candidate == path else _open_text(candidate)
         except FileNotFoundError:
+            continue
+        if handle is None:
             continue
         keep: deque[dict] = deque(maxlen=tail - len(found))
         try:
             with handle:
                 for lineno, raw in enumerate(handle, start=1):
                     raw = raw.strip()
-                    if not raw:
+                    if not raw or (wanted and wanted not in raw):  # parsing every record is slow
                         continue
                     try:
                         record = json.loads(raw)
