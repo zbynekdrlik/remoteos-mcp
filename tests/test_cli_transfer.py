@@ -314,6 +314,26 @@ def test_a_file_rewritten_at_the_same_size_during_a_get_is_an_error(run, tmp_pat
     assert back.read_bytes() == remote.read_bytes()
 
 
+def test_a_log_that_grows_during_a_get_gives_what_was_there_at_the_start(run, tmp_path, monkeypatch, small_blocks):
+    """It is only added to, so the bytes from before are still one file: checked once more, not refused."""
+    remote = tmp_path / "remote.log"
+    before = secrets.token_bytes(450_000)
+    remote.write_bytes(before)
+    back = tmp_path / "back.log"
+    real = cli_call._run
+
+    def grows_with_every_call(machine, tool, arguments, wait_s):
+        reply = real(machine, tool, arguments, wait_s)
+        with remote.open("ab") as log:
+            log.write(b"one more line\n")
+        return reply
+
+    monkeypatch.setattr(cli_call, "_run", grows_with_every_call)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 0, ran.stderr
+    assert back.read_bytes() == before
+
+
 def test_a_check_of_a_long_part_goes_on_where_the_line_dropped(run, files, monkeypatch, small_chunks):
     payload, remote, back = files
     monkeypatch.setattr(cli_call, "GET_BLOCK_BYTES", 50_000)
