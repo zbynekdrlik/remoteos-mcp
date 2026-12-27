@@ -18,6 +18,8 @@ import logging
 import os
 import signal
 import stat
+import threading
+import time
 
 import httpx2
 import pytest
@@ -43,6 +45,7 @@ from gateway_harness import (
 )
 
 from remoteos import __version__
+from remoteos.gateway import accesslog
 from remoteos.gateway import cli as gateway_cli
 from remoteos.gateway.accesslog import AccessLog, read_access_log
 from remoteos.gateway.registry import (
@@ -465,14 +468,165 @@ def test_access_log_has_tool_name_and_never_token_key_or_arguments(gw):
     assert stat.S_IMODE(os.stat(gw.access_log_path).st_mode) == 0o600
 
 
-def test_access_log_rotates_past_max_bytes(tmp_path):
-    log = AccessLog(tmp_path / "state" / "access.jsonl", max_bytes=200)
-    for i in range(10):
-        log.write({"consumer": "c", "machine": "m", "i": i, "pad": "x" * 40})
+def _rotated(path):
+    return sorted(p.name for p in path.parent.iterdir() if p != path)
 
-    assert (tmp_path / "state" / "access.jsonl.1").exists()
-    tail = read_access_log(tmp_path / "state" / "access.jsonl", tail=3)
-    assert [r["i"] for r in tail] == [7, 8, 9]
+
+def _write(log, record):
+    log.write(record)
+    if log.tidying:
+        log.tidying.join(timeout=30)
+
+
+def test_access_log_keeps_every_rotated_file_compressed_and_private(tmp_path):
+    path = tmp_path / "state" / "access.jsonl"
+    log = AccessLog(path, max_bytes=200)
+    for i in range(30):
+        _write(log, {"consumer": "c" if i % 2 else "d", "machine": "m", "i": i, "pad": "x" * 40})
+
+    names = _rotated(path)
+    assert len(names) > 3 and all(name.endswith(".gz") for name in names)
+    assert all(stat.S_IMODE(os.stat(path.parent / name).st_mode) == 0o600 for name in names)
+    assert [r["i"] for r in read_access_log(path, tail=100)] == list(range(30))
+    assert [r["i"] for r in read_access_log(path, tail=3)] == [27, 28, 29]
+    assert [r["i"] for r in read_access_log(path, consumer="d", tail=12)] == list(range(6, 30, 2))
+
+
+def test_access_log_takes_over_the_old_single_rotated_file(tmp_path):
+    path = tmp_path / "access.jsonl"
+    (tmp_path / "access.jsonl.1").write_text('{"i":0}\n')
+    log = AccessLog(path, max_bytes=10)
+    _write(log, {"i": 1})
+    assert [r["i"] for r in read_access_log(path)] == [0, 1]
+    _write(log, {"i": 2, "pad": "x" * 20})
+    _write(log, {"i": 3})
+
+    assert all(name.endswith(".gz") for name in _rotated(path))
+    assert [r["i"] for r in read_access_log(path)] == [0, 1, 2, 3]
+
+
+def test_access_log_deletes_rotated_files_by_age_and_by_size(tmp_path):
+    path = tmp_path / "access.jsonl"
+    log = AccessLog(path, max_bytes=1, keep_days=14)
+    _write(log, {"i": 0})
+    long_ago = time.time() - 13.9 * 86400
+    os.utime(path, (long_ago, long_ago))
+    _write(log, {"i": 1})
+    (old,) = _rotated(path)
+    assert abs((tmp_path / old).stat().st_mtime - long_ago) < 1  # the age of its records, not of the .gz
+    log.keep_days = 13
+    _write(log, {"i": 2})
+    assert old not in _rotated(path)
+
+    log.keep_bytes = 3 * max((tmp_path / name).stat().st_size for name in _rotated(path))
+    for i in range(3, 9):
+        _write(log, {"i": i})
+    assert len(_rotated(path)) == 3
+    assert [r["i"] for r in read_access_log(path)] == [5, 6, 7, 8]
+
+
+def test_access_log_keeps_a_rotated_file_it_could_not_compress(tmp_path, monkeypatch):
+    path = tmp_path / "access.jsonl"
+    log = AccessLog(path, max_bytes=1)
+    _write(log, {"i": 0})
+
+    def full(*_args, **_kwargs):
+        raise OSError("no space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("remoteos.gateway.accesslog.gzip.GzipFile", full)
+        _write(log, {"i": 1})
+    assert not any(".gz" in name for name in _rotated(path))
+    assert [r["i"] for r in read_access_log(path)] == [0, 1]
+
+    _write(log, {"i": 2})
+    assert all(name.endswith(".gz") for name in _rotated(path))
+    assert [r["i"] for r in read_access_log(path)] == [0, 1, 2]
+
+
+def test_access_log_reads_past_a_damaged_rotated_file(tmp_path):
+    path = tmp_path / "access.jsonl"
+    log = AccessLog(path, max_bytes=1)
+    for i in range(3):
+        _write(log, {"i": i})
+    newest = tmp_path / _rotated(path)[-1]
+    newest.write_bytes(newest.read_bytes()[:12])
+    assert [r["i"] for r in read_access_log(path)] == [0, 2]
+
+
+def test_access_log_compresses_without_holding_up_the_request(tmp_path, monkeypatch):
+    path = tmp_path / "access.jsonl"
+    log = AccessLog(path, max_bytes=1)
+    go_on = threading.Event()
+    compress = AccessLog._compress
+    monkeypatch.setattr(AccessLog, "_compress", lambda self, file: go_on.wait(30) and compress(self, file))
+    for i in range(3):
+        log.write({"i": i})  # would wait here
+    assert [r["i"] for r in read_access_log(path)] == [0, 1, 2]
+    go_on.set()
+    log.tidying.join(timeout=30)
+    _write(log, {"i": 3})
+    assert all(name.endswith(".gz") for name in _rotated(path))
+    assert [r["i"] for r in read_access_log(path)] == [0, 1, 2, 3]
+
+
+def test_access_log_writes_the_record_when_no_thread_can_start(tmp_path, monkeypatch):
+    path = tmp_path / "access.jsonl"
+    log = AccessLog(path, max_bytes=1)
+    log.write({"i": 0})
+
+    def no_thread(_self):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", no_thread)
+        log.write({"i": 1})
+    assert [r["i"] for r in read_access_log(path)] == [0, 1]
+    _write(log, {"i": 2})
+    assert all(name.endswith(".gz") for name in _rotated(path))
+
+
+def test_access_log_prefers_the_whole_file_to_its_gz_and_finishes_the_job(tmp_path):
+    """The gateway died between writing the .gz and deleting the original."""
+    path = tmp_path / "access.jsonl"
+    stamp = tmp_path / "access.jsonl.20261227T120000000000"
+    stamp.write_text('{"i":0}\n')
+    stamp.with_name(stamp.name + ".gz").write_bytes(b"\x1f\x8b cut")
+    log = AccessLog(path, max_bytes=1)
+    log.write({"i": 1})
+    assert [r["i"] for r in read_access_log(path)] == [0, 1]
+    _write(log, {"i": 2})
+    assert not stamp.exists()
+    assert [r["i"] for r in read_access_log(path)] == [0, 1, 2]
+
+
+def test_access_log_reader_survives_a_rotation_and_a_compression_meanwhile(tmp_path, monkeypatch):
+    path = tmp_path / "access.jsonl"
+    log = AccessLog(path, max_bytes=1)
+    log.write({"i": 0})
+    listing = accesslog._rotated_files
+    todo = [1, 2]
+
+    def rotate_meanwhile(target):
+        files = listing(target)
+        if todo and threading.current_thread() is threading.main_thread():
+            _write(log, {"i": todo.pop(0)})
+        return files
+
+    monkeypatch.setattr(accesslog, "_rotated_files", rotate_meanwhile)
+    assert [r["i"] for r in read_access_log(path)] == [0, 1, 2]
+
+    monkeypatch.undo()
+    raw = tmp_path / "access.jsonl.20200101T000000000000"
+    os.replace(listing(path)[0], raw.with_name(raw.name + ".gz"))
+    with accesslog._open_text(raw) as handle:  # listed before it was compressed
+        assert json.loads(handle.read()) == {"i": 0}
+
+
+def test_access_log_skips_a_line_cut_inside_a_character(tmp_path):
+    path = tmp_path / "access.jsonl"
+    path.write_bytes('{"i":0}\n{"i":"č'.encode()[:-1] + b'\n{"i":2}\n')
+    assert [r["i"] for r in read_access_log(path)] == [0, 2]
 
 
 # -- reload ---------------------------------------------------------------------------

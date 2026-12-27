@@ -738,7 +738,10 @@ logged. A deleted registry denies everything.
   machine, JSON-RPC method, tool name, status, duration, and a
   [measurement flag](#measurement-windows-and-the-call-counter-151) or a
   [rig lease](#the-rig-lease-165) it met when there is one. It never
-  holds a token, a key, or tool arguments. It rotates to `.1` at 20 MiB.
+  holds a token, a key, or tool arguments. At 20 MiB it
+  moves to `access.jsonl.<UTC time>.gz` (about 1 MB). Each such move deletes the moved files
+  that are older than 14 days and the oldest ones above 300 MB together. `remoteos-gateway log`
+  reads them too.
 
 ### Every project through the gateway (#51)
 
