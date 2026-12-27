@@ -21,9 +21,15 @@ def _read_for_reply(path: Path, offset: int = 0, length: int = 0) -> bytes:
     """The bytes from *offset* (*length* 0 = to the end), never more than the limit in memory.
 
     The file's size is not asked: it can grow, and a device or a /proc file reports 0."""
+    wanted = min(length or REPLY_MAX_FILE_BYTES + 1, REPLY_MAX_FILE_BYTES + 1)
     with path.open("rb") as handle:
         handle.seek(offset)
-        data = handle.read(min(length or REPLY_MAX_FILE_BYTES + 1, REPLY_MAX_FILE_BYTES + 1))
+        pieces = []
+        # In pieces: one read(wanted) reserves all of it, also for a file of one byte
+        while wanted and (piece := handle.read(min(wanted, 1024 * 1024))):
+            pieces.append(piece)
+            wanted -= len(piece)
+        data = b"".join(pieces)
     if len(data) > REPLY_MAX_FILE_BYTES:
         raise failure(
             f"one reply carries at most {REPLY_MAX_FILE_BYTES} bytes of a file: read it with FileDownload in ranges"

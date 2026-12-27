@@ -1314,8 +1314,8 @@ opened without following a symlink, must be a regular file of the caller's own, 
 existing file starts with that file's permissions. A lost reply to the final rename is checked
 (the target's sha256) before it counts as a failure. A get no longer has a size limit through the
 fleet; it needs FileHash (0.7.0.dev43 or later), and a box older than 0.7.0.dev86 has no ranges,
-so `get` reads the whole file in one reply there, sha256-checked (at most about 7 MB through the
-fleet).
+so `get` reads the whole file in one reply there, sha256-checked (at most 32 MiB, and about
+7 MB through the fleet).
 
 **FileFetch (#180): a machine pulls a file itself.** A session without `remoteos-call` copies a
 file onto a machine without base64: publish it at an https URL (for example `airuleset.py share`)

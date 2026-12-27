@@ -323,3 +323,17 @@ def test_a_text_fileread_reads_only_what_it_returns(tmp_path):
         tracemalloc.stop()
     assert out == "\0" * 100_000 + "\n\n[... truncated at 100KB]"
     assert peak < 8 * 1024 * 1024
+
+
+def test_a_small_file_does_not_reserve_the_limit(tmp_path):
+    import tracemalloc
+
+    small = tmp_path / "small.bin"
+    small.write_bytes(b"x")
+    tracemalloc.start()
+    try:
+        server.FileDownload(str(small))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 8 * 1024 * 1024
