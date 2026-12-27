@@ -111,21 +111,25 @@ def _hash(machine, path: str, wait_s: float, label: str) -> tuple[str, int] | No
     return match.group(1), int(match.group(2))
 
 
-def _local_digest(local: Path, size: int | None = None, offset: int = 0) -> tuple[str, int]:
-    """sha256 and size of *local* from *offset* on, or of *size* bytes there."""
+def _digest(source, size: int | None = None) -> tuple[str, int]:
+    """sha256 and size of what *source* holds from its position on, or of the next *size* bytes."""
     digest = hashlib.sha256()
     read = 0
+    while (size is None or read < size) and (
+        piece := source.read(_READ_BYTES if size is None else min(_READ_BYTES, size - read))
+    ):
+        digest.update(piece)
+        read += len(piece)
+    return digest.hexdigest(), read
+
+
+def _local_digest(local: Path, size: int | None = None) -> tuple[str, int]:
+    """sha256 and size of *local*, or of its first *size* bytes."""
     try:
         with local.open("rb") as source:
-            source.seek(offset)
-            while (size is None or read < size) and (
-                piece := source.read(_READ_BYTES if size is None else min(_READ_BYTES, size - read))
-            ):
-                digest.update(piece)
-                read += len(piece)
+            return _digest(source, size)
     except OSError as exc:
         raise _c().CallFailed(_c().EXIT_NO_CALL, f"cannot read {local}: {exc.strerror}") from None
-    return digest.hexdigest(), read
 
 
 # -- put ------------------------------------------------------------------------------------------
@@ -298,7 +302,7 @@ def _open_part(part: Path, mode: int | None) -> int:
     file's new content never sits in a world-readable part; a new file gets ``0o666`` minus the
     umask, as ``write_atomically`` does."""
     c = _c()
-    flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_CREAT | os.O_RDWR | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(part, flags, (mode | stat.S_IWUSR) if mode is not None else 0o666)
     except OSError as exc:
@@ -357,21 +361,21 @@ def _whole_file_get(machine, remote: str, local: Path, sha256: str, wait_s: floa
 
 
 class _BlockGet:
-    """One get in checked blocks. ``part[:checked]`` is known to equal the machine's file; None = the part
-    an earlier run left has not been looked at yet."""
+    """One get in checked blocks. ``part[:checked]`` is known to equal the machine's file."""
 
     def __init__(self, machine, remote: str, local: Path, part: Path, handle, state, wait_s: float) -> None:
         self.machine, self.remote, self.local, self.wait_s = machine, remote, local, wait_s
         self.part, self.handle = part, handle  # one handle for the whole get: it holds the part's lock
         self.state, self.size = state, state[0]
-        self.checked: int | None = None
+        self.checked = 0
+        self.resumed = False  # the part of an earlier run has been looked at
         self.failed_at: int | None = None  # the block that did not match once already
         self.progress = _Progress()
 
     def copy(self) -> None:
         """Copy the rest; after a transport failure it runs again and goes on from what is there."""
         c, handle = _c(), self.handle
-        if self.checked is None:
+        if not self.resumed:
             self._check_resumed()
         have = handle.seek(0, os.SEEK_END)
         self.progress.offset = have
@@ -399,24 +403,26 @@ class _BlockGet:
     def _check_resumed(self) -> None:
         """Keep the part up to the first block that differs from the machine's file."""
         have = self.handle.seek(0, os.SEEK_END)
-        good, usable = 0, min(have, self.size)
-        while good < usable:
-            end = min(good + _c().GET_BLOCK_BYTES, usable)
-            if not self._matches(good, end):
+        usable = min(have, self.size)
+        while self.checked < usable:  # a retry goes on at the block whose call failed
+            end = min(self.checked + _c().GET_BLOCK_BYTES, usable)
+            if not self._matches(self.checked, end):
                 break
-            good = end
-            self.progress.moved(good)
-        if good < have:
-            self.handle.truncate(good)
-            _say(f"get: {have - good} bytes of {self.part} did not match the file; reading them again")
-        if good:
-            _say(f"get: resuming at {good} of {self.size} bytes ({self.part})")
-        self.checked = good
+            self.checked = end
+            self.progress.moved(end)
+        if self.checked < have:
+            self.handle.truncate(self.checked)
+            _say(f"get: {have - self.checked} bytes of {self.part} did not match the file; reading them again")
+        if self.checked:
+            _say(f"get: resuming at {self.checked} of {self.size} bytes ({self.part})")
+        self.resumed = True
 
     def _matches(self, start: int, end: int) -> bool:
-        """The bytes on this disk against the machine's own hash of the same range."""
+        """The bytes on this disk against the machine's own hash of the same range. They are read through
+        the locked handle: some file systems let no other one in."""
         there, _, _ = _hash_range(self.machine, self.remote, start, end - start, self.wait_s)
-        return there == _local_digest(self.part, end - start, start)[0]
+        self.handle.seek(start)
+        return there == _digest(self.handle, end - start)[0]
 
     def check_unchanged(self) -> None:
         """Each block matched when it was copied. They are one file only when nothing was written meanwhile."""
@@ -445,7 +451,7 @@ def run_get(machine, remote: str, local: Path, wait_s: float) -> int:
     except _NoRangedHash:
         return _get_by_whole_hash(machine, remote, local, target, mode, part, wait_s)
     try:
-        with os.fdopen(_open_part(part, mode), "ab") as handle:
+        with os.fdopen(_open_part(part, mode), "ab+") as handle:
             get = _BlockGet(machine, remote, local, part, handle, state, wait_s)
             try:
                 _with_retries("get", get.progress, get.copy)
