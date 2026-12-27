@@ -1301,7 +1301,9 @@ killed run. `put` first asks FileHash of `<remote>.part` and continues from its 
 the sha256 of the same local prefix (anything else starts from zero). `get` asks FileHash of the
 remote file, reads it in 1 MB ranges (`FileDownload(path, offset, length)`) into `<local>.part`
 and continues from that part's size; a resumed part whose final sha256 does not match is dropped
-and read once more from the start. A call that got no reply for a transport reason (timeout,
+and read once more from the start. One reply of an agent carries at most 32 MiB of a file
+(#207, 0.7.0.dev96); an agent older than dev86 knows no ranges, so `get` refuses a bigger file
+there (exit 125, nothing copied): upgrade that agent first. A call that got no reply for a transport reason (timeout,
 closed connection, connect error, HTTP 5xx, the fleet's "unreachable") is tried again after 1, 2,
 4, 8 and 16 s, each try starting from what is really on the other side, so a chunk that landed
 is never sent twice; six failures in a row without progress end the run (exit 126). A refusal
@@ -1312,8 +1314,8 @@ opened without following a symlink, must be a regular file of the caller's own, 
 existing file starts with that file's permissions. A lost reply to the final rename is checked
 (the target's sha256) before it counts as a failure. A get no longer has a size limit through the
 fleet; it needs FileHash (0.7.0.dev43 or later), and a box older than 0.7.0.dev86 has no ranges,
-so `get` reads the whole file in one reply there, sha256-checked (at most about 7 MB through the
-fleet).
+so `get` reads the whole file in one reply there, sha256-checked (at most 32 MiB, and about
+7 MB through the fleet).
 
 **FileFetch (#180): a machine pulls a file itself.** A session without `remoteos-call` copies a
 file onto a machine without base64: publish it at an https URL (for example `airuleset.py share`)

@@ -340,6 +340,13 @@ def run_get(machine, remote: str, local: Path, wait_s: float) -> int:
             _with_retries("get", progress, lambda: _download_into(machine, remote, part, mode, size, wait_s, progress))
         except _NoRanges:
             _unlink(part, local)
+            if size > c.WHOLE_FILE_GET_MAX_BYTES:
+                raise c.CallFailed(
+                    c.EXIT_TOOL_ERROR,
+                    f"get: {remote} has {size} bytes and this machine's agent is older than 0.7.0.dev86: it can only"
+                    f" send a whole file in one reply, which is refused above {c.WHOLE_FILE_GET_MAX_BYTES} bytes"
+                    " (it hung the agent and used up the PC's memory). Upgrade the agent first; nothing was copied",
+                ) from None
             return _whole_file_get(machine, remote, local, sha256, wait_s)
         except OSError as exc:
             raise c.CallFailed(c.EXIT_NO_CALL, f"cannot write {local}: {exc.strerror}") from None

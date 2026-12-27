@@ -275,3 +275,65 @@ def test_filedownload_refuses_a_negative_range(tmp_path, offset, length):
     path.write_bytes(b"x")
     out = tool_error(lambda: server.FileDownload(str(path), offset=offset, length=length))
     assert out == "FileDownload error: offset and length must be 0 or more"
+
+
+# -- one reply never holds a big file (#207: it took 20 GB of a broadcast PC's memory) -------------
+
+_REPLY_LIMIT = 32 * 1024 * 1024
+
+
+def _sparse(path, size: int):
+    with path.open("wb") as handle:
+        handle.truncate(size)
+    return path
+
+
+@pytest.mark.parametrize("arguments", [{}, {"length": _REPLY_LIMIT + 1}, {"offset": 1, "length": 0}])
+def test_filedownload_refuses_a_reply_above_the_limit(tmp_path, arguments):
+    big = _sparse(tmp_path / "big.bin", _REPLY_LIMIT + 2)
+    out = tool_error(lambda: server.FileDownload(str(big), **arguments))
+    assert "at most 33554432 bytes" in out
+    assert "remoteos-call" in out and "length" in out
+
+
+def test_filedownload_still_reads_a_range_of_a_big_file(tmp_path):
+    big = _sparse(tmp_path / "big.bin", _REPLY_LIMIT + 2)
+    assert server.FileDownload(str(big), offset=_REPLY_LIMIT, length=5) == f"base64:2bytes:{_b64(bytes(2))}"
+
+
+def test_a_whole_file_of_exactly_the_limit_is_still_sent(tmp_path):
+    big = _sparse(tmp_path / "big.bin", _REPLY_LIMIT)
+    assert server.FileDownload(str(big)).startswith("base64:33554432bytes:")
+
+
+def test_a_binary_fileread_refuses_a_reply_above_the_limit(tmp_path):
+    big = _sparse(tmp_path / "big.bin", _REPLY_LIMIT + 1)
+    assert "at most 33554432 bytes" in tool_error(lambda: server.FileRead(str(big), encoding="binary"))
+
+
+def test_a_text_fileread_reads_only_what_it_returns(tmp_path):
+    import tracemalloc
+
+    big = _sparse(tmp_path / "big.log", _REPLY_LIMIT)
+    tracemalloc.start()
+    try:
+        out = server.FileRead(str(big))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert out == "\0" * 100_000 + "\n\n[... truncated at 100KB]"
+    assert peak < 8 * 1024 * 1024
+
+
+def test_a_small_file_does_not_reserve_the_limit(tmp_path):
+    import tracemalloc
+
+    small = tmp_path / "small.bin"
+    small.write_bytes(b"x")
+    tracemalloc.start()
+    try:
+        server.FileDownload(str(small))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 8 * 1024 * 1024

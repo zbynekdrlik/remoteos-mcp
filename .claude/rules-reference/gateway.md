@@ -354,7 +354,7 @@
     `record_refusal` writes the access-log line a fleet 200 would otherwise hide.
   - `ASGITransport` buffers, and a reply peaks at ~10x its wire size (measured), so `_ReplyBudget`
     caps one reply (`MAX_REPLY_BYTES`, 20 MB) and all in flight (`MAX_BUFFERED_BYTES`, 32 MB) against
-    `MemoryMax=512M`. FileDownload has no cap of its own. `/<machine>/mcp` still streams.
+    `MemoryMax=512M`. FileDownload's own cap is 32 MiB of file (dev96, #207), an older agent has none. `/<machine>/mcp` still streams.
     - A reply's bytes stay reserved until the OUTER response has gone out (`_Reservation`, via the
       ASGI scope): the parsed and re-serialised copies outlive the machine's reply. Releasing when
       the inner app returned let stalled readers reach 815 MB.

@@ -100,6 +100,10 @@ PUT_SUFFIX = ".part"
 # structured content). Measured harmless for the Dante audio of a PC whose agent still sends a
 # reply in one write (#202), where 4 MB and more are not proven.
 GET_CHUNK_BYTES = 1_000_000
+# A machine without ranges (older than 0.7.0.dev86) sends a file in one reply. Above this it is not
+# asked: such a reply hung an agent and took 20 GB of its PC's memory (#207). The newest agent
+# refuses the same size (tools/files.py, pinned equal by a test).
+WHOLE_FILE_GET_MAX_BYTES = 32 * 1024 * 1024
 # A transfer call that failed for a transport reason is retried this many times in a row (#180);
 # the count starts again once the transfer moved forward. The waits between them, in seconds:
 TRANSFER_ATTEMPTS = 6

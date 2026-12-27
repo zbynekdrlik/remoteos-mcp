@@ -418,6 +418,40 @@ def test_the_whole_file_fallback_checks_the_sha256(monkeypatch, tmp_path):
     assert not back.exists()
 
 
+@pytest.mark.parametrize("over", [0, 1])
+def test_an_old_box_is_never_asked_for_a_big_file_in_one_reply(monkeypatch, tmp_path, over):
+    """#207: the whole-file fallback of a big file hung the agent and took 20 GB of the PC's memory."""
+    size = 32 * 1024 * 1024 + over
+    asked: list[dict] = []
+    replies = [
+        _reply(f"[task:a] sha256:{_sha256(b'other')} {size} bytes"),
+        _reply("[task:b] offset\n  Unexpected keyword argument [type=unexpected_keyword_argument]", is_error=True),
+        _reply("[task:c] base64:5bytes:aGVsbG8="),
+    ]
+
+    def fake_run(machine, tool, arguments, wait_s):
+        asked.append(dict(arguments))
+        return replies.pop(0)
+
+    monkeypatch.setattr(cli_call, "_run", fake_run)
+    back = tmp_path / "back.bin"
+    with pytest.raises(cli_call.CallFailed) as caught:
+        cli_call.run_get(_M, "/r", back, 9.0)
+    assert caught.value.code == 125
+    assert not back.exists() and not (tmp_path / "back.bin.part").exists()
+    if over:
+        assert len(asked) == 2, "the whole file was asked for"
+        assert "0.7.0.dev86" in caught.value.message and str(size) in caught.value.message
+    else:
+        assert asked[2] == {"path": "/r"}
+
+
+def test_the_client_and_the_agent_have_the_same_limit_for_one_reply():
+    from remoteos.tools import files
+
+    assert cli_call.WHOLE_FILE_GET_MAX_BYTES == files.REPLY_MAX_FILE_BYTES
+
+
 def test_python_m_cli_call_runs_put_with_the_same_exit_codes(tmp_path):
     """`python -m remoteos.cli_call` runs the file as __main__; put/get must still exit 126/125."""
     import json
