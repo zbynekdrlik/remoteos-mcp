@@ -452,7 +452,7 @@ def _lease_text(met: object) -> str:
     """The rig lease (#165) one call met. Older records have none; a damaged one shows none."""
     if not isinstance(met, dict) or not all(isinstance(met.get(key), str) for key in ("resource", "holder")):
         return ""
-    did = "OVERRIDDEN" if met.get("overridden") is True else "refused"
+    did = "OVERRIDDEN" if met.get("overridden") is True else "copy" if met.get("copy") is True else "refused"
     return "  rig lease: " + _printable(f"{did}, {met['resource']} held by {met['holder']}")
 
 

@@ -1167,6 +1167,7 @@ It is one optional table in `projects.toml`. Without it nothing is read or refus
 ```toml
 [rig_lease]
 url = "http://dev1:8890/rig-lease.json"
+copy_mb_per_s = 5                  # optional, 5 is the default: the pace of a file copy, 0 = none
 
 [rig_lease.machines]               # <resource in the lease> = "<machine in the key store>"
 strih-snv = "linux-strih-snv"
@@ -1175,9 +1176,16 @@ strih-pp = "linux-strih-pp"
 stream-pp = "linux-stream-pp"
 ```
 
-- **What is refused:** every `tools/call`, on `/<machine>/mcp` and through `fleet`, by name and by alias.
+- **What is refused:** every `tools/call` except a gentle file copy (next point), on `/<machine>/mcp` and through `fleet`, by name and by alias.
   `initialize`, `tools/list`, `ping`, `ListMachines` and `remoteos-gateway check` pass, so a session can
   still start. A call that already runs when the lease begins goes on.
+- **A file can still be copied (#212):** `remoteos-call <machine> get` works during a foreign lease, slowly.
+  Only its small ranged reads pass: FileDownload with a `length` of at most 1,000,000 bytes and FileHash
+  with a `length` of at most 16 MiB, never in a batch. The gateway runs them one at a time per box and
+  keeps the copied and the hashed bytes together at `copy_mb_per_s` (0.1 to 1000, in 1,000,000 bytes), so
+  a file moves at about half of it. The box needs 0.7.0.dev98 or later; an older one is refused as before.
+  The holder can forbid copies with `"no_copies": true` in the box's own entry of the lease; the refusal
+  says so, and a `get` that runs then ends (exit 125) and is resumed by the next one.
 - **Whose lease it is:** the project of the caller's token against the repository name in the lease
   (`owner/camera-box` is the project `camera-box`). A hand-made consumer belongs to no project, so it is
   always another one. A box held by somebody the lease does not name is refused to everybody. A holder
@@ -1199,7 +1207,7 @@ stream-pp = "linux-stream-pp"
   An empty reason overrides nothing. The reason goes to the service log only and never to the box.
 - **In the access log** a refused call has the outcome `refused_rig_lease`. It, and an overridden call,
   carry `"rig_lease": {"resource": "...", "holder": "...", "overridden": false}`; `remoteos-gateway log`
-  shows `rig lease: refused, strih-snv held by owner/camera-box`.
+  shows `rig lease: refused, strih-snv held by owner/camera-box`. A copy call has `"copy": true` there too.
 - **A `direct` project (remoteos-mcp) reaches these boxes through the gateway too**, else its calls would
   pass the lease by. `sync-configs` writes gateway entries for them (its consumer may use exactly those
   boxes) and direct entries for all other machines. **When the gateway is down:** comment both tables out
@@ -1207,7 +1215,8 @@ stream-pp = "linux-stream-pp"
   again; `remoteos-call` uses them at once, a Claude session after a restart. Afterwards undo it, run
   `sync-configs` and restart the session once more.
 - **Turning it on:** upgrade the venv and restart the gateway FIRST, then add the tables, then run
-  `sync-configs`. An older version refuses a `projects.toml` that has them. The running gateway picks an
+  `sync-configs`. An older version refuses a `projects.toml` that has them (and one before 0.7.0.dev98 a
+  `copy_mb_per_s`). The running gateway picks an
   edit of the tables up by itself.
 - `machine remove` and `machine rename` refuse a machine that the table names: change its line first.
   `sync-configs` refuses a table that names a machine the key store does not have, and a key store that
@@ -1301,10 +1310,18 @@ for each call (default 300 s).
 
 **A bad line (#180, 0.7.0.dev86).** Both directions survive a dropped connection and resume after a
 killed run. `put` first asks FileHash of `<remote>.part` and continues from its size when it equals
-the sha256 of the same local prefix (anything else starts from zero). `get` asks FileHash of the
-remote file, reads it in 1 MB ranges (`FileDownload(path, offset, length)`) into `<local>.part`
-and continues from that part's size; a resumed part whose final sha256 does not match is dropped
-and read once more from the start. One reply of an agent carries at most 32 MiB of a file
+the sha256 of the same local prefix (anything else starts from zero). `get` reads 1 MB ranges
+(`FileDownload(path, offset, length)`) into `<local>.part` and checks every 16 MiB against the
+machine's sha256 of the same range (`FileHash(path, offset, length)`) right after it was copied
+(#212, 0.7.0.dev98), so nothing reads the whole file before the first byte arrives. A block that does
+not match is read once more, a second mismatch ends the get (exit 125). A part from an earlier run is
+checked the same way first and cut off at the first block that differs. When the size or the modification
+time is another one in the end, every block is checked once more: a file that was only added to (a
+busy log) gives what it held at the start of the get, any other change ends with exit 125.
+The part stays for the next `get`. A second `get` to the same local file at the same time is refused
+(exit 126; not on Windows or a file system without locks). An older agent, or a file
+without a known size (`/proc`), is read as before: the whole file's sha256 first, and a resumed part
+that does not match it in the end is read once more from the start. One reply of an agent carries at most 32 MiB of a file
 (#207, 0.7.0.dev96); an agent older than dev86 knows no ranges, so `get` refuses a bigger file
 there (exit 125, nothing copied): upgrade that agent first. A call that got no reply for a transport reason (timeout,
 closed connection, connect error, HTTP 5xx, the fleet's "unreachable") is tried again after 1, 2,

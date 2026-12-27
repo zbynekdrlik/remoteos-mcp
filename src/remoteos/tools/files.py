@@ -9,12 +9,14 @@ from pathlib import Path
 from remoteos import file_fetch
 from remoteos.app import ToolAnnotations, _tobool, log, mcp
 from remoteos.errors import failure, reports_errors
-from remoteos.file_transfer import hash_file, replace_file, start_file_like
+from remoteos.file_transfer import hash_file, hash_range, replace_file, start_file_like
 
 # The most bytes of a file one reply carries. A reply holds them several times (base64, text and
 # structured content): a file of some GB took 20 GB of a broadcast PC's memory (#207).
 REPLY_MAX_FILE_BYTES = 32 * 1024 * 1024
 FILE_READ_MAX_CHARS = 100_000
+# The most one ranged FileHash reads (#212): the size of a get's block
+HASH_RANGE_MAX_BYTES = 16 * 1024 * 1024
 
 
 def _read_for_reply(path: Path, offset: int = 0, length: int = 0) -> bytes:
@@ -278,15 +280,28 @@ def FileUpload(path: str, data_base64: str, append: bool = False, permissions_fr
     )
 )
 @reports_errors
-def FileHash(path: str) -> str:
+def FileHash(path: str, offset: int = 0, length: int = 0) -> str:
     """The SHA-256 and size of a file: ``sha256:<hex> <size> bytes``. Use it to check a transfer.
+
+    With a length, the SHA-256 of that range only: ``sha256:<hex> <n> bytes of <size of the file>,
+    modified <its time of modification in ns>``.
 
     Args:
         path: File path.
+        offset: Byte offset the range starts at. Past the end of the file the range has 0 bytes.
+        length: Bytes of the range, at most 16 MiB; 0 (with offset 0) = the whole file.
     """
+    if offset < 0 or length < 0:
+        raise ValueError("offset and length must be 0 or more")
+    if length > HASH_RANGE_MAX_BYTES or (offset and not length):
+        raise ValueError(f"a range has a length of 1 to {HASH_RANGE_MAX_BYTES} bytes")
     p = Path(path)
     if not p.exists():
         raise failure(f"File not found: {path}")
+    if length:
+        digest, read, info = hash_range(p, offset, length)
+        log.info("FileHash read %d bytes at offset %d", read, offset)  # never the path (#31)
+        return f"sha256:{digest} {read} bytes of {info.st_size}, modified {info.st_mtime_ns}"
     digest, size = hash_file(p)
     log.info("FileHash read %d bytes", size)  # never the path (#31)
     return f"sha256:{digest} {size} bytes"

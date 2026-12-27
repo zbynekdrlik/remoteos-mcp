@@ -89,6 +89,7 @@ _NO_OUTPUT = "(no output)"  # ChildOutput.reply() when there is nothing at all
 _DOWNLOAD_RE = re.compile(r"\Abase64:(\d+)bytes:", re.ASCII)
 _UPLOAD_RE = re.compile(r"\AWritten (\d+) bytes to ", re.ASCII)
 _HASH_RE = re.compile(r"\Asha256:([0-9a-f]{64}) (\d+) bytes\Z", re.ASCII)
+_RANGE_HASH_RE = re.compile(r"\Asha256:([0-9a-f]{64}) (\d+) bytes of (\d+), modified (-?\d+)\Z", re.ASCII)
 
 SHELL_DEFAULT_TIMEOUT_S = 120  # Shell's own default (#125; tools/shell.py, pinned equal by a test)
 DEFAULT_WAIT_S = 300.0  # put/get/--json: how long the client waits for the reply
@@ -100,6 +101,10 @@ PUT_SUFFIX = ".part"
 # structured content). Measured harmless for the Dante audio of a PC whose agent still sends a
 # reply in one write (#202), where 4 MB and more are not proven.
 GET_CHUNK_BYTES = 1_000_000
+# A get checks this much at a time against the machine, right after it was copied (#212): the most one
+# ranged FileHash reads (tools/files.py, pinned equal by a test). The gateway lets exactly these two sizes
+# through while another project holds the box (gateway/rig_lease.py, also pinned).
+GET_BLOCK_BYTES = 16 * 1024 * 1024
 # A machine without ranges (older than 0.7.0.dev86) sends a file in one reply. Above this it is not
 # asked: such a reply hung an agent and took 20 GB of its PC's memory (#207). The newest agent
 # refuses the same size (tools/files.py, pinned equal by a test).

@@ -1852,12 +1852,22 @@
    "readOnlyHint": true,
    "title": "FileHash"
   },
-  "description": "The SHA-256 and size of a file: ``sha256:<hex> <size> bytes``. Use it to check a transfer.",
+  "description": "The SHA-256 and size of a file: ``sha256:<hex> <size> bytes``. Use it to check a transfer.\n\nWith a length, the SHA-256 of that range only: ``sha256:<hex> <n> bytes of <size of the file>,\nmodified <its time of modification in ns>``.",
   "execution": null,
   "icons": null,
   "inputSchema": {
    "additionalProperties": false,
    "properties": {
+    "length": {
+     "default": 0,
+     "description": "Bytes of the range, at most 16 MiB; 0 (with offset 0) = the whole file.",
+     "type": "integer"
+    },
+    "offset": {
+     "default": 0,
+     "description": "Byte offset the range starts at. Past the end of the file the range has 0 bytes.",
+     "type": "integer"
+    },
     "path": {
      "description": "File path.",
      "type": "string"

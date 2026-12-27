@@ -30,7 +30,8 @@ another account holds is only FLAGGED, in the access log and the service log, an
 
 The rig lease (#165, ``rig_lease.py``) does refuse: right before step 5, a ``tools/call`` to a broadcast
 box that ANOTHER project holds is answered with a tool error naming the holder (HTTP 200, so the agent
-reads it), and nothing is sent to the box. Every other request passes. An override header with a reason
+reads it), and nothing is sent to the box. Every other request passes, and so does a small ranged read of a
+file copy, which waits for its turn (#212, ``Gateway._copy_turn``). An override header with a reason
 (``rig_override.py``) lets that one call through; the header itself never goes to a machine.
 """
 
@@ -61,7 +62,7 @@ from remoteos.gateway.accesslog import AccessLog
 from remoteos.gateway.fleet import FLEET_MCP_PATH, FleetEndpoint
 from remoteos.gateway.measure import Measurement
 from remoteos.gateway.registry import LiveConfig, Registry, is_valid_machine_name
-from remoteos.gateway.rig_lease import RigLease
+from remoteos.gateway.rig_lease import RigLease, copy_size
 from remoteos.gateway.rig_override import OVERRIDE_HEADER, decode_reason
 from remoteos.gateway.unreachable import cause_of, describe
 
@@ -166,13 +167,15 @@ def bearer_token(header_value: str | None) -> str | None:
 
 @dataclass
 class RpcSummary:
-    """What the access log may know about a request body: method + tool name, never params."""
+    """What the gateway may know about a request body: method + tool name and the byte count of a gentle
+    copy, never params."""
 
     method: str | None = None
     tool: str | None = None
     request_id: Any = None
     call_ids: tuple[Any, ...] = ()  # the id of every ``tools/call`` in the body (#165)
     batch: bool = False
+    copy_bytes: int | None = None  # this ONE call is a gentle copy of so many bytes (#212); never in a batch
 
 
 def summarize_rpc(body: bytes) -> RpcSummary:
@@ -200,16 +203,17 @@ def summarize_rpc(body: bytes) -> RpcSummary:
 def _summarize_one(message: dict) -> RpcSummary:
     method = message.get("method")
     method = method if isinstance(method, str) else None
-    tool = None
+    tool = copy_bytes = None
     if method == "tools/call":
         params = message.get("params")
         if isinstance(params, dict) and isinstance(params.get("name"), str):
             tool = params["name"]
+            copy_bytes = copy_size(tool, params.get("arguments"))
     request_id = message.get("id")
     if not isinstance(request_id, (str, int)) or isinstance(request_id, bool):
         request_id = None
     call_ids = (request_id,) if method == "tools/call" else ()
-    return RpcSummary(method=method, tool=tool, request_id=request_id, call_ids=call_ids)
+    return RpcSummary(method=method, tool=tool, request_id=request_id, call_ids=call_ids, copy_bytes=copy_bytes)
 
 
 def jsonrpc_error(status_code: int, message: str, request_id: Any = None) -> JSONResponse:
@@ -248,6 +252,7 @@ class _Entry:
     windows: list[dict[str, str]] = field(default_factory=list)  # the measurement flags (#151)
     rig_lease: dict[str, Any] | None = None  # the other project's hold this call met (#165)
     end_call: Callable[[], None] = lambda: None  # the request to the box is over (#151's counter)
+    end_copy: Callable[[], None] = lambda: None  # and so is its turn as a gentle copy (#212)
 
 
 class _ConnectionTrace:
@@ -376,6 +381,7 @@ class Gateway:
     ) -> JSONResponse | None:
         """The answer to a tool call for a box that another project holds (#165), or None: send it on,
         also because *override* (the header) gives a reason. That reason is in the service log only.
+        A gentle copy (#212) is let through too, with ``copy`` in the entry: it still needs its turn.
         Both paths come through here, ``/<machine>/mcp`` and the fleet server's ``Call``."""
         if self.rig_lease is None or not rpc.call_ids:
             return None
@@ -395,8 +401,33 @@ class Gateway:
                 reason,
             )
             return None
+        if rpc.copy_bytes is not None and self.rig_lease.lets_copy(hold):
+            entry.rig_lease["copy"] = True
+            return None
         self.finish(entry, 200, "refused_rig_lease")
-        return tool_refusal(rpc, hold.refusal())
+        return tool_refusal(rpc, self.rig_lease.refusal(hold))
+
+    async def _copy_turn(self, request: Request, entry: _Entry, size: int) -> bool:
+        """Wait for the box's turn for a gentle copy; False = the client left meanwhile. A client that
+        leaves ends no running handler, so it is watched here: a call for nobody must not take a turn."""
+
+        async def turn() -> None:
+            entry.end_copy = await self.rig_lease.copy_turn(entry.machine, size)
+
+        waiting = asyncio.ensure_future(turn())
+        leaving = asyncio.ensure_future(_client_left(request))
+        try:
+            await asyncio.wait({waiting, leaving}, return_when=asyncio.FIRST_COMPLETED)
+            if waiting.done():
+                waiting.result()
+                return True
+            return False
+        except BaseException:  # cancelled: the fleet's caller left. No await here: anyio cancels each one again.
+            self._record(entry)
+            raise
+        finally:
+            waiting.cancel()  # gives a turn back that it is just getting
+            leaving.cancel()
 
     def record_refusal(self, consumer: str, machine: str, tool: str, status: int, outcome: str) -> None:
         """A fleet tool refused a machine: the same audit line a refused ``/<machine>/mcp`` gets."""
@@ -440,7 +471,13 @@ class Gateway:
             self._record(entry)
             return jsonrpc_error(503, f"Machine '{entry.machine}' is not configured on the gateway", rpc.request_id)
 
-        refused = self.rig_lease_refusal(entry, rpc, registry, request.headers.get(OVERRIDE_HEADER))
+        override = request.headers.get(OVERRIDE_HEADER)
+        refused = self.rig_lease_refusal(entry, rpc, registry, override)
+        if refused is None and entry.rig_lease is not None and entry.rig_lease.get("copy"):
+            if not await self._copy_turn(request, entry, rpc.copy_bytes):
+                self._record(entry)
+                return Response(status_code=499)  # nobody reads it
+            refused = self.rig_lease_refusal(entry, rpc, registry, override)  # the lease may be another one now
         if refused is not None:
             return refused
 
@@ -580,6 +617,7 @@ class Gateway:
             return
         entry.recorded = True
         entry.end_call()
+        entry.end_copy()
         duration_ms = round((time.monotonic() - entry.started) * 1000, 1)
         self.access_log.write(
             {
@@ -624,6 +662,12 @@ async def _read_body(request: Request) -> bytes | None:
             return None
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+async def _client_left(request: Request) -> None:
+    """Returns when the client of *request*, whose body is read, is gone."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
 
 
 async def healthz(request: Request) -> JSONResponse:
