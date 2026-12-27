@@ -63,12 +63,13 @@ def test_file_hash_of_a_missing_file_and_of_a_directory_are_errors(tmp_path):
     assert tool_error(lambda: server.FileHash(str(tmp_path))).startswith("FileHash error: ")
 
 
-def test_file_hash_of_a_range_names_the_size_of_the_whole_file(tmp_path):
+def test_file_hash_of_a_range_names_the_size_and_the_time_of_the_whole_file(tmp_path):
     path = tmp_path / "f.bin"
     path.write_bytes(b"0123456789")
 
     def ranged(offset: int, length: int, data: bytes) -> None:
-        expected = f"sha256:{hashlib.sha256(data).hexdigest()} {len(data)} bytes of 10"
+        modified = path.stat().st_mtime_ns
+        expected = f"sha256:{hashlib.sha256(data).hexdigest()} {len(data)} bytes of 10, modified {modified}"
         assert server.FileHash(str(path), offset=offset, length=length) == expected
 
     ranged(0, 4, b"0123")
@@ -87,7 +88,7 @@ def test_file_hash_reads_no_more_than_the_range(tmp_path):
         handle.write(b"x")
     data = bytes(5) + b"x" + bytes(limit - 6)
     reply = server.FileHash(str(big), offset=limit, length=limit)
-    assert reply == f"sha256:{hashlib.sha256(data).hexdigest()} {limit} bytes of {limit * 3}"
+    assert reply.startswith(f"sha256:{hashlib.sha256(data).hexdigest()} {limit} bytes of {limit * 3}, modified ")
 
 
 @pytest.mark.parametrize(

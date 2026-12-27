@@ -1852,7 +1852,7 @@
    "readOnlyHint": true,
    "title": "FileHash"
   },
-  "description": "The SHA-256 and size of a file: ``sha256:<hex> <size> bytes``. Use it to check a transfer.\n\nWith a length, the SHA-256 of that range only: ``sha256:<hex> <n> bytes of <size of the file>``.",
+  "description": "The SHA-256 and size of a file: ``sha256:<hex> <size> bytes``. Use it to check a transfer.\n\nWith a length, the SHA-256 of that range only: ``sha256:<hex> <n> bytes of <size of the file>,\nmodified <its time of modification in ns>``.",
   "execution": null,
   "icons": null,
   "inputSchema": {

@@ -1053,8 +1053,8 @@ def test_put_refuses_a_size_mismatch_and_an_unexpected_reply(remote_replies, tmp
 def test_get_refuses_a_size_mismatch_bad_base64_and_an_unexpected_reply_and_writes_nothing(remote_replies, tmp_path):
     queued, asked = remote_replies
     local = tmp_path / "out.bin"
-    hashed = _reply(f"[task:h] sha256:{_sha256(b'12345')} 5 bytes of 5")  # a get asks FileHash first
-    at_the_end = _reply(f"[task:h] sha256:{_sha256(b'')} 0 bytes of 5")
+    hashed = _reply(f"[task:h] sha256:{_sha256(b'12345')} 5 bytes of 5, modified 7")  # a get asks FileHash first
+    at_the_end = _reply(f"[task:h] sha256:{_sha256(b'')} 0 bytes of 5, modified 7")
     for text, message in (
         ("[task:b1] base64:9bytes:MTIzNDU=", "get: size mismatch, remote sent 9 bytes, received 5"),
         ("[task:b2] base64:5bytes:!!!!", "get: the FileDownload reply is not valid base64"),

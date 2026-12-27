@@ -210,6 +210,21 @@ def test_a_cancelled_wait_gives_the_turn_on(held_rig):
     asyncio.run(go())
 
 
+def test_a_wait_cancelled_in_the_pause_gives_the_turn_on(rig):
+    set_pace(rig, 1)
+    rig.read(answer(strih_snv=held(holder())))
+
+    async def go():
+        (await rig.reader.copy_turn(STRIH, 500_000))()
+        pausing = asyncio.create_task(rig.reader.copy_turn(STRIH, 1))
+        await asyncio.sleep(0.01)  # the lane is free: this one has it and waits for the pace
+        assert not pausing.done() and rig.reader._copies[STRIH].lock.locked()
+        pausing.cancel()
+        (await asyncio.wait_for(rig.reader.copy_turn(STRIH, 1), 5))()
+
+    asyncio.run(go())
+
+
 def test_a_call_that_never_ends_loses_its_turn(held_rig, monkeypatch, caplog):
     monkeypatch.setattr(rig_lease, "COPY_TURN_S", 0.05)
 
@@ -233,12 +248,14 @@ def test_a_call_that_never_ends_loses_its_turn(held_rig, monkeypatch, caplog):
 
 @pytest.fixture
 def box(stack, tmp_path):
-    """The stack with a machine that has the agent's own two tools, and a slow file on request."""
+    """The stack with a machine that has the agent's own two tools. A read at an offset in ``blocked``
+    does not end while it is there."""
     from remoteos.tools import files
 
     stack.running = stack.most = 0
     stack.asked = []
     stack.slow_s = 0.0
+    stack.blocked = set()
 
     async def slowly(tool, *arguments):
         stack.asked.append((tool.__name__, *arguments[1:]))
@@ -246,6 +263,8 @@ def box(stack, tmp_path):
         stack.most = max(stack.most, stack.running)
         try:
             await asyncio.sleep(stack.slow_s)
+            while arguments[1] in stack.blocked:
+                await asyncio.sleep(0.01)
             return tool(*arguments)
         finally:
             stack.running -= 1
@@ -343,8 +362,14 @@ def test_two_boxes_do_not_wait_for_each_other(box):
     assert box.most == 2
 
 
-async def raw_copy(stack, via_fleet: bool, offset: int, leave_after: float) -> None:
-    """One copy call whose client closes the connection after *leave_after* seconds."""
+async def until_read(stack, offset: int) -> None:
+    async with asyncio.timeout(20):
+        while offset not in [asked[1] for asked in stack.asked]:
+            await asyncio.sleep(0.01)
+
+
+def raw_copy(stack, via_fleet: bool, offset: int) -> asyncio.Task:
+    """One copy call as a single request: cancelling the task closes its connection."""
     body = copy(path=str(stack.file), offset=offset, length=10)
     if via_fleet:
         arguments = {"machine": STRIH, "tool": "FileDownload", "arguments": body["params"]["arguments"]}
@@ -354,52 +379,60 @@ async def raw_copy(stack, via_fleet: bool, offset: int, leave_after: float) -> N
         "Accept": "application/json, text/event-stream",
         "MCP-Protocol-Version": "2025-06-18",
     }
-    url = f"{stack.gateway.base_url}/{'fleet' if via_fleet else STRIH}/mcp"
-    async with httpx2.AsyncClient(trust_env=False, timeout=30) as client:
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(client.post(url, json=body, headers=headers), leave_after)
+
+    async def go():
+        url = f"{stack.gateway.base_url}/{'fleet' if via_fleet else STRIH}/mcp"
+        async with httpx2.AsyncClient(trust_env=False, timeout=60) as client:
+            await client.post(url, json=body, headers=headers)
+
+    return asyncio.create_task(go())
 
 
 def test_a_client_that_leaves_while_it_waits_takes_no_turn(box, via_fleet):
-    box.slow_s = 1.5
+    box.blocked.add(1)
 
     async def go():
         first = asyncio.create_task(one_copy(box, False, offset=1))
-        await asyncio.sleep(0.4)
-        await raw_copy(box, via_fleet, offset=2, leave_after=0.5)
+        await until_read(box, 1)
+        leaving = raw_copy(box, via_fleet, offset=2)
+        await asyncio.sleep(1)
+        leaving.cancel()
+        left = await asyncio.to_thread(logged, box, "FileDownload", outcome="client_disconnect")
+        assert left["status"] is None and left["rig_lease"]["copy"] is True
         assert not first.done()
+        box.blocked.clear()
         await first
         await one_copy(box, False, offset=3)
 
     asyncio.run(go())
     assert [asked[1] for asked in box.asked] == [1, 3]  # nothing was read for the one that left
-    assert logged(box, "FileDownload", outcome="client_disconnect", status=None)["rig_lease"]["copy"] is True
 
 
 def test_a_client_that_leaves_during_its_call_frees_the_box(box, via_fleet):
-    box.slow_s = 3.0
+    box.blocked.add(1)
 
     async def go():
-        await raw_copy(box, via_fleet, offset=1, leave_after=1.0)
-        box.slow_s = 0.0
-        begun = time.monotonic()
-        await one_copy(box, False, offset=2)
-        return time.monotonic() - begun
+        leaving = raw_copy(box, via_fleet, offset=1)
+        await until_read(box, 1)
+        leaving.cancel()
+        try:  # the box itself may still be at the first read
+            return await asyncio.wait_for(one_copy(box, False, offset=2), 20)
+        finally:
+            box.blocked.clear()
 
-    waited = asyncio.run(go())
-    assert [asked[1] for asked in box.asked] == [1, 2]
-    assert waited < 1.5  # the first call would have ended 2 s later
+    assert not asyncio.run(go()).is_error
 
 
 def test_a_lease_that_forbids_copies_meanwhile_refuses_the_waiting_one(box):
-    box.slow_s = 1.5
+    box.blocked.add(1)
 
     async def go():
         first = asyncio.create_task(one_copy(box, False, offset=1))
-        await asyncio.sleep(0.3)
+        await until_read(box, 1)
         second = asyncio.create_task(one_copy(box, False, offset=2))
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(1)
         await asyncio.to_thread(shown, box, answer(strih_snv={**held(holder()), "no_copies": True}))
+        box.blocked.clear()
         assert not (await first).is_error  # it was running already
         refused = await second
         assert refused.is_error and "forbids copying" in refused.content[0].text

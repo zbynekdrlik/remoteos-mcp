@@ -47,6 +47,20 @@ def small_chunks(monkeypatch):
     monkeypatch.setattr(cli_call, "GET_CHUNK_BYTES", 100_000)
 
 
+@pytest.fixture
+def small_blocks(monkeypatch, small_chunks):
+    monkeypatch.setattr(cli_call, "GET_BLOCK_BYTES", 200_000)
+
+
+@pytest.fixture
+def files(tmp_path):
+    """A remote file of 650 000 bytes, its bytes, and where the get goes."""
+    payload = secrets.token_bytes(650_000)
+    remote = tmp_path / "remote.bin"
+    remote.write_bytes(payload)
+    return payload, remote, tmp_path / "back.bin"
+
+
 class Cut:
     """Wrap the real ``_run``: the Nth call of *tool* fails, before or after it reached the machine."""
 
@@ -254,7 +268,7 @@ def test_a_resumed_part_that_does_not_match_is_fetched_again_once(run, tmp_path,
     assert "did not match" in ran.stderr
 
 
-def test_a_file_that_changes_during_a_get_is_an_error_and_writes_nothing(run, tmp_path, monkeypatch):
+def test_a_file_that_changes_after_every_read_is_an_error_and_writes_nothing(run, tmp_path, monkeypatch):
     remote = tmp_path / "remote.bin"
     remote.write_bytes(secrets.token_bytes(250_000))
     back = tmp_path / "back.bin"
@@ -274,6 +288,94 @@ def test_a_file_that_changes_during_a_get_is_an_error_and_writes_nothing(run, tm
     assert not (tmp_path / "back.bin.part").exists()
 
 
+@pytest.mark.parametrize("nth", [1, 2])
+def test_a_file_rewritten_at_the_same_size_during_a_get_is_an_error(run, tmp_path, monkeypatch, small_blocks, nth):
+    """Every block matches at its own moment, and the size stays: only the time of the change tells."""
+    remote = tmp_path / "remote.bin"
+    remote.write_bytes(secrets.token_bytes(450_000))
+    back = tmp_path / "back.bin"
+    real, hashes = cli_call._run, []
+
+    def changes_after_a_hash(machine, tool, arguments, wait_s):
+        reply = real(machine, tool, arguments, wait_s)
+        if tool == "FileHash":
+            hashes.append(arguments)
+            if len(hashes) == nth:
+                remote.write_bytes(secrets.token_bytes(450_000))
+        return reply
+
+    monkeypatch.setattr(cli_call, "_run", changes_after_a_hash)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 125 and "changed while it was read" in ran.stderr
+    assert not back.exists()
+
+    monkeypatch.setattr(cli_call, "_run", real)
+    assert run(MACHINE, "get", str(remote), str(back)).code == 0
+    assert back.read_bytes() == remote.read_bytes()
+
+
+def test_a_second_get_to_the_same_file_is_refused_and_hurts_nothing(run, files, monkeypatch, small_blocks):
+    payload, remote, back = files
+    real, second = cli_call._run, []
+
+    def another_get_meanwhile(machine, tool, arguments, wait_s):
+        if tool == "FileDownload" and arguments["offset"] == 300_000 and not second:
+            second.append(None)
+            second[0] = pytest.raises(cli_call.CallFailed, cli_call.run_get, machine, str(remote), back, wait_s)
+        return real(machine, tool, arguments, wait_s)
+
+    monkeypatch.setattr(cli_call, "_run", another_get_meanwhile)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 0, ran.stderr
+    assert back.read_bytes() == payload
+    assert second[0].value.code == 126 and "another get is writing" in second[0].value.message
+
+
+def test_a_part_that_became_the_finished_file_is_not_written(tmp_path, monkeypatch):
+    """The other get renamed the part between this one's open and its lock."""
+    import fcntl
+    import os
+
+    from remoteos import cli_transfer
+
+    part, back = tmp_path / "back.bin.part", tmp_path / "back.bin"
+    part.write_bytes(b"finished")
+    monkeypatch.setattr(fcntl, "flock", lambda *_: os.replace(part, back))
+    with pytest.raises(cli_call.CallFailed, match="another get"):
+        cli_transfer._open_part(part, None)
+    assert back.read_bytes() == b"finished"
+
+
+def test_a_file_system_without_locks_still_takes_a_get(tmp_path, monkeypatch):
+    import errno
+    import fcntl
+    import os
+
+    from remoteos import cli_transfer
+
+    def no_locks(*_):
+        raise OSError(errno.ENOLCK, "no locks")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    os.close(cli_transfer._open_part(tmp_path / "back.bin.part", None))
+
+
+def test_a_full_disk_leaves_no_empty_part(run, files, monkeypatch):
+    import errno
+
+    from remoteos import cli_transfer
+
+    _, remote, back = files
+
+    def full(*_):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(cli_transfer, "_read_range", full)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 126 and "No space left" in ran.stderr
+    assert not back.exists() and not (back.parent / "back.bin.part").exists()
+
+
 def test_a_get_through_the_fleet_is_not_limited_by_its_reply_cap(fleet_run, tmp_path):
     # 12 MB: one FileDownload reply would be ~32 MB of JSON, over the fleet's 20 MB per reply
     payload = secrets.token_bytes(12_000_000)
@@ -286,20 +388,6 @@ def test_a_get_through_the_fleet_is_not_limited_by_its_reply_cap(fleet_run, tmp_
 
 
 # -- blocks, checked against the machine (#212) -------------------------------------------------
-
-
-@pytest.fixture
-def small_blocks(monkeypatch, small_chunks):
-    monkeypatch.setattr(cli_call, "GET_BLOCK_BYTES", 200_000)
-
-
-@pytest.fixture
-def files(tmp_path):
-    """A remote file of 650 000 bytes, its bytes, and where the get goes."""
-    payload = secrets.token_bytes(650_000)
-    remote = tmp_path / "remote.bin"
-    remote.write_bytes(payload)
-    return payload, remote, tmp_path / "back.bin"
 
 
 def asked_ranges(cut: Cut, tool: str) -> list[tuple[int, int]]:
@@ -405,7 +493,7 @@ def test_a_file_whose_size_changes_is_an_error_and_the_next_get_goes_on(
 
     monkeypatch.setattr(cli_call, "_run", changes_at_the_end)
     ran = run(MACHINE, "get", str(remote), str(back))
-    assert ran.code == 125 and "still being written" in ran.stderr
+    assert ran.code == 125 and "changed while it was read" in ran.stderr
     assert not back.exists()
 
     monkeypatch.setattr(cli_call, "_run", real)
