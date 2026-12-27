@@ -63,6 +63,51 @@ def test_file_hash_of_a_missing_file_and_of_a_directory_are_errors(tmp_path):
     assert tool_error(lambda: server.FileHash(str(tmp_path))).startswith("FileHash error: ")
 
 
+def test_file_hash_of_a_range_names_the_size_of_the_whole_file(tmp_path):
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"0123456789")
+
+    def ranged(offset: int, length: int, data: bytes) -> None:
+        expected = f"sha256:{hashlib.sha256(data).hexdigest()} {len(data)} bytes of 10"
+        assert server.FileHash(str(path), offset=offset, length=length) == expected
+
+    ranged(0, 4, b"0123")
+    ranged(3, 4, b"3456")
+    ranged(8, 4, b"89")
+    ranged(10, 1, b"")
+    ranged(5000, 1, b"")
+
+
+def test_file_hash_reads_no_more_than_the_range(tmp_path):
+    big = tmp_path / "big.bin"
+    limit = 16 * 1024 * 1024
+    with big.open("wb") as handle:
+        handle.truncate(limit * 3)
+        handle.seek(limit + 5)
+        handle.write(b"x")
+    data = bytes(5) + b"x" + bytes(limit - 6)
+    reply = server.FileHash(str(big), offset=limit, length=limit)
+    assert reply == f"sha256:{hashlib.sha256(data).hexdigest()} {limit} bytes of {limit * 3}"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"offset": -1, "length": 5}, {"length": -1}, {"offset": 1}, {"length": 16 * 1024 * 1024 + 1}],
+)
+def test_file_hash_refuses_a_wrong_range(tmp_path, arguments):
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"0123456789")
+    assert tool_error(lambda: server.FileHash(str(path), **arguments)).startswith("FileHash error: ")
+
+
+def test_file_hash_never_logs_the_path(tmp_path, caplog):
+    caplog.set_level("DEBUG")
+    path = tmp_path / "a-private-name.bin"
+    path.write_bytes(b"0123456789")
+    server.FileHash(str(path), offset=2, length=3)
+    assert "FileHash read 3 bytes at offset 2" in caplog.text and "a-private-name" not in caplog.text
+
+
 def test_rename_moves_the_file_to_a_new_name(tmp_path):
     source, target = tmp_path / "a", tmp_path / "b"
     source.write_bytes(b"data")

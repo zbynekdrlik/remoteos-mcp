@@ -43,6 +43,21 @@ def test_the_table_gives_the_url_and_the_boxes():
     assert table == RigLeaseTable(url=URL, machines={"strih-a": "linux-strih"})
 
 
+BOXES = {"strih-a": "linux-strih"}
+
+
+@pytest.mark.parametrize("pace", [0, 0.1, 2.5, 5, 1000])
+def test_the_pace_of_a_copy_can_be_set(pace):
+    assert parse({"url": URL, "machines": BOXES}).copy_mb_per_s == 5
+    assert parse({"url": URL, "machines": BOXES, "copy_mb_per_s": pace}).copy_mb_per_s == pace
+
+
+@pytest.mark.parametrize("pace", [-1, 0.05, 1001, True, "5", [5], float("nan"), float("inf")])
+def test_a_wrong_pace_is_refused(pace):
+    with pytest.raises(ManifestError, match="copy_mb_per_s"):
+        parse({"url": URL, "machines": BOXES, "copy_mb_per_s": pace})
+
+
 @pytest.mark.parametrize(
     "table, word",
     [

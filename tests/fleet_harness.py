@@ -390,7 +390,7 @@ class RealMachine(LoopbackServer):
     text, image + text, a tool failure, a box that dies mid-answer. ``/health`` answers like remoteos."""
 
     def __init__(self, key: str, *, os_name: str = "Linux test", version: str = "9.9.9", health: bool = True) -> None:
-        server = FastMCP("fake-box")
+        self.server = server = FastMCP("fake-box")  # a test may add tools to it
         self.received: list[dict] = []
         self.key = key
         self.die_at_tool_answer = False  # drop the connection after the headers of a tools/call
