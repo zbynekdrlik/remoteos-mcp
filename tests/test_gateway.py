@@ -18,6 +18,7 @@ import logging
 import os
 import signal
 import stat
+import threading
 import time
 
 import httpx2
@@ -470,11 +471,17 @@ def _rotated(path):
     return sorted(p.name for p in path.parent.iterdir() if p != path)
 
 
+def _write(log, record):
+    log.write(record)
+    if log.tidying:
+        log.tidying.join(timeout=30)
+
+
 def test_access_log_keeps_every_rotated_file_compressed_and_private(tmp_path):
     path = tmp_path / "state" / "access.jsonl"
     log = AccessLog(path, max_bytes=200)
     for i in range(30):
-        log.write({"consumer": "c" if i % 2 else "d", "machine": "m", "i": i, "pad": "x" * 40})
+        _write(log, {"consumer": "c" if i % 2 else "d", "machine": "m", "i": i, "pad": "x" * 40})
 
     names = _rotated(path)
     assert len(names) > 3 and all(name.endswith(".gz") for name in names)
@@ -488,10 +495,10 @@ def test_access_log_takes_over_the_old_single_rotated_file(tmp_path):
     path = tmp_path / "access.jsonl"
     (tmp_path / "access.jsonl.1").write_text('{"i":0}\n')
     log = AccessLog(path, max_bytes=10)
-    log.write({"i": 1})
+    _write(log, {"i": 1})
     assert [r["i"] for r in read_access_log(path)] == [0, 1]
-    log.write({"i": 2, "pad": "x" * 20})
-    log.write({"i": 3})
+    _write(log, {"i": 2, "pad": "x" * 20})
+    _write(log, {"i": 3})
 
     assert all(name.endswith(".gz") for name in _rotated(path))
     assert [r["i"] for r in read_access_log(path)] == [0, 1, 2, 3]
@@ -500,16 +507,16 @@ def test_access_log_takes_over_the_old_single_rotated_file(tmp_path):
 def test_access_log_deletes_rotated_files_by_age_and_by_count(tmp_path):
     path = tmp_path / "access.jsonl"
     log = AccessLog(path, max_bytes=1, keep_days=14, keep_files=3)
-    log.write({"i": 0})
-    log.write({"i": 1})
+    _write(log, {"i": 0})
+    _write(log, {"i": 1})
     (old,) = _rotated(path)
     long_ago = time.time() - 15 * 86400
     os.utime(tmp_path / old, (long_ago, long_ago))
-    log.write({"i": 2})
+    _write(log, {"i": 2})
     assert old not in _rotated(path)
 
     for i in range(3, 9):
-        log.write({"i": i})
+        _write(log, {"i": i})
     assert len(_rotated(path)) == 3
     assert [r["i"] for r in read_access_log(path)] == [5, 6, 7, 8]
 
@@ -517,20 +524,46 @@ def test_access_log_deletes_rotated_files_by_age_and_by_count(tmp_path):
 def test_access_log_keeps_a_rotated_file_it_could_not_compress(tmp_path, monkeypatch):
     path = tmp_path / "access.jsonl"
     log = AccessLog(path, max_bytes=1)
-    log.write({"i": 0})
+    _write(log, {"i": 0})
 
     def full(*_args, **_kwargs):
         raise OSError("no space left on device")
 
     with monkeypatch.context() as patch:
         patch.setattr("remoteos.gateway.accesslog.gzip.open", full)
-        log.write({"i": 1})
+        _write(log, {"i": 1})
     assert not any(".gz" in name for name in _rotated(path))
     assert [r["i"] for r in read_access_log(path)] == [0, 1]
 
-    log.write({"i": 2})
+    _write(log, {"i": 2})
     assert all(name.endswith(".gz") for name in _rotated(path))
     assert [r["i"] for r in read_access_log(path)] == [0, 1, 2]
+
+
+def test_access_log_reads_past_a_damaged_rotated_file(tmp_path):
+    path = tmp_path / "access.jsonl"
+    log = AccessLog(path, max_bytes=1)
+    for i in range(3):
+        _write(log, {"i": i})
+    newest = tmp_path / _rotated(path)[-1]
+    newest.write_bytes(newest.read_bytes()[:12])
+    assert [r["i"] for r in read_access_log(path)] == [0, 2]
+
+
+def test_access_log_compresses_without_holding_up_the_request(tmp_path, monkeypatch):
+    path = tmp_path / "access.jsonl"
+    log = AccessLog(path, max_bytes=1)
+    go_on = threading.Event()
+    compress = AccessLog._compress
+    monkeypatch.setattr(AccessLog, "_compress", lambda self, file: go_on.wait(30) and compress(self, file))
+    for i in range(3):
+        log.write({"i": i})  # would wait here
+    assert [r["i"] for r in read_access_log(path)] == [0, 1, 2]
+    go_on.set()
+    log.tidying.join(timeout=30)
+    _write(log, {"i": 3})
+    assert all(name.endswith(".gz") for name in _rotated(path))
+    assert [r["i"] for r in read_access_log(path)] == [0, 1, 2, 3]
 
 
 # -- reload ---------------------------------------------------------------------------
