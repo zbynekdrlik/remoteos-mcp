@@ -1301,7 +1301,9 @@ killed run. `put` first asks FileHash of `<remote>.part` and continues from its 
 the sha256 of the same local prefix (anything else starts from zero). `get` asks FileHash of the
 remote file, reads it in 1 MB ranges (`FileDownload(path, offset, length)`) into `<local>.part`
 and continues from that part's size; a resumed part whose final sha256 does not match is dropped
-and read once more from the start. A call that got no reply for a transport reason (timeout,
+and read once more from the start. One reply of an agent carries at most 32 MiB of a file
+(#207, 0.7.0.dev96); an agent older than dev86 knows no ranges, so `get` refuses a bigger file
+there (exit 125, nothing copied): upgrade that agent first. A call that got no reply for a transport reason (timeout,
 closed connection, connect error, HTTP 5xx, the fleet's "unreachable") is tried again after 1, 2,
 4, 8 and 16 s, each try starting from what is really on the other side, so a chunk that landed
 is never sent twice; six failures in a row without progress end the run (exit 126). A refusal

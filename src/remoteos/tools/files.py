@@ -11,6 +11,26 @@ from remoteos.app import ToolAnnotations, _tobool, log, mcp
 from remoteos.errors import failure, reports_errors
 from remoteos.file_transfer import hash_file, replace_file, start_file_like
 
+# The most bytes of a file one reply carries. A reply holds them several times (base64, text and
+# structured content): a file of some GB took 20 GB of a broadcast PC's memory (#207).
+REPLY_MAX_FILE_BYTES = 32 * 1024 * 1024
+FILE_READ_MAX_CHARS = 100_000
+
+
+def _read_for_reply(path: Path, offset: int = 0, length: int = 0) -> bytes:
+    """The bytes from *offset* (*length* 0 = to the end), never more than the limit in memory.
+
+    The file's size is not asked: it can grow, and a device or a /proc file reports 0."""
+    with path.open("rb") as handle:
+        handle.seek(offset)
+        data = handle.read(min(length or REPLY_MAX_FILE_BYTES + 1, REPLY_MAX_FILE_BYTES + 1))
+    if len(data) > REPLY_MAX_FILE_BYTES:
+        raise failure(
+            f"one reply carries at most {REPLY_MAX_FILE_BYTES} bytes of a file: read it with FileDownload in ranges"
+            " (offset, length), or copy it with `remoteos-call <machine> get <remote> <local>`"
+        )
+    return data
+
 
 @mcp.tool(
     annotations=ToolAnnotations(
@@ -31,11 +51,11 @@ def FileRead(path: str, encoding: str = "utf-8") -> str:
     if not p.exists():
         raise failure(f"File not found: {path}")
     if encoding == "binary":
-        data = p.read_bytes()
-        return base64.b64encode(data).decode()
-    text = p.read_text(encoding=encoding, errors="replace")
-    if len(text) > 100000:
-        text = text[:100000] + "\n\n[... truncated at 100KB]"
+        return base64.b64encode(_read_for_reply(p)).decode()
+    with p.open(encoding=encoding, errors="replace") as handle:
+        text = handle.read(FILE_READ_MAX_CHARS + 1)
+    if len(text) > FILE_READ_MAX_CHARS:
+        text = text[:FILE_READ_MAX_CHARS] + "\n\n[... truncated at 100KB]"
     return text
 
 
@@ -175,15 +195,14 @@ def FileDownload(path: str, offset: int = 0, length: int = 0) -> str:
         path: File path to download.
         offset: Byte offset to start at (0 = the start).
         length: Bytes to read from there (0 = to the end). Fewer come back only at the end of the file.
+            One reply carries at most 32 MiB; more is an error.
     """
     if offset < 0 or length < 0:
         raise ValueError("offset and length must be 0 or more")
     p = Path(path)
     if not p.exists():
         raise failure(f"File not found: {path}")
-    with p.open("rb") as handle:
-        handle.seek(offset)
-        data = handle.read(length) if length else handle.read()
+    data = _read_for_reply(p, offset, length)
     log.info("FileDownload read %d bytes at offset %d", len(data), offset)  # never the path (#31)
     b64 = base64.b64encode(data).decode()
     return f"base64:{len(data)}bytes:{b64}"

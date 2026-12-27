@@ -1747,7 +1747,7 @@
    "properties": {
     "length": {
      "default": 0,
-     "description": "Bytes to read from there (0 = to the end). Fewer come back only at the end of the file.",
+     "description": "Bytes to read from there (0 = to the end). Fewer come back only at the end of the file.\nOne reply carries at most 32 MiB; more is an error.",
      "type": "integer"
     },
     "offset": {

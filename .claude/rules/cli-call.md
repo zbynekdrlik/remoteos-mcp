@@ -87,7 +87,8 @@ paths:
   from `cli_call` at call time (`PUT_CHUNK_BYTES`, `GET_CHUNK_BYTES`, `TRANSFER_ATTEMPTS`,
   `RETRY_BACKOFF_S`), so tests patch them there. Every put / get now asks FileHash FIRST: a
   fake-reply test queues a `File not found: /r.part` (put) or the file's hash (get) before the rest.
-  A box without `FileDownload(offset, length)` (`unexpected_keyword_argument`) gets the whole-file get.
+  A box without `FileDownload(offset, length)` (`unexpected_keyword_argument`) gets the whole-file get, but only
+  up to `WHOLE_FILE_GET_MAX_BYTES` (32 MiB, equal to the agent's own `REPLY_MAX_FILE_BYTES`, #207).
 - **The MCP SDK hides HTTP statuses.** A non-2xx answer to a request becomes a JSON-RPC error
   "Server returned an error response" (mcp `client/streamable_http.py`). So the CLI builds the
   httpx client itself (`httpx_client_factory`) with a response hook (`_HttpErrors`) that records
