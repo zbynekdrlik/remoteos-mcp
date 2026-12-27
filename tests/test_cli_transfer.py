@@ -289,7 +289,7 @@ def test_a_file_that_changes_after_every_read_is_an_error_and_writes_nothing(run
 
 
 @pytest.mark.parametrize("nth", [1, 2])
-def test_a_file_rewritten_at_the_same_size_during_a_get_is_an_error(run, tmp_path, monkeypatch, small_blocks, nth):
+def test_a_file_rewritten_at_the_same_size_during_a_get_is_never_mixed(run, tmp_path, monkeypatch, small_blocks, nth):
     """Every block matches at its own moment, and the size stays: only the time of the change tells."""
     remote = tmp_path / "remote.bin"
     remote.write_bytes(secrets.token_bytes(450_000))
@@ -306,6 +306,10 @@ def test_a_file_rewritten_at_the_same_size_during_a_get_is_an_error(run, tmp_pat
 
     monkeypatch.setattr(cli_call, "_run", changes_after_a_hash)
     ran = run(MACHINE, "get", str(remote), str(back))
+    if nth == 1:  # before the first byte was copied: all of it is the new file
+        assert ran.code == 0, ran.stderr
+        assert back.read_bytes() == remote.read_bytes()
+        return
     assert ran.code == 125 and "changed while it was read" in ran.stderr
     assert not back.exists()
 
@@ -520,12 +524,9 @@ def test_a_dropped_hash_call_is_retried(run, files, monkeypatch, small_blocks, n
     assert back.read_bytes() == payload and "retry 1 of 5" in ran.stderr
 
 
-@pytest.mark.parametrize("grow", [True, False])
-def test_a_file_whose_size_changes_is_an_error_and_the_next_get_goes_on(
-    run, files, monkeypatch, small_blocks, grow
-):
+def test_a_file_that_gets_shorter_is_an_error_and_the_next_get_goes_on(run, files, monkeypatch, small_blocks):
     payload, remote, back = files
-    changed = payload + b"more" if grow else payload[:640_000]
+    changed = payload[:640_000]
     real = cli_call._run
 
     def changes_at_the_end(machine, tool, arguments, wait_s):

@@ -84,7 +84,7 @@ paths:
   never one of the whole file). `_get_by_whole_hash` is the older way, still needed for an agent before
   0.7.0.dev98 and for a file whose size the system does not know (`/proc`: the 64 KB probe brings more or fewer
   bytes than the size says). Blocks that matched one by one are one file only when size AND mtime are the same at the
-  end (`check_unchanged`); one handle with a `flock` lives for the whole get, else two gets mix their bytes.
+  end, or when all of them match once more (`check_unchanged`: a log that grew); one handle with a `flock` lives for the whole get, else two gets mix their bytes.
   Every retry starts with that resync: a blind retry appends a chunk twice when only the REPLY was
   lost (tested: `Cut(after=True)`). `CallFailed.retryable` is set where the reason is classified
   (`_transport_failure`: no status or >= 500; `_fleet_refusal`: "is unreachable through the gateway");

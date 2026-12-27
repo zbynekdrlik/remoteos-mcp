@@ -1234,7 +1234,7 @@ remoteos-call --list                                         # the fleet machine
 remoteos-call linux-stream-snv Shell 'sudo -n true; echo ok' # stdout, stderr, the remote exit code
 remoteos-call linux-stream-snv Shell 'make' --cwd /opt/app --timeout 500
 remoteos-call linux-stream-snv put ./big.deb /tmp/big.deb   # any size, sha256-checked, atomic
-remoteos-call linux-stream-snv get /var/log/syslog.1 ./log  # ranged, sha256-checked, resumable
+remoteos-call linux-stream-snv get /var/log/syslog ./syslog # ranged, sha256-checked, resumable
 remoteos-call win-resolume-pp GetSystemInfo --json '{}'      # any tool, its text on stdout
 ```
 
@@ -1315,9 +1315,9 @@ the sha256 of the same local prefix (anything else starts from zero). `get` read
 machine's sha256 of the same range (`FileHash(path, offset, length)`) right after it was copied
 (#212, 0.7.0.dev98), so nothing reads the whole file before the first byte arrives. A block that does
 not match is read once more, a second mismatch ends the get (exit 125). A part from an earlier run is
-checked the same way first and cut off at the first block that differs. In the end the file must still
-have the size and the modification time it had at the start: a file that is being written (a running
-recording, a busy log) ends with exit 125, so copy such a file on the machine first and `get` the copy.
+checked the same way first and cut off at the first block that differs. When the size or the modification
+time is another one in the end, every block is checked once more: a file that was only added to (a
+busy log) gives what it held at the start of the get, any other change ends with exit 125.
 The part stays for the next `get`. A second `get` to the same local file at the same time is refused
 (exit 126; not on Windows or a file system without locks). An older agent, or a file
 without a known size (`/proc`), is read as before: the whole file's sha256 first, and a resumed part

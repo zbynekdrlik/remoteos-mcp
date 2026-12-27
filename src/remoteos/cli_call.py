@@ -3,7 +3,7 @@
     remoteos-call --list
     remoteos-call linux-stream-snv Shell 'sudo -n true; echo ok' [--timeout 60] [--cwd /tmp]
     remoteos-call linux-stream-snv put ./big.deb /tmp/big.deb   # any size, checked, atomic
-    remoteos-call linux-stream-snv get /var/log/syslog.1 ./log
+    remoteos-call linux-stream-snv get /var/log/syslog ./syslog
     remoteos-call win-resolume-pp GetSystemInfo --json '{}'
 
 The machine's ``url`` and ``Authorization`` header come from an MCP config: ``--config PATH``,

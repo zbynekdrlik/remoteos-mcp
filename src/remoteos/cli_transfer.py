@@ -368,6 +368,7 @@ class _BlockGet:
         self.part, self.handle = part, handle  # one handle for the whole get: it holds the part's lock
         self.state, self.size = state, state[0]
         self.checked = 0
+        self.checked_again = 0  # after the file changed during the get
         self.resumed = False  # the part of an earlier run has been looked at
         self.failed_at: int | None = None  # the block that did not match once already
         self.progress = _Progress()
@@ -425,10 +426,20 @@ class _BlockGet:
         return there == _digest(self.handle, end - start)[0]
 
     def check_unchanged(self) -> None:
-        """Each block matched when it was copied. They are one file only when nothing was written meanwhile."""
+        """Each block matched when it was copied. They are one file when nothing was written meanwhile. After
+        a change every block is checked once more: a file that was only added to (a log) still has them all."""
         c = _c()
-        _, more, state = _hash_range(self.machine, self.remote, self.size, 1, self.wait_s)
-        if more or state != self.state:
+        _, _, state = _hash_range(self.machine, self.remote, self.size, 1, self.wait_s)
+        if state == self.state:
+            return
+        same = state[0] >= self.size
+        while same and self.checked_again < self.size:  # a retry goes on at the block whose call failed
+            end = min(self.checked_again + c.GET_BLOCK_BYTES, self.size)
+            same = self._matches(self.checked_again, end)
+            if same:
+                self.checked_again = end
+                self.progress.moved(end)
+        if not same:
             raise c.CallFailed(
                 c.EXIT_TOOL_ERROR,
                 f"get: {self.remote} changed while it was read, is it still being written? {self.local} is untouched",
