@@ -3,7 +3,7 @@
     remoteos-call --list
     remoteos-call linux-stream-snv Shell 'sudo -n true; echo ok' [--timeout 60] [--cwd /tmp]
     remoteos-call linux-stream-snv put ./big.deb /tmp/big.deb   # any size, checked, atomic
-    remoteos-call linux-stream-snv get /var/log/syslog ./syslog
+    remoteos-call linux-stream-snv get /var/log/syslog.1 ./log
     remoteos-call win-resolume-pp GetSystemInfo --json '{}'
 
 The machine's ``url`` and ``Authorization`` header come from an MCP config: ``--config PATH``,
@@ -89,7 +89,7 @@ _NO_OUTPUT = "(no output)"  # ChildOutput.reply() when there is nothing at all
 _DOWNLOAD_RE = re.compile(r"\Abase64:(\d+)bytes:", re.ASCII)
 _UPLOAD_RE = re.compile(r"\AWritten (\d+) bytes to ", re.ASCII)
 _HASH_RE = re.compile(r"\Asha256:([0-9a-f]{64}) (\d+) bytes\Z", re.ASCII)
-_RANGE_HASH_RE = re.compile(r"\Asha256:([0-9a-f]{64}) (\d+) bytes of (\d+)\Z", re.ASCII)
+_RANGE_HASH_RE = re.compile(r"\Asha256:([0-9a-f]{64}) (\d+) bytes of (\d+), modified (-?\d+)\Z", re.ASCII)
 
 SHELL_DEFAULT_TIMEOUT_S = 120  # Shell's own default (#125; tools/shell.py, pinned equal by a test)
 DEFAULT_WAIT_S = 300.0  # put/get/--json: how long the client waits for the reply

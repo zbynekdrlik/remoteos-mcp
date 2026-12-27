@@ -28,19 +28,19 @@ def hash_file(path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
-def hash_range(path: Path, offset: int, length: int) -> tuple[str, int, int]:
-    """The sha256 of *length* bytes from *offset*, how many there were, and the whole file's size.
+def hash_range(path: Path, offset: int, length: int) -> tuple[str, int, os.stat_result]:
+    """The sha256 of *length* bytes from *offset*, how many there were, and the whole file's stat.
 
     The size is the file system's: 0 for a /proc file or a device, so more bytes than that can come."""
     digest = hashlib.sha256()
     read = 0
     with path.open("rb") as handle:
-        size = os.fstat(handle.fileno()).st_size
+        info = os.fstat(handle.fileno())
         handle.seek(offset)
         while piece := handle.read(min(_READ_BYTES, length - read)):
             digest.update(piece)
             read += len(piece)
-    return digest.hexdigest(), read, size
+    return digest.hexdigest(), read, info
 
 
 def start_file_like(path: Path, model: str) -> None:

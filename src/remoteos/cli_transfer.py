@@ -37,6 +37,11 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 log = logging.getLogger("remoteos.cli_transfer")
 
 _READ_BYTES = 1024 * 1024
@@ -239,8 +244,8 @@ class _NoRangedHash(Exception):
     does not know the file's size (``/proc``, a device)."""
 
 
-def _hash_range(machine, remote: str, offset: int, length: int, wait_s: float) -> tuple[str, int, int]:
-    """FileHash of a range: (sha256, the bytes that were there, the size of the whole file)."""
+def _hash_range(machine, remote: str, offset: int, length: int, wait_s: float) -> tuple[str, int, tuple[int, int]]:
+    """FileHash of a range: (sha256, the bytes that were there, the whole file's size and modification time)."""
     c = _c()
     result = c._run(machine, "FileHash", {"path": remote, "offset": offset, "length": length}, wait_s)
     reply = c.result_text(result)
@@ -251,7 +256,7 @@ def _hash_range(machine, remote: str, offset: int, length: int, wait_s: float) -
     match = c._RANGE_HASH_RE.match(reply)
     if not match:
         raise c.CallFailed(c.EXIT_TOOL_ERROR, f"get: unexpected FileHash reply: {reply[:200]}")
-    return match.group(1), int(match.group(2)), int(match.group(3))
+    return match.group(1), int(match.group(2)), (int(match.group(3)), int(match.group(4)))
 
 
 def _decode_download(reply: str, label: str) -> bytes:
@@ -303,6 +308,20 @@ def _open_part(part: Path, mode: int | None) -> int:
     if not stat.S_ISREG(info.st_mode) or foreign:
         os.close(fd)
         raise c.CallFailed(c.EXIT_NO_CALL, f"refusing {part}: not a regular file of this account")
+    if fcntl is not None:
+        # Two gets into one part would mix their bytes. The holder may just have renamed the part into
+        # place: then this is the finished file, and the lock came too late.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            ours = os.path.samestat(info, os.stat(part, follow_symlinks=False))
+        except (BlockingIOError, FileNotFoundError):
+            ours = False
+        except OSError as exc:  # a file system without locks: as on Windows, two gets are not noticed
+            log.debug("the part could not be locked: %s", type(exc).__name__)
+            ours = True
+        if not ours:
+            os.close(fd)
+            raise c.CallFailed(c.EXIT_NO_CALL, f"another get is writing {part} right now")
     if mode is not None and hasattr(os, "fchmod"):
         os.fchmod(fd, mode | stat.S_IWUSR)
     return fd
@@ -341,47 +360,45 @@ class _BlockGet:
     """One get in checked blocks. ``part[:checked]`` is known to equal the machine's file; None = the part
     an earlier run left has not been looked at yet."""
 
-    def __init__(self, machine, remote: str, local: Path, part: Path, mode, size: int, wait_s: float) -> None:
+    def __init__(self, machine, remote: str, local: Path, part: Path, handle, state, wait_s: float) -> None:
         self.machine, self.remote, self.local, self.wait_s = machine, remote, local, wait_s
-        self.part, self.mode, self.size = part, mode, size
+        self.part, self.handle = part, handle  # one handle for the whole get: it holds the part's lock
+        self.state, self.size = state, state[0]
         self.checked: int | None = None
         self.failed_at: int | None = None  # the block that did not match once already
         self.progress = _Progress()
-        self.opened = False
 
-    def attempt(self) -> None:
+    def copy(self) -> None:
         """Copy the rest; after a transport failure it runs again and goes on from what is there."""
-        c = _c()
-        with os.fdopen(_open_part(self.part, self.mode), "ab") as handle:
-            self.opened = True
-            if self.checked is None:
-                self._check_resumed(handle)
-            have = handle.seek(0, os.SEEK_END)
-            self.progress.offset = have
-            while self.checked < self.size:
-                end = min(self.checked + c.GET_BLOCK_BYTES, self.size)
-                while have < end:
-                    data = _read_range(self.machine, self.remote, have, min(c.GET_CHUNK_BYTES, end - have), self.wait_s)
-                    handle.write(data)
-                    handle.flush()
-                    have += len(data)
-                    self.progress.moved(have)
-                if self._matches(self.checked, end):
-                    self.checked = end
-                    self.progress.moved(end)
-                    continue
-                handle.truncate(self.checked)
-                if self.failed_at == self.checked:
-                    raise c.CallFailed(
-                        c.EXIT_TOOL_ERROR,
-                        f"get: sha256 mismatch, {self.remote} changed during the get? {self.local} is untouched",
-                    )
-                _say(f"get: the block at {self.checked} did not match the file's sha256; reading it again")
-                self.failed_at = have = self.checked
-
-    def _check_resumed(self, handle) -> None:
-        """Keep the part's blocks that match the machine's file, cut off the rest."""
+        c, handle = _c(), self.handle
+        if self.checked is None:
+            self._check_resumed()
         have = handle.seek(0, os.SEEK_END)
+        self.progress.offset = have
+        while self.checked < self.size:
+            end = min(self.checked + c.GET_BLOCK_BYTES, self.size)
+            while have < end:
+                data = _read_range(self.machine, self.remote, have, min(c.GET_CHUNK_BYTES, end - have), self.wait_s)
+                handle.write(data)
+                handle.flush()
+                have += len(data)
+                self.progress.moved(have)
+            if self._matches(self.checked, end):
+                self.checked = end
+                self.progress.moved(end)
+                continue
+            handle.truncate(self.checked)
+            if self.failed_at == self.checked:
+                raise c.CallFailed(
+                    c.EXIT_TOOL_ERROR,
+                    f"get: sha256 mismatch, {self.remote} changed during the get? {self.local} is untouched",
+                )
+            _say(f"get: the block at {self.checked} did not match the file's sha256; reading it again")
+            self.failed_at = have = self.checked
+
+    def _check_resumed(self) -> None:
+        """Keep the part up to the first block that differs from the machine's file."""
+        have = self.handle.seek(0, os.SEEK_END)
         good, usable = 0, min(have, self.size)
         while good < usable:
             end = min(good + _c().GET_BLOCK_BYTES, usable)
@@ -390,7 +407,7 @@ class _BlockGet:
             good = end
             self.progress.moved(good)
         if good < have:
-            handle.truncate(good)
+            self.handle.truncate(good)
             _say(f"get: {have - good} bytes of {self.part} did not match the file; reading them again")
         if good:
             _say(f"get: resuming at {good} of {self.size} bytes ({self.part})")
@@ -401,15 +418,14 @@ class _BlockGet:
         there, _, _ = _hash_range(self.machine, self.remote, start, end - start, self.wait_s)
         return there == _local_digest(self.part, end - start, start)[0]
 
-    def check_size(self) -> None:
-        """The file must still end where it did when the get began."""
+    def check_unchanged(self) -> None:
+        """Each block matched when it was copied. They are one file only when nothing was written meanwhile."""
         c = _c()
-        _, more, size = _hash_range(self.machine, self.remote, self.size, 1, self.wait_s)
-        if more or size != self.size:
+        _, more, state = _hash_range(self.machine, self.remote, self.size, 1, self.wait_s)
+        if more or state != self.state:
             raise c.CallFailed(
                 c.EXIT_TOOL_ERROR,
-                f"get: {self.remote} no longer has the {self.size} bytes it had when the get began: is it still being"
-                f" written? {self.local} is untouched; the next get continues",
+                f"get: {self.remote} changed while it was read, is it still being written? {self.local} is untouched",
             )
 
 
@@ -423,22 +439,25 @@ def run_get(machine, remote: str, local: Path, wait_s: float) -> int:
         _with_retries(
             "get", _Progress(), lambda: probe.append(_hash_range(machine, remote, 0, _SIZE_PROBE_BYTES, wait_s))
         )
-        _, read, size = probe[-1]
-        if read != min(size, _SIZE_PROBE_BYTES):
+        _, read, state = probe[-1]
+        if read != min(state[0], _SIZE_PROBE_BYTES):
             raise _NoRangedHash
     except _NoRangedHash:
         return _get_by_whole_hash(machine, remote, local, target, mode, part, wait_s)
-    copy = _BlockGet(machine, remote, local, part, mode, size, wait_s)
     try:
-        _with_retries("get", copy.progress, copy.attempt)
-        _with_retries("get", copy.progress, copy.check_size)
-    except c.CallFailed:
-        if copy.opened:  # else the part is not ours to touch
-            _drop_empty(part)
-        raise
+        with os.fdopen(_open_part(part, mode), "ab") as handle:
+            get = _BlockGet(machine, remote, local, part, handle, state, wait_s)
+            try:
+                _with_retries("get", get.progress, get.copy)
+                _with_retries("get", get.progress, get.check_unchanged)
+            except BaseException:
+                _drop_empty(part)
+                raise
+            if os.name == "nt":  # an open file cannot be renamed there
+                handle.close()
+            c.move_into_place(part, target, mode, local)
     except OSError as exc:
         raise c.CallFailed(c.EXIT_NO_CALL, f"cannot write {local}: {exc.strerror}") from None
-    c.move_into_place(part, target, mode, local)
     return 0
 
 

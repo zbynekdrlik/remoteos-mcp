@@ -283,7 +283,8 @@ def FileUpload(path: str, data_base64: str, append: bool = False, permissions_fr
 def FileHash(path: str, offset: int = 0, length: int = 0) -> str:
     """The SHA-256 and size of a file: ``sha256:<hex> <size> bytes``. Use it to check a transfer.
 
-    With a length, the SHA-256 of that range only: ``sha256:<hex> <n> bytes of <size of the file>``.
+    With a length, the SHA-256 of that range only: ``sha256:<hex> <n> bytes of <size of the file>,
+    modified <its time of modification in ns>``.
 
     Args:
         path: File path.
@@ -298,9 +299,9 @@ def FileHash(path: str, offset: int = 0, length: int = 0) -> str:
     if not p.exists():
         raise failure(f"File not found: {path}")
     if length:
-        digest, read, size = hash_range(p, offset, length)
+        digest, read, info = hash_range(p, offset, length)
         log.info("FileHash read %d bytes at offset %d", read, offset)  # never the path (#31)
-        return f"sha256:{digest} {read} bytes of {size}"
+        return f"sha256:{digest} {read} bytes of {info.st_size}, modified {info.st_mtime_ns}"
     digest, size = hash_file(p)
     log.info("FileHash read %d bytes", size)  # never the path (#31)
     return f"sha256:{digest} {size} bytes"
