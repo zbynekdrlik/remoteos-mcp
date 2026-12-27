@@ -314,6 +314,28 @@ def test_a_file_rewritten_at_the_same_size_during_a_get_is_an_error(run, tmp_pat
     assert back.read_bytes() == remote.read_bytes()
 
 
+def test_a_check_of_a_long_part_goes_on_where_the_line_dropped(run, files, monkeypatch, small_chunks):
+    payload, remote, back = files
+    monkeypatch.setattr(cli_call, "GET_BLOCK_BYTES", 50_000)
+    (back.parent / "back.bin.part").write_bytes(payload)
+    real, asked = cli_call._run, []
+
+    def every_fourth_call_drops(machine, tool, arguments, wait_s):
+        asked.append(arguments["offset"])
+        if len(asked) > 60:
+            raise cli_call.CallFailed(126, "the check never ends")
+        if len(asked) % 4 == 0:
+            raise _dropped()
+        return real(machine, tool, arguments, wait_s)
+
+    monkeypatch.setattr(cli_call, "_run", every_fourth_call_drops)
+    ran = run(MACHINE, "get", str(remote), str(back))
+    assert ran.code == 0, ran.stderr
+    assert back.read_bytes() == payload
+    assert "resuming at 650000 of 650000 bytes" in ran.stderr
+    assert len(asked) == 15 + 4  # the size, 13 blocks, the size again, and the four that dropped
+
+
 def test_a_second_get_to_the_same_file_is_refused_and_hurts_nothing(run, files, monkeypatch, small_blocks):
     payload, remote, back = files
     real, second = cli_call._run, []
