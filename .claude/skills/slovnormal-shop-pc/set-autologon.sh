@@ -16,6 +16,8 @@ set -euo pipefail
 #   set-autologon.sh change-unlock-signin IP ACCOUNT HOSTKEY CURRENT NEW
 #   set-autologon.sh reset                IP ACCOUNT HOSTKEY - NEW         admin reset without the current password
 #   set-autologon.sh reset-signin         IP ACCOUNT HOSTKEY - NEW
+#   set-autologon.sh first                IP ACCOUNT HOSTKEY - NEW         the first password of an account that has none
+#   set-autologon.sh first-signin         IP ACCOUNT HOSTKEY - NEW
 #   set-autologon.sh rustdesk-check       IP ACCOUNT HOSTKEY               reads only: RustDesk and the command-line check
 #   set-autologon.sh rustdesk             IP ACCOUNT HOSTKEY NEW           RustDesk's permanent password (owner's exception)
 #
@@ -94,8 +96,8 @@ case $mode in
     check) wanted=4 ;;
     signin | rustdesk) wanted=5 ;;
     rustdesk-check) wanted=4 ;;
-    change | change-signin | change-unlock | change-unlock-signin | reset | reset-signin) wanted=6 ;;
-    *) die "the mode must be check, signin, change[-unlock][-signin], reset[-signin], rustdesk-check or rustdesk" ;;
+    change | change-signin | change-unlock | change-unlock-signin | reset | reset-signin | first | first-signin) wanted=6 ;;
+    *) die "the mode must be check, signin, change[-unlock][-signin], reset[-signin], first[-signin], rustdesk-check or rustdesk" ;;
 esac
 [[ $# -eq $wanted ]] || die "$mode takes $((wanted - 1)) arguments after the mode's name, see the top of this script"
 ip=$2 account=$3 key_file=$4
@@ -103,8 +105,8 @@ ip=$2 account=$3 key_file=$4
 [[ $account =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,19}$ ]] || die "the account name is not valid"
 
 current=- new=- current_value='' new_value=''
-if [[ $mode == reset* ]]; then
-    [[ $5 == - ]] || die "a reset takes - as the current password"
+if [[ $mode == reset* || $mode == first* ]]; then
+    [[ $5 == - ]] || die "$mode takes - as the current password"
 elif [[ $mode == rustdesk ]]; then
     # Its own ending: a Windows password can never be sent as the RustDesk one
     initial_value "$5" "the RustDesk password" "RUSTDESK"

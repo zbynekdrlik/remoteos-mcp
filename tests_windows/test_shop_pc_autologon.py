@@ -138,6 +138,25 @@ def test_reset_needs_no_current_password_and_no_unlock(account, machine, signin)
         _signin_is_on(account, machine, new)
 
 
+@pytest.mark.parametrize("signin", [False, True])
+def test_first_sets_a_password_on_an_account_that_has_none(account, machine, signin):
+    account.clear_password()
+    mode, new = "first-signin" if signin else "first", new_password()
+    code, out = _run(account.name, mode, None, new)
+    assert code == 0 and out.rstrip().endswith(f"RESULT: OK {mode}"), out
+    assert "password changed" in out and account.accepts(new)
+    if signin:
+        _signin_is_on(account, machine, new)
+    else:
+        assert machine.read() is None and _winlogon()["AutoAdminLogon"] is None
+
+
+def test_first_changes_nothing_on_an_account_that_has_a_password(account, machine):
+    code, out = _run(account.name, "first-signin", None, new_password())
+    assert code == 1 and out.rstrip().endswith("RESULT: REFUSED") and "no password (error 1326)" in out, out
+    assert account.accepts(account.password) and machine.read() is None
+
+
 def test_check_tells_whether_windows_accepts_the_stored_secret(account, machine):
     assert _run(account.name, "signin", account.password)[0] == 0
     code, out = _run(account.name, "check")
@@ -170,7 +189,7 @@ def test_a_locked_account_is_not_unlocked_without_the_mode(account, machine):
     assert account.accepts(account.password) and not account.may_change()
 
 
-@pytest.mark.parametrize("mode", ["change", "reset"])
+@pytest.mark.parametrize("mode", ["change", "reset", "first"])
 def test_a_password_alone_is_not_changed_under_an_automatic_sign_in(account, machine, mode):
     assert _run(account.name, "signin", account.password)[0] == 0
     current = account.password if mode == "change" else None
@@ -263,7 +282,7 @@ class Faked:
             "DefaultDomainName": (domain, winreg.REG_SZ)})
 
     def run(self, mode: str, prelude: str = "") -> tuple[int, str]:
-        current = None if mode.startswith("reset") else self.current
+        current = None if mode.startswith(("reset", "first")) else self.current
         new = None if mode == "signin" else self.new
         return _run("someone", mode, current, new, script=self.script, tmp_path=self.tmp, prelude=FAKES + prelude)
 
@@ -299,6 +318,10 @@ FAILURES = [
     ("change", "[ShopPcAccount]::ChangeThrows = $true\n", ["stage: changing the password", "password: UNKNOWN"]),
     ("change", "[ShopPcAccount]::ChangeResult = 2245\n", ["2245", "password: not changed"]),
     ("change", "[ShopPcAccount]::ChangeResult = 1726\n0, 1326 | % { [ShopPcAccount]::Checks.Enqueue($_) }\n",
+     ["1726", "password: UNKNOWN"]),
+    ("first", "[ShopPcAccount]::ChangeResult = 2245\n1327, 1327 | % { [ShopPcAccount]::Checks.Enqueue($_) }\n",
+     ["2245", "password: not changed"]),
+    ("first", "[ShopPcAccount]::ChangeResult = 1726\n1327, 1326 | % { [ShopPcAccount]::Checks.Enqueue($_) }\n",
      ["1726", "password: UNKNOWN"]),
     ("change", "0, 1326 | % { [ShopPcAccount]::Checks.Enqueue($_) }\n",
      ["password changed", "1326", "password: CHANGED"]),
@@ -482,11 +505,11 @@ def test_a_domain_that_resolves_to_another_account_does_not_block(faked):
 # --- one run at a time ---------------------------------------------------------------------------
 
 ALL_MODES = ["check", "signin", "change", "change-signin", "change-unlock", "change-unlock-signin", "reset",
-             "reset-signin"]
+             "reset-signin", "first", "first-signin"]
 
 
 def _lines(mode: str) -> list[str]:
-    current = "-" if mode == "check" or mode.startswith("reset") else b64(new_password())
+    current = "-" if mode == "check" or mode.startswith(("reset", "first")) else b64(new_password())
     return ["someone", mode, current, "-" if mode in ("check", "signin") else b64(new_password()), "END"]
 
 
@@ -666,7 +689,8 @@ def test_a_winlogon_value_that_did_not_stick_is_a_failure(faked):
     ["someone", "reset", "QQ==", "Qg==", "END"], ["someone", "signin", "QQ==", "Qg==", "END"],
     ["someone", "check", "QQ==", "-", "END"], ["someone", "unlock", "QQ==", "Qg==", "END"],
     ["some'one", "check", "-", "-", "END"], ["someone", "change", "QQ==", "/w==", "END"],
-    ["someone", "reset", "-", "QQo=", "END"], [],
+    ["someone", "reset", "-", "QQo=", "END"], ["someone", "first", "QQ==", "Qg==", "END"],
+    ["someone", "first", "-", "-", "END"], [],
 ])
 def test_bad_input_is_refused_with_nothing_changed(faked, lines):
     code, out, _ = run_piped(faked.script, lines, faked.tmp, FAKES)

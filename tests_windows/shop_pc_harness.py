@@ -240,6 +240,16 @@ class Account:
             f"try {{ Add-LocalGroupMember -SID S-1-5-32-544 -Member {self.name} }} "
             f"catch {{ Remove-LocalUser -Name {self.name}; throw }}", PW_B64=b64(self.password))
 
+    def clear_password(self) -> None:
+        # Made anew without one: the runner's password policy refuses to empty an existing password
+        self.remove()
+        powershell(
+            f"$ErrorActionPreference='Stop'; New-LocalUser -Name {self.name} -NoPassword | Out-Null; "
+            # As on the real PC; without it Windows wants a change at the next sign-in
+            f"Set-LocalUser {self.name} -PasswordNeverExpires $true; "
+            f"try {{ Add-LocalGroupMember -SID S-1-5-32-544 -Member {self.name} }} "
+            f"catch {{ Remove-LocalUser -Name {self.name}; throw }}")
+
     def lock_flag(self) -> None:
         # Windows refuses to set it on an administrator ("Cannot remove the last Administrator", even with another
         # enabled one), so it is set before the account becomes one, as on a PC where it is found set
