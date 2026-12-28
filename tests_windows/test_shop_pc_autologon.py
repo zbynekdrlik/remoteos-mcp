@@ -153,7 +153,7 @@ def test_first_sets_a_password_on_an_account_that_has_none(account, machine, sig
 
 def test_first_changes_nothing_on_an_account_that_has_a_password(account, machine):
     code, out = _run(account.name, "first-signin", None, new_password())
-    assert code == 1 and out.rstrip().endswith("RESULT: REFUSED") and "has no password" in out, out
+    assert code == 1 and out.rstrip().endswith("RESULT: REFUSED") and "no password (error 1326)" in out, out
     assert account.accepts(account.password) and machine.read() is None
 
 

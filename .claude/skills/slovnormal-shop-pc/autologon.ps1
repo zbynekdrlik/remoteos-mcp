@@ -26,7 +26,7 @@ $LockName = 'Global\remoteos-shop-pc-account'
 $S = @{ Stage = 'taking the lock'; Mutex = $null; Kind = ''; Account = $null; Mode = ''; Cur = $null; New = $null
         Password = 'not changed by this run'; Secret = 'not changed by this run'; Before = $null
         Unfinished = $false; SignInBroken = $false; Lookup = $null
-        FlagTouched = $false; FlagProblem = $null; FlagTolerated = $false; First = $false
+        FlagTouched = $false; FlagProblem = $null; FlagTolerated = $false; First = $false; OldError = $null
         Compare = 'compare PasswordLastSet with the check recorded before it.' }
 
 function Test-LastAdministrator($ErrorRecord) {
@@ -52,8 +52,8 @@ function Test-LastAdministrator($ErrorRecord) {
 # Is the old password still valid? In a first mode it is the empty one: Windows then answers 0, or 1327 (it checks
 # the password first and only then refuses an empty one outside the console). A wrong password is 1326.
 function Test-OldPassword {
-    $r = [ShopPcAccount]::Check($S.Account, [string]$S.Cur)
-    return ($r -eq 0 -or ($S.First -and $r -eq 1327))
+    $S.OldError = [ShopPcAccount]::Check($S.Account, [string]$S.Cur)
+    return ($S.OldError -eq 0 -or ($S.First -and $S.OldError -eq 1327))
 }
 
 function Get-Winlogon {
@@ -298,7 +298,7 @@ public static class ShopPcAccount {
     }
     if ($S.First) {
         $S.Stage = 'checking that the account has no password'
-        if (-not (Test-OldPassword)) { Stop-Refused 'Windows did not confirm that the account has no password: use a change mode' }
+        if (-not (Test-OldPassword)) { Stop-Refused "Windows did not confirm that the account has no password (error $($S.OldError)): use a change mode" }
     }
 
     if ($reset) {

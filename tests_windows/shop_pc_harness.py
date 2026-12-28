@@ -245,6 +245,8 @@ class Account:
         self.remove()
         powershell(
             f"$ErrorActionPreference='Stop'; New-LocalUser -Name {self.name} -NoPassword | Out-Null; "
+            # As on the real PC; without it Windows wants a change at the next sign-in
+            f"Set-LocalUser {self.name} -PasswordNeverExpires $true; "
             f"try {{ Add-LocalGroupMember -SID S-1-5-32-544 -Member {self.name} }} "
             f"catch {{ Remove-LocalUser -Name {self.name}; throw }}")
 
