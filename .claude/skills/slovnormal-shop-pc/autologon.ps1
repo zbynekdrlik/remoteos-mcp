@@ -3,10 +3,11 @@
 # password (base64 UTF-8, "-" = none) and END. Without END nothing runs: a cut transfer must never set half
 # a password. ASCII only (Windows PowerShell 5.1).
 #
-# Modes: check (reads only), signin, change[-unlock][-signin], reset[-signin]
+# Modes: check (reads only), signin, change[-unlock][-signin], reset[-signin], first[-signin]
 #   change  the user's own old->new change, so data protected by the password survives
 #   unlock  lifts "User may not change password" for the change; on an administrator it can stay lifted (1322)
 #   reset   an administrator reset without the current password: saved browser passwords may be lost
+#   first   the same old->new change for an account that has NO password; refused when it has one
 #   signin  stores the password as the LSA secret DefaultPassword, never as readable text in the registry
 #
 # The contract: $S holds the stage and what is known. It is set to UNKNOWN BEFORE a call that changes
@@ -25,7 +26,7 @@ $LockName = 'Global\remoteos-shop-pc-account'
 $S = @{ Stage = 'taking the lock'; Mutex = $null; Kind = ''; Account = $null; Mode = ''; Cur = $null; New = $null
         Password = 'not changed by this run'; Secret = 'not changed by this run'; Before = $null
         Unfinished = $false; SignInBroken = $false; Lookup = $null
-        FlagTouched = $false; FlagProblem = $null; FlagTolerated = $false
+        FlagTouched = $false; FlagProblem = $null; FlagTolerated = $false; First = $false
         Compare = 'compare PasswordLastSet with the check recorded before it.' }
 
 function Test-LastAdministrator($ErrorRecord) {
@@ -46,6 +47,13 @@ function Test-LastAdministrator($ErrorRecord) {
         Say "The administrators could not be listed: $(Get-Reason $_)"
         return $false
     }
+}
+
+# Is the old password still valid? In a first mode it is the empty one: Windows then answers 0, or 1327 (it checks
+# the password first and only then refuses an empty one outside the console). A wrong password is 1326.
+function Test-OldPassword {
+    $r = [ShopPcAccount]::Check($S.Account, [string]$S.Cur)
+    return ($r -eq 0 -or ($S.First -and $r -eq 1327))
 }
 
 function Get-Winlogon {
@@ -172,9 +180,10 @@ try {
     $S.New = "$([Console]::In.ReadLine())".Trim()
     if ("$([Console]::In.ReadLine())".Trim() -cne 'END') { $S.Account = $null; Stop-Refused 'the input is incomplete' }
     if ($S.Account -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9._-]{0,19}\z') { $S.Account = $null; Stop-Refused 'the account name is not valid' }
-    $modes = @('check', 'signin', 'change', 'change-signin', 'change-unlock', 'change-unlock-signin', 'reset', 'reset-signin')
+    $modes = @('check', 'signin', 'change', 'change-signin', 'change-unlock', 'change-unlock-signin', 'reset', 'reset-signin', 'first', 'first-signin')
     if ($modes -cnotcontains $S.Mode) { Stop-Refused 'the mode is not valid' }
-    $change = $S.Mode -clike 'change*'
+    $S.First = $S.Mode -clike 'first*'
+    $change = $S.First -or $S.Mode -clike 'change*'
     $reset = $S.Mode -clike 'reset*'
     $signin = $S.Mode -clike '*signin'
     $strict = New-Object Text.UTF8Encoding($false, $true)
@@ -187,7 +196,7 @@ try {
         if (-not $value -or $value.Length -gt 127 -or $value -match '[\x00-\x1f\x7f]') { Stop-Refused 'a password is not usable' }
         $value = $null
     }
-    $needsCur = $change -or $S.Mode -ceq 'signin'
+    $needsCur = ($change -and -not $S.First) -or $S.Mode -ceq 'signin'
     if ([bool]$S.Cur -ne $needsCur -or [bool]$S.New -ne ($change -or $reset)) {
         Stop-Refused 'the passwords do not fit the mode'
     }
@@ -287,6 +296,10 @@ public static class ShopPcAccount {
         $r = [ShopPcAccount]::Check($S.Account, $S.Cur)
         if ($r -ne 0) { Stop-Refused "Windows did not accept the current password (error $r)" }
     }
+    if ($S.First) {
+        $S.Stage = 'checking that the account has no password'
+        if (-not (Test-OldPassword)) { Stop-Refused 'Windows did not confirm that the account has no password: use a change mode' }
+    }
 
     if ($reset) {
         $S.Stage = 'preparing the new password'
@@ -305,6 +318,7 @@ public static class ShopPcAccount {
     if ($change) {
         $locked = -not $S.Before.UserMayChangePassword
         if ($locked -and $S.Mode -cnotlike '*-unlock*') {
+            if ($S.First) { Stop-Refused '"User may not change password" is on, and this mode does not lift it' }
             Stop-Refused '"User may not change password" is on: change-unlock lifts it, only with the owner''s OK'
         }
         $r = $null
@@ -316,7 +330,7 @@ public static class ShopPcAccount {
             }
             $S.Stage = 'changing the password'
             $S.Password = 'UNKNOWN (the change may have taken effect)'
-            $r = [ShopPcAccount]::Change($S.Account, $S.Cur, $S.New)
+            $r = [ShopPcAccount]::Change($S.Account, [string]$S.Cur, $S.New)
             if ($r -eq 0) {
                 $S.Password = 'CHANGED to the new one'
                 Say 'password changed'
@@ -339,7 +353,7 @@ public static class ShopPcAccount {
         if ($r -ne 0) {
             # The error alone does not prove that nothing changed: ask Windows
             $S.Stage = 'checking which password is valid'
-            if ([ShopPcAccount]::Check($S.Account, $S.Cur) -eq 0) { $S.Password = 'not changed by this run (Windows still accepts the current one)' }
+            if (Test-OldPassword) { $S.Password = 'not changed by this run (Windows still accepts the current one)' }
             Stop-Failed "Windows did not confirm the password change (error $r)"
         }
         $S.Stage = 'checking the new password with Windows'

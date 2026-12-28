@@ -578,6 +578,10 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    `STATE PasswordLastSet: now ...` line in the PC's private file on dev1. After an UNKNOWN, only that line can
    show whether the password changed, and it still does not show which password works. Without it the password stays UNKNOWN. Use the mode table below: a mode ending in `-signin` **only with the sign-in OK from step 2**, else the plain one.
    - **The current password is known:** `change-signin` (or `change`).
+   - **The account has no password** (`check` says `PasswordLastSet: now never`, and nobody ever types one at the PC):
+     `first-signin` (or `first`), with `-` as the current password. It is the user's own change, so saved sign-ins
+     survive. Windows is asked first: an account that has a password is refused with nothing changed. Ask the owner
+     only for the new password.
    - **"User may not change password" is on:** `check` shows it, and the plain change refuses with nothing
      changed. Tell the owner BEFORE asking for his OK that the setting can stay off for good, **even when the
      password change then fails:** it is lifted first, and Windows may refuse to put it back. Measured only on
@@ -687,6 +691,12 @@ python3 "$A" secret exec <SHOP>_NOVE -- "$S" reset <ip> <account> "$K" - <SHOP>_
 
 # reset-signin: the same, then the automatic sign-in
 python3 "$A" secret exec <SHOP>_NOVE -- "$S" reset-signin <ip> <account> "$K" - <SHOP>_NOVE
+
+# first: the first password of an account that has none
+python3 "$A" secret exec <SHOP>_NOVE -- "$S" first <ip> <account> "$K" - <SHOP>_NOVE
+
+# first-signin: the same, then the automatic sign-in
+python3 "$A" secret exec <SHOP>_NOVE -- "$S" first-signin <ip> <account> "$K" - <SHOP>_NOVE
 
 # signin: the automatic sign-in only, with the password that is valid NOW (after a change: <SHOP>_NOVE)
 python3 "$A" secret exec <SHOP>_NOVE -- "$S" signin <ip> <account> "$K" <SHOP>_NOVE

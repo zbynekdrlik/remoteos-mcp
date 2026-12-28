@@ -240,6 +240,10 @@ class Account:
             f"try {{ Add-LocalGroupMember -SID S-1-5-32-544 -Member {self.name} }} "
             f"catch {{ Remove-LocalUser -Name {self.name}; throw }}", PW_B64=b64(self.password))
 
+    def clear_password(self) -> None:
+        powershell("$ErrorActionPreference='Stop'; "
+                   f"Set-LocalUser {self.name} -Password (New-Object Security.SecureString)")
+
     def lock_flag(self) -> None:
         # Windows refuses to set it on an administrator ("Cannot remove the last Administrator", even with another
         # enabled one), so it is set before the account becomes one, as on a PC where it is found set

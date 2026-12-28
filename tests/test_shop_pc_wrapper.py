@@ -102,6 +102,8 @@ MODES = [
     ("change-unlock-signin", ("T_SUCASNE", "T_NOVE"), _b64(CURRENT), _b64(NEW)),
     ("reset", ("-", "T_NOVE"), "-", _b64(NEW)),
     ("reset-signin", ("-", "T_NOVE"), "-", _b64(NEW)),
+    ("first", ("-", "T_NOVE"), "-", _b64(NEW)),
+    ("first-signin", ("-", "T_NOVE"), "-", _b64(NEW)),
 ]
 
 
@@ -223,7 +225,7 @@ C, N = "T_SUCASNE", "T_NOVE"
     (), ("change",), (C, "unlock"), ("change", C), ("change", C, ""), ("change", C, N, "unlock"), ("change", "", N),
     ("change", "-", N), ("signin",), ("signin", "-"), ("signin", C, N), ("reset", N), ("reset", C, N),
     ("reset", "-", "-"), ("check", C), ("unlock", C, N), ("Change", C, N), ("reset-unlock", "-", N),
-    ("signin-change", C, N),
+    ("signin-change", C, N), ("first", N), ("first", C, N), ("first", "-", "-"), ("first-unlock", "-", N),
 ])
 def test_wrong_arguments_are_refused_before_any_connection(box, args):
     result = box.mode(*args) if args else box.run()
