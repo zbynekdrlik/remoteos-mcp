@@ -28,6 +28,7 @@ def child():
         process.kill()
         process.wait(10)
         psutil._pmap.pop(process.pid, None)
+        process_mgr._last.pop(process.pid, None)
 
 
 @pytest.fixture
@@ -37,7 +38,7 @@ def reused(child):
     kept._ident = (child.pid, kept.create_time() - 1000.0)
     kept._name = DEAD  # what Windows' name() answers from
     kept.name = lambda: DEAD  # the same on the other systems
-    psutil._pmap[child.pid] = kept
+    psutil._pmap[child.pid] = process_mgr._last[child.pid] = kept
     assert kept != psutil.Process(child.pid), "the kept object is not another process: psutil's internals changed"
     assert next(p for p in psutil.process_iter(["name"]) if p.pid == child.pid).info["name"] == DEAD
     return child
