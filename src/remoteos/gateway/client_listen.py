@@ -60,6 +60,7 @@ class Directory:
         self._machines, self._queue = machines, queue
         self._read_at: tuple | None = None
         self._ids: dict[bytes, str] = {}
+        self._error: OSError | MachineSourceError | None = None
 
     def _state(self) -> tuple:
         """Changes whenever the key store or the queue does (both are written by a rename), and every
@@ -90,8 +91,16 @@ class Directory:
         anyone stall the process that carries all links. By hash, so the time taken tells nothing."""
         state = self._state()
         if state != self._read_at:
-            self._ids = {hashlib.sha256(known.encode()).digest(): link_id for known, link_id in self._known().items()}
+            self._error = None
+            try:
+                self._ids = {hashlib.sha256(known.encode()).digest(): link_id
+                             for known, link_id in self._known().items()}
+            except (OSError, MachineSourceError) as exc:  # remembered too, or each attempt reads again
+                logger.error("client: the key store or the queue cannot be read (%s)", type(exc).__name__)
+                self._error = exc
             self._read_at = state
+        if self._error is not None:
+            raise self._error
         return self._ids.get(hashlib.sha256(proof.encode("utf-8", "replace")).digest())
 
 
@@ -122,8 +131,7 @@ class ClientHub:
         address, proof = self._address_of(socket), socket.headers.get(PROOF_HEADER, "")
         try:
             link_id = self._directory.lookup(proof)
-        except (OSError, MachineSourceError) as exc:
-            logger.error("client: the key store or the queue cannot be read (%s)", type(exc).__name__)
+        except (OSError, MachineSourceError):
             await _refuse(socket, 503, "not available")
             return None
         if link_id:
@@ -278,6 +286,14 @@ async def _refuse(socket: WebSocket, status: int, text: str) -> None:
     await socket.send_denial_response(PlainTextResponse(text + "\n", status_code=status))
 
 
+async def _heard(data: WebSocket) -> dict:
+    """The next message. Only the wait for the machine is limited, never the write to a slow consumer."""
+    try:
+        return await asyncio.wait_for(data.receive(), SILENT_S)
+    except asyncio.TimeoutError:
+        raise ConnectionResetError("the machine is silent") from None
+
+
 async def _join(data: WebSocket, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Carry bytes both ways until either side ends. What the machine sent before it closed is written."""
 
@@ -286,7 +302,7 @@ async def _join(data: WebSocket, reader: asyncio.StreamReader, writer: asyncio.S
             await data.send_bytes(chunk)
 
     async def from_machine() -> None:
-        while (message := await data.receive())["type"] == "websocket.receive":
+        while (message := await _heard(data))["type"] == "websocket.receive":
             if chunk := message.get("bytes"):
                 writer.write(chunk)
                 await writer.drain()

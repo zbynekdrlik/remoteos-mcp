@@ -230,7 +230,12 @@ async def _join(data: ClientConnection, reader: asyncio.StreamReader, writer: as
                 writer.write(chunk)
                 await writer.drain()
 
-    tasks = [asyncio.create_task(outgoing()), asyncio.create_task(incoming())]
+    async def alive() -> None:  # an empty message: dev1 ends a connection that is silent for SILENT_S
+        while True:
+            await asyncio.sleep(ALIVE_S)
+            await data.send(b"")
+
+    tasks = [asyncio.create_task(part()) for part in (outgoing, incoming, alive)]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:

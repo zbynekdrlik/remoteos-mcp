@@ -12,7 +12,8 @@ DATA_PATH = "/client/data"
 PROOF_HEADER = "x-remoteos-proof"
 OPEN_HEADER = "x-remoteos-open"
 
-# The agent says it is there this often on the control link; dev1 ends a link that is silent for longer.
+# The agent says it is there this often, on the control link and on every data connection; dev1 ends one
+# that is silent for longer (a notebook that changed its network leaves connections that never close).
 # On our own messages and not on WebSocket pings: uvicorn has one ping setting for both routes, and on a
 # data connection a missing pong is no proof (it waits behind the data on a slow network).
 ALIVE_S = 20.0

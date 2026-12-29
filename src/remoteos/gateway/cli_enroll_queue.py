@@ -88,8 +88,8 @@ def _loopback_only(host: str) -> str:
 def _not_a_refused_link(record: logging.LogRecord) -> bool:
     """uvicorn logs an ERROR for every WebSocket we refuse with a status, so a flood would fill the
     journal. ``client_listen.py`` logs refusals itself, within the rate limit."""
-    return not (str(record.msg).startswith("ASGI callable returned without completing handshake")
-                or str(record.msg).startswith('%s - "WebSocket %s"'))
+    return not str(record.msg).startswith((
+        "ASGI callable returned without completing handshake", "connection rejected", '%s - "WebSocket %s"'))
 
 
 def _link_id(ctx: click.Context, queue: EnrollQueue, key: str) -> str | None:

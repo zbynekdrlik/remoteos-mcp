@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import socket
@@ -32,6 +33,7 @@ from remoteos.client_proof import CONTROL_PATH, DATA_PATH, OPEN_HEADER, PROOF_HE
 from remoteos.gateway import client_listen
 from remoteos.gateway.accesslog import AccessLog
 from remoteos.gateway.app import create_app as create_gateway
+from remoteos.gateway.cli_enroll_queue import _not_a_refused_link
 from remoteos.gateway.client_transport import (
     clear_dead_sockets,
     client_dir,
@@ -354,6 +356,56 @@ def test_a_silent_machine_loses_its_link_and_a_quiet_one_does_not(world, monkeyp
         with pytest.raises(ConnectionClosedOK):
             dead.recv(timeout=10)
     assert not socket_path(LINK_ID).exists()
+
+
+def test_a_call_whose_connection_died_silently_ends(world, monkeypatch):
+    """A notebook that changed its network: the link is new, and nobody ever closes the old connection."""
+    monkeypatch.setattr(client_listen, "SILENT_S", 1.0)
+    monkeypatch.setattr(client_link, "ALIVE_S", 0.2)
+
+    async def dead(data, reader, writer):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(client_link, "_join", dead)
+    world.linked()
+    started = time.monotonic()
+    with pytest.raises(httpx2.RequestError):
+        call("Echo", world.key, text="x")
+    assert time.monotonic() - started < 10
+    assert socket_path(LINK_ID).exists()
+
+
+def test_a_long_silent_tool_is_not_cut(world, monkeypatch):
+    monkeypatch.setattr(client_listen, "SILENT_S", 1.0)
+    monkeypatch.setattr(client_link, "ALIVE_S", 0.2)
+
+    @world.machine.server.tool(name="Slow")
+    async def slow() -> str:
+        """Says nothing for three times the limit."""
+        await asyncio.sleep(3)
+        return "slow done"
+
+    world.linked()
+    assert "slow done" in call("Slow", world.key).text
+
+
+def test_an_unreadable_key_store_is_read_once(world, monkeypatch):
+    world.store.write_text("{broken")
+    reads = []
+    real = client_listen.load_keystore
+    monkeypatch.setattr(client_listen, "load_keystore", lambda *a, **k: reads.append(1) or real(*a, **k))
+    for _ in range(10):
+        assert refused_status(world.link_url + CONTROL_PATH, {PROOF_HEADER: client_proof(world.key)}) == 503
+    assert len(reads) <= 2
+
+
+def test_uvicorns_lines_about_a_refused_link_are_dropped():
+    def kept(message: str) -> bool:
+        return _not_a_refused_link(logging.LogRecord("uvicorn.error", logging.INFO, "", 0, message, (), None))
+
+    assert not kept("connection rejected (%d %s)")
+    assert not kept("ASGI callable returned without completing handshake.")
+    assert kept("Application startup complete.")
 
 
 def test_a_rejected_registration_loses_its_link(world, monkeypatch):

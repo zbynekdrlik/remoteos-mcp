@@ -275,7 +275,7 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
 - **No connection through a link is ever reused**, so the gateway's stale-connection retry never applies: the
   machine may have run the call when only the way back broke, and a second send would run a Shell command twice.
 - **No pong deadline on a data connection** (on a slow network the pong waits behind the data). A dead machine is
-  found by its silence on the control link (`ALIVE_S` / `SILENT_S`).
+  found by its silence, on the control link and on each data connection (`ALIVE_S` / `SILENT_S`).
 - The proof is a secret like the key: it is static, and whoever links with it gets the next call with the key.
 - Over a link the `/health` hostname check proves nothing (the poster answers it), so accept takes the id only.
 - The agent waits until its own server listens before it links, else the first call after a start fails.
