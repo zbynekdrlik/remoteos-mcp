@@ -11,10 +11,10 @@ from thefuzz import fuzz
 log = logging.getLogger("remoteos.process_mgr")
 
 
-# The last list's processes by PID: a CPU figure needs two readings of one object. Not psutil.process_iter():
-# its kept object of a reused PID says the old program's name on Windows, and the next call after it noticed
-# the reuse leaves that PID out (#222).
-_last: dict[int, psutil.Process] = {}
+# The last list's processes by PID, each with its start time: a CPU figure needs two readings of one object.
+# Not psutil.process_iter(): its kept object of a reused PID says the old program's name on Windows, and the
+# next call after it noticed the reuse leaves that PID out (#222).
+_last: dict[int, tuple[float, psutil.Process]] = {}
 
 
 def list_processes(
@@ -31,14 +31,17 @@ def list_processes(
     """
     global _last
     procs = []
-    seen: dict[int, psutil.Process] = {}
+    seen: dict[int, tuple[float, psutil.Process]] = {}
     for pid in psutil.pids():
         try:
             process = psutil.Process(pid)
-            info = process.as_dict(["pid", "name", "memory_info", "status"])
-            kept = _last.get(pid)
-            seen[pid] = kept if kept == process else process  # equal: the same PID and start time
-            cpu = seen[pid].as_dict(["cpu_percent"])["cpu_percent"]
+            info = process.as_dict(["pid", "name", "memory_info", "status", "create_time"])
+            started = info["create_time"]
+            if started:  # Windows may refuse it: then nothing proves that it is still the same program
+                last_started, kept = _last.get(pid, (None, process))
+                process = kept if last_started == started else process
+                seen[pid] = (started, process)
+            cpu = process.as_dict(["cpu_percent"])["cpu_percent"]
             name = info["name"] or ""
             if filter_name:
                 if fuzz.partial_ratio(filter_name.lower(), name.lower()) < 60:

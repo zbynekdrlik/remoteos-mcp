@@ -38,7 +38,10 @@ def reused(child):
     kept._ident = (child.pid, kept.create_time() - 1000.0)
     kept._name = DEAD  # what Windows' name() answers from
     kept.name = lambda: DEAD  # the same on the other systems
-    psutil._pmap[child.pid] = process_mgr._last[child.pid] = kept
+    kept.cpu_percent()
+    kept._last_proc_cpu_times = kept._last_proc_cpu_times._replace(user=500.0)  # what the dead program had used
+    psutil._pmap[child.pid] = kept
+    process_mgr._last[child.pid] = (kept._ident[1], kept)
     assert kept != psutil.Process(child.pid), "the kept object is not another process: psutil's internals changed"
     assert next(p for p in psutil.process_iter(["name"]) if p.pid == child.pid).info["name"] == DEAD
     return child
@@ -77,6 +80,17 @@ def test_the_cpu_figure_still_comes_from_two_readings(child):
     row(child.pid)
     time.sleep(0.5)
     assert float(row(child.pid)[2]) > 0
+
+
+def test_without_a_start_time_no_figure_is_measured_against_an_earlier_reading(reused, monkeypatch):
+    """Windows refuses the start time of some processes: a reuse cannot be seen then."""
+    def refused(self):
+        raise psutil.AccessDenied(self.pid)
+
+    monkeypatch.setattr(psutil.Process, "create_time", refused)
+    process_mgr._last[reused.pid] = (None, process_mgr._last[reused.pid][1])
+    assert float(row(reused.pid)[2]) == 0
+    assert float(row(reused.pid)[2]) == 0
 
 
 def test_a_reused_pid_gets_its_cpu_figure_later(reused):

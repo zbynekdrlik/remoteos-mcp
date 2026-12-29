@@ -17,7 +17,8 @@ def test_the_list_has_the_name_of_the_program_that_has_the_pid_now():
     try:
         kept = psutil.Process(child.pid)
         kept._ident, kept._name = (child.pid, kept.create_time() - 1000.0), DEAD
-        psutil._pmap[child.pid] = process_mgr._last[child.pid] = kept
+        psutil._pmap[child.pid] = kept
+        process_mgr._last[child.pid] = (kept._ident[1], kept)
         assert kept.name() == DEAD, "Windows' name() no longer remembers: psutil changed"
         listed = process_mgr.list_processes(limit=100_000)
         assert DEAD not in listed
