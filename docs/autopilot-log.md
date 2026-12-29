@@ -642,3 +642,4 @@ Terse per-ticket record of autonomous cycles (decisions, commits, tests, PR).
 - #220 (macOS: an open window was reported as gone): version 0.7.0.dev101, PR #221, merge c6a0917. [red] + [green] for the vanished entry; the review found that a closed window could give another one, second [red] + [green] fdf2142.
 - #222 (a reused PID was listed with the name of the program that had it before): version 0.7.0.dev102, PR #223, merge 7c50e92. [red] 4d5c10c → [green] b7d205d; the review added the start time check for the CPU figure (83dcdf0, 87ca865).
 - Grants without a release: #217 streamer (stream-snv, stream-pp), #206 camera-box became mediabox (old entry and token removed), #224 smixer on companion-pp until 31.12.2026 12:00 CET.
+- #190 (seventh shop PC set up, all checklist lines): no release of its own; closed 29.12.2026.
