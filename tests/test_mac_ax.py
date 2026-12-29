@@ -301,6 +301,47 @@ def test_a_named_window_comes_from_its_process(hi):
     assert tree.title == "Wanted"
 
 
+def test_another_window_that_closes_meanwhile_does_not_hide_the_wanted_one(hi):
+    closed = Element("AXWindow", "Closed", (0, 0, 9, 9))
+    closed.invalid = True
+    wanted = Element("AXWindow", "Wanted", (0, 0, 9, 9), [button("Mine")])
+    hi.apps[7] = Element("AXApplication", AXWindows=[closed, wanted])
+    assert ax.read_tree(7, "Wanted").title == "Wanted"
+
+
+def test_an_outdated_window_list_is_read_once_more(hi, monkeypatch):
+    """macOS can list an invalid element for a window that is open (seen in CI, #220)."""
+    outdated = Element("AXWindow", "Wanted", (0, 0, 9, 9))
+    outdated.invalid = True
+    wanted = Element("AXWindow", "Wanted", (0, 0, 9, 9), [button("Mine")])
+    hi.apps[7] = app = Element("AXApplication", AXFocusedWindow=wanted)
+    lists, real = [[outdated], [wanted]], hi.AXUIElementCopyAttributeValue
+
+    def copy(element, attribute, _):
+        return (OK, lists.pop(0)) if element is app and attribute == "AXWindows" else real(element, attribute, _)
+
+    monkeypatch.setattr(hi, "AXUIElementCopyAttributeValue", copy)
+    assert [i.name for i in ax.read_tree(7, "Wanted").items] == ["Mine"]
+    assert not lists
+
+
+@pytest.mark.parametrize("still_listed", [True, False])
+def test_a_window_that_is_gone_never_gives_another_one(hi, monkeypatch, still_listed):
+    gone = Element("AXWindow", "Wanted", (0, 0, 9, 9))
+    gone.invalid = True
+    other = Element("AXWindow", "Other", (0, 0, 9, 9), [button("Other's")])
+    hi.apps[7] = app = Element("AXApplication", AXFocusedWindow=other)
+    lists = [[gone, other], [gone, other] if still_listed else [other]]
+    real = hi.AXUIElementCopyAttributeValue
+
+    def copy(element, attribute, _):
+        return (OK, lists.pop(0)) if element is app and attribute == "AXWindows" else real(element, attribute, _)
+
+    monkeypatch.setattr(hi, "AXUIElementCopyAttributeValue", copy)
+    with pytest.raises(LookupError, match="went away while it was being read"):
+        ax.read_tree(7, "Wanted")
+
+
 def test_a_process_whose_titles_differ_falls_back_to_its_focused_window(hi):
     window = Element("AXWindow", "Real title", (0, 0, 9, 9), [button("Mine")])
     hi.apps[7] = Element("AXApplication", AXWindows=[window], AXFocusedWindow=window)
