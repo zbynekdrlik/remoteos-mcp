@@ -19,6 +19,9 @@ paths:
   - "enroll.ps1"
   - "enroll-linux.sh"
   - "enroll.sh"
+  - "src/remoteos/client_link.py"
+  - "src/remoteos/client_proof.py"
+  - "tests/test_client_mode.py"
   - "tests/test_enroll_wrappers.py"
   - "tests_windows/test_enroll_ps1.py"
 ---
@@ -259,3 +262,17 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
   machine or a box with a second key store name at the same address: each would drop a box's protection without a word.
 - Deploy order: install -> restart the gateway -> add the table -> `sync-configs`. An older version refuses a
   manifest with the table.
+
+## Client mode (#226): `client_link.py` (agent), `client_listen.py` (in `enroll-listen`), `client_transport.py`
+
+- **One WebSocket per connection, on purpose:** no stream ids or windows of our own on the internet-facing side.
+- **Every httpx2 client that talks to a machine needs `mounts=client_mounts()`.** Without it `.client.invalid`
+  does not resolve: the machine looks like `[dns]`, and nothing is sent.
+- **A unix socket, never a loopback port:** any account on dev1 could take a free port and get the machine key.
+  Its path has a limit of 107 characters, so tests use a short folder.
+- "Not connected" is raised OUTSIDE the `except` block, so a refused socket is not in the exception chain:
+  `unreachable.py` would call it `[agent-down]`.
+- The agent waits until its own server listens before it links, else the first call after a start fails.
+- `enroll-listen` is the process that holds the links: deploy a change there by restarting
+  `remoteos-gateway-enroll`, and the gateway for `client_transport.py`. The links come back by themselves.
+- The agent verifies TLS with `truststore`: a new Windows loads a root certificate only when its own check needs one.

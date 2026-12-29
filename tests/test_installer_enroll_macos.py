@@ -72,6 +72,16 @@ def test_macos_a_reply_other_than_ok_fails_the_run(tmp_path):
     assert not (mac.home / ".ssh").exists()
 
 
+def test_macos_the_permanent_endpoint_turns_client_mode_on_and_an_update_keeps_it(tmp_path):
+    mac = _mac(tmp_path)
+    result = _run(mac, REMOTEOS_ENROLL="https://enroll-dev1.example/enroll/", REMOTEOS_ENROLL_SSH_KEY=SSH_KEY)
+    assert result.returncode == 0, result.stdout + result.stderr
+    client_url = mac.config.parent / "client-url"
+    assert client_url.read_text() == "wss://enroll-dev1.example\n"
+    assert _run(mac).returncode == 0
+    assert client_url.read_text() == "wss://enroll-dev1.example\n"
+
+
 def test_macos_a_plain_install_does_none_of_it(tmp_path):
     mac = _mac(tmp_path)
     result = _run(mac)

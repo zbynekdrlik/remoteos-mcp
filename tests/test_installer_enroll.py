@@ -15,6 +15,7 @@ from linux_installer_harness import K_EXPLICIT, assert_never_in_an_argv, linux_b
 
 URL = "https://rough-sea.trycloudflare.com/EnrollTok_en-1234567890/"
 TOKEN = "EnrollTok_en-1234567890"
+PERMANENT = "https://enroll-dev1.example/enroll/"
 SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake dev1"
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,6 +57,41 @@ def test_linux_the_key_and_the_token_reach_no_argv_output_or_child_environment(b
     assert K_EXPLICIT not in output(result) and TOKEN not in output(result)
     environments = box.child_environments()
     assert TOKEN not in environments and "REMOTEOS_ENROLL" not in environments
+
+
+def _client_url(box) -> Path:
+    return box.config_dir / "client-url"
+
+
+def test_linux_the_permanent_endpoint_turns_client_mode_on_and_an_update_keeps_it(box):
+    result = box.run(REMOTEOS_ENROLL=PERMANENT, REMOTEOS_ENROLL_SSH_KEY=SSH_KEY)
+    assert result.returncode == 0, output(result)
+    assert _client_url(box).read_text() == "wss://enroll-dev1.example\n"
+    assert oct(_client_url(box).stat().st_mode)[-3:] == "644"  # the service account reads it
+    result = box.run()
+    assert result.returncode == 0, output(result)
+    assert _client_url(box).read_text() == "wss://enroll-dev1.example\n"
+
+
+def test_linux_client_mode_on_an_installed_box_restarts_the_agent(box):
+    assert box.run().returncode == 0
+    before = len([a for a in box.calls("systemctl") if a[:1] == ["restart"]])
+    result = box.run(REMOTEOS_ENROLL=PERMANENT, REMOTEOS_ENROLL_SSH_KEY=SSH_KEY)
+    assert result.returncode == 0, output(result)
+    assert len([a for a in box.calls("systemctl") if a[:1] == ["restart"]]) == before + 1
+
+
+def test_linux_a_one_time_tunnel_is_no_client_url(box):
+    result = box.run(REMOTEOS_ENROLL=URL, REMOTEOS_ENROLL_SSH_KEY=SSH_KEY)
+    assert result.returncode == 0, output(result)
+    assert not _client_url(box).exists()
+
+
+def test_ps1_the_client_url_is_written_before_the_server_starts_and_only_when_enrolling():
+    text = (ROOT / "install.ps1").read_text()
+    write = text.index('Set-Content -LiteralPath "$ConfigDir\\client-url"')
+    assert text.index("[5/7] Creating config") < write < text.index("if ($enrollUrl) {\n    Write-Host \"  Enrolling")
+    assert "$clientUrl = if ($enrollUrl)" in text
 
 
 def test_linux_a_plain_install_does_none_of_it(box):

@@ -125,17 +125,18 @@ class Manifest:
     gateway_url: str
     projects: dict[str, Project]
     rig_lease: RigLeaseTable | None = None
+    client_machines: frozenset[str] = frozenset()  # in client mode (#226): known from the key store, not the file
 
     def machine_url(self, machine: str) -> str:
         return f"{self.gateway_url}/{machine}/mcp"
 
     def routed(self, project: Project) -> tuple[str, ...]:
         """The machines *project* reaches through the gateway: all of them, or of a direct project
-        the rig boxes only (#165)."""
+        the rig boxes (#165) and the machines in client mode (#226), which have no address of their own."""
         if project.mode == MODE_GATEWAY:
             return project.machines
         rig = set(self.rig_lease.machines.values()) if self.rig_lease is not None else set()
-        return tuple(machine for machine in project.machines if machine in rig)
+        return tuple(machine for machine in project.machines if machine in rig | self.client_machines)
 
 
 class ManifestFile:

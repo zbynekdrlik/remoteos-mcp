@@ -77,6 +77,13 @@ ssh_key_ok() {
             && [[ ${#1} -le 2000 ]]
     )
 }
+# Client mode (#226): where the agent opens its own link to dev1. Only the permanent endpoint has one
+# (the one-time tunnel of `remoteos-gateway enroll` is gone after an hour). A plain run writes nothing,
+# so a later update keeps what an enrolling install wrote.
+client_url_of() {
+    local host="${1#https://}"
+    case "$1" in https://*/enroll/) printf 'wss://%s' "${host%%/*}" ;; esac
+}
 if [[ -n "$ENROLL_URL" ]]; then
     if ! enroll_url_ok "$ENROLL_URL"; then
         echo "        [X] REMOTEOS_ENROLL is not an enrollment URL (https://<host>/<token>/) — nothing was changed on this box"
@@ -709,6 +716,11 @@ mkdir -p "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
 write_private "$CONFIG_FILE" <<<"$(printf '{\n  "port": %s,\n  "auth_key": "%s",\n  "host": "0.0.0.0"\n}' "$PORT" "$AUTH_KEY")"
 echo "        Config: $CONFIG_FILE (0600)"
+CLIENT_URL=$(client_url_of "$ENROLL_URL")
+if [[ -n "$CLIENT_URL" ]]; then
+    printf '%s\n' "$CLIENT_URL" >"$CONFIG_DIR/client-url"
+    echo "        Client URL: $CONFIG_DIR/client-url"
+fi
 
 # --- [4/5] Set up LaunchAgent auto-start ---
 echo "  [4/5] Setting up auto-start..."

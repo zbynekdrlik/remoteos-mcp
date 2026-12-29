@@ -27,6 +27,14 @@ def test_enroll_url(tmp_path, url, ok):
     assert _ps(tmp_path, f"@{{ ok = Test-RemoteOSEnrollUrl {_q(url)} }} | ConvertTo-Json -Compress")["ok"] is ok
 
 
+@pytest.mark.parametrize(("url", "expected"), [
+    ("https://enroll-dev1.example/enroll/", "wss://enroll-dev1.example"),
+    ("https://rough-sea.trycloudflare.com/EnrollTok_en-1/", None),
+])
+def test_client_url_comes_from_the_permanent_endpoint_only(tmp_path, url, expected):
+    assert _ps(tmp_path, f"@{{ url = Get-RemoteOSClientUrl {_q(url)} }} | ConvertTo-Json -Compress")["url"] == expected
+
+
 @pytest.mark.parametrize(("key", "ok"), [
     (SSH_KEY, True), ("ssh-rsa AAAA", True), ('command="x" ssh-rsa AAAA', False), (SSH_KEY + "\nssh-rsa B", False),
     ("", False),

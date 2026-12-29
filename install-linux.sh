@@ -1033,11 +1033,13 @@ on_exit() {
 
 # Write the files, enable the unit (literally `enabled`, as camera-box verifies), (re)start it.
 switch_to_new_install() {
-    local enabled
+    local enabled client_url
     mkdir -p "$CONFIG_DIR"
     chmod 755 "$CONFIG_DIR"
     write_if_changed "$CONFIG_FILE" 600 "config.json" <<<"$(config_json_text "$AUTH_KEY")"
     write_if_changed "$ENV_FILE" 600 "EnvironmentFile" <<<"$(env_file_text "$AUTH_KEY")"
+    client_url=$(client_url_of "$ENROLL_URL")
+    [[ -z "$client_url" ]] || write_if_changed "$CONFIG_DIR/client-url" 644 "client URL" <<<"$client_url"
     write_if_changed "$UNIT_PATH" 644 "unit" <<<"$(unit_text)"
     systemctl daemon-reload
     systemctl enable "$SERVICE_NAME" >"$WORK_DIR/enable.log" 2>&1 || true
@@ -1238,6 +1240,14 @@ enroll_url_ok() {
 ssh_key_ok() {
     [[ "${1-}" =~ ^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa)\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9@._-]+)?$ ]] \
         && [[ ${#1} -le 2000 ]]
+}
+
+# Client mode (#226): where the agent opens its own link to dev1. Only the permanent endpoint has one
+# (the one-time tunnel of `remoteos-gateway enroll` is gone after an hour). A plain run writes nothing,
+# so a later update keeps what an enrolling install wrote.
+client_url_of() {
+    local host="${1#https://}"
+    case "$1" in https://*/enroll/) printf 'wss://%s' "${host%%/*}" ;; esac
 }
 
 # Before anything changes. A box that is only enabled is never proven, so nothing could be enrolled.

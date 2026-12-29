@@ -26,6 +26,7 @@ import click
 
 from remoteos.gateway import cli_fleet
 from remoteos.gateway.cli_enroll import _check_request, _project_list, finish_registration
+from remoteos.gateway.client_transport import client_url, socket_path
 from remoteos.gateway.enroll import EnrollError
 from remoteos.gateway.enroll_listen import DEFAULT_LISTEN_HOST, DEFAULT_LISTEN_PORT, create_app
 from remoteos.gateway.enroll_queue import DEFAULT_ENROLL_DIR, EnrollQueue, source_group, source_text
@@ -85,7 +86,8 @@ def _loopback_only(host: str) -> str:
 @click.option("--port", type=click.IntRange(1, 65535), default=DEFAULT_LISTEN_PORT, show_default=True)
 @click.option("--log-level", type=click.Choice(["info", "warning", "error"]), default="info", show_default=True)
 @_enroll_dir_option
-def enroll_listen_command(host: str, port: int, log_level: str, enroll_dir: Path) -> None:
+@click.pass_context
+def enroll_listen_command(ctx: click.Context, host: str, port: int, log_level: str, enroll_dir: Path) -> None:
     """Run the permanent enrollment endpoint (foreground; remoteos-gateway-enroll.service runs it).
     No debug level: uvicorn's would print request bodies, and a registration holds a key."""
     _loopback_only(host)
@@ -97,8 +99,10 @@ def enroll_listen_command(host: str, port: int, log_level: str, enroll_dir: Path
 
     logging.getLogger("remoteos.gateway").info("enroll-listen v%s: bind=%s:%d queue=%s", __version__, host, port,
                                                enroll_dir)
-    uvicorn.run(create_app(EnrollQueue(enroll_dir)), host=host, port=port, log_config=None, log_level=log_level,
-                access_log=False, proxy_headers=False, server_header=False, timeout_graceful_shutdown=5)
+    app = create_app(EnrollQueue(enroll_dir), machines=ctx.obj.machines)
+    uvicorn.run(app, host=host, port=port, log_config=None, log_level=log_level,
+                access_log=False, proxy_headers=False, server_header=False, timeout_graceful_shutdown=5,
+                ws_max_size=256 * 1024, ws_ping_interval=20, ws_ping_timeout=20)
 
 
 @click.command("enroll-list")
@@ -113,7 +117,8 @@ def enroll_list_command(enroll_dir: Path) -> None:
         r = entry.registration
         addresses = ", ".join(r.addresses) or "no private address (accept needs --url)"
         click.echo(f"{entry.id}  {_when(entry.received_at)}  {r.hostname}  {r.os}  v{r.version}  port {r.port}"
-                   f"  ssh account {r.account}  from {entry.source}  addresses: {addresses}")
+                   f"  ssh account {r.account}  from {entry.source}  addresses: {addresses}"
+                   + ("  client link: connected" if socket_path(entry.id).exists() else ""))
     try:
         logs = queue.logs()
     except OSError as exc:
@@ -168,7 +173,8 @@ def enroll_accept_command(ctx: click.Context, ref: str, name: str, org: str, pro
     try:
         finish_registration(ctx, entry.registration, name=name, org=org, projects=wanted, url=url,
                             local_host=local_host, notify=notify, status_file=status_file, check_hostname=True,
-                            enroll_dir=enroll_dir, after_store=drop_registration)
+                            enroll_dir=enroll_dir, after_store=drop_registration,
+                            link_url=client_url(entry.id) if socket_path(entry.id).exists() else None)
     except click.ClickException as exc:
         if stored:
             exc.message += f" — {name} is stored and in the projects: fix the cause, then run sync-configs / check"

@@ -13,7 +13,7 @@ from click.core import ParameterSource
 from starlette.middleware import Middleware
 
 import remoteos.tools  # noqa: F401  (registers every tool on mcp)
-from remoteos import __version__, app, ha_app
+from remoteos import __version__, app, client_link, ha_app
 from remoteos.app import log, mcp
 from remoteos.config import discover_config_path, load_config
 from remoteos.paced_reply import PacedReplyMiddleware
@@ -418,6 +418,7 @@ def cli(
             run_kwargs["uvicorn_config"] = uvicorn_config
         if ha_app.is_home_assistant_app():
             ha_app.exit_cleanly_on_stop()
+        client_link.start(auth_key, host, port, tls=bool(ssl_certfile))
         mcp.run(**run_kwargs)
 
 

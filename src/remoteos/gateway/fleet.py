@@ -53,6 +53,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from remoteos.errors import failure, redact_fastmcp_argument_logs
+from remoteos.gateway.client_transport import client_mounts
 from remoteos.gateway.probe import (
     STATE_OK,
     STATE_UNREACHABLE,
@@ -376,7 +377,9 @@ class FleetEndpoint:
         )
         for name in names:  # these probes do not go through Gateway.handle (#151)
             self.gateway.contact(request.scope[_ENTRY_KEY], name, machines[name].url, registry, running=False)
-        async with httpx2.AsyncClient(timeout=_PROBE_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+        async with httpx2.AsyncClient(
+            timeout=_PROBE_TIMEOUT, trust_env=False, follow_redirects=False, mounts=client_mounts()
+        ) as client:
             results = await gather_probes(_bounded_probe(client, machines[name].url) for name in names)
         return [_listing(name, machines[name].aliases, result) for name, result in zip(names, results)]
 
