@@ -689,7 +689,7 @@ def _upstream_client(limits: httpx2.Limits) -> httpx2.AsyncClient:
         limits=limits,
         trust_env=False,
         follow_redirects=False,
-        mounts=client_mounts(limits),  # machines in client mode (#226)
+        mounts=client_mounts(),  # machines in client mode (#226)
     )
 
 

@@ -20,6 +20,7 @@ import os
 import random
 import re
 import ssl
+import sys
 import threading
 from collections.abc import Iterable
 from pathlib import Path
@@ -31,6 +32,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from remoteos import __version__
 from remoteos.client_proof import (
+    ALIVE_S,
     CONTROL_PATH,
     DATA_PATH,
     OPEN_HEADER,
@@ -74,7 +76,9 @@ def configured_url(folders: Iterable[Path] | None = None) -> str | None:
     source, value = ENV_URL, os.environ.get(ENV_URL, "").strip()
     if not value:
         if folders is None:
-            folders = (Path.home() / ".remoteos-mcp", Path("/etc/remoteos-mcp"))
+            folders = [Path.home() / ".remoteos-mcp"]
+            if sys.platform.startswith("linux"):  # on Windows it is C:\\etc, which any local user can make
+                folders.append(Path("/etc/remoteos-mcp"))
         for folder in folders:
             path = folder / URL_FILE
             try:
@@ -108,7 +112,7 @@ class ClientLink:
         self._tls = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT) if url.startswith("wss:") else None
         self._streams: set[asyncio.Task] = set()
 
-    def _connect(self, path: str, headers: dict[str, str]) -> connect:
+    def _connect(self, path: str, headers: dict[str, str], *, ping_timeout: float | None) -> connect:
         return connect(
             self._url + path,
             additional_headers={**self._headers, **headers},
@@ -118,7 +122,8 @@ class ClientLink:
             open_timeout=15,
             close_timeout=5,
             ping_interval=_PING_S,
-            ping_timeout=_PING_S,
+            ping_timeout=ping_timeout,
+            happy_eyeballs_delay=0.25,  # a network with a dead IPv6 route: IPv4 is tried next to it
             max_size=256 * 1024,
         )
 
@@ -148,9 +153,13 @@ class ClientLink:
         while True:
             started, longest = loop.time(), _MAX_DELAY_S
             try:
-                async with self._connect(CONTROL_PATH, {}) as control:
+                async with self._connect(CONTROL_PATH, {}, ping_timeout=_PING_S) as control:
                     logger.info("client link: connected to %s", self._url)
-                    await self._serve(control)
+                    alive = asyncio.create_task(_say_alive(control))
+                    try:
+                        await self._serve(control)
+                    finally:
+                        alive.cancel()
                 logger.info("client link: closed by dev1")
             except InvalidStatus as exc:
                 status = exc.response.status_code
@@ -173,6 +182,7 @@ class ClientLink:
                 continue
             if len(self._streams) >= _MAX_STREAMS:
                 logger.warning("client link: %d connections are open, one more was not made", _MAX_STREAMS)
+                await _say(control, {"failed": open_id})
                 continue
             task = asyncio.create_task(self._stream(control, open_id))
             self._streams.add(task)
@@ -184,16 +194,29 @@ class ClientLink:
             reader, writer = await asyncio.open_connection(*self._target)
         except OSError as exc:
             logger.warning("client link: the own server does not answer (%s)", type(exc).__name__)
-            with contextlib.suppress(ConnectionClosed):
-                await control.send(json.dumps({"failed": open_id}))  # so dev1 does not wait for it
+            await _say(control, {"failed": open_id})  # so dev1 does not wait for it
             return
         try:
-            async with self._connect(DATA_PATH, {OPEN_HEADER: open_id}) as data:
+            # Pings keep an idle connection open on its way (a tool can be silent for minutes), but a late
+            # pong ends nothing: on a slow network it waits behind the data.
+            async with self._connect(DATA_PATH, {OPEN_HEADER: open_id}, ping_timeout=None) as data:
                 await _join(data, reader, writer)
         except Exception as exc:
             logger.info("client link: a connection failed (%s)", type(exc).__name__)
+            await _say(control, {"failed": open_id})  # ignored when it was open already
         finally:
             writer.close()
+
+
+async def _say(control: ClientConnection, message: dict) -> None:
+    with contextlib.suppress(ConnectionClosed):
+        await control.send(json.dumps(message))
+
+
+async def _say_alive(control: ClientConnection) -> None:
+    while True:
+        await asyncio.sleep(ALIVE_S)
+        await _say(control, {"alive": True})
 
 
 async def _join(data: ClientConnection, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -221,13 +244,17 @@ async def _join(data: ClientConnection, reader: asyncio.StreamReader, writer: as
 
 def start(key: str | None, host: str, port: int, *, tls: bool) -> threading.Thread | None:
     """Start client mode when this machine is set up for it. Never raises: the server must run anyway."""
-    url = configured_url()
-    if url is None:
+    try:
+        url = configured_url()
+        if url is None:
+            return None
+        if not key or tls:
+            logger.warning("client link: off, it needs an auth key and a server without its own TLS")
+            return None
+        link = ClientLink(url, key, local_target(host, port))
+        thread = threading.Thread(target=lambda: asyncio.run(link.run()), name="client-link", daemon=True)
+        thread.start()
+        return thread
+    except Exception as exc:
+        logger.error("client link: off, it could not start (%s)", type(exc).__name__)
         return None
-    if not key or tls:
-        logger.warning("client link: off, it needs an auth key and a server without its own TLS")
-        return None
-    link = ClientLink(url, key, local_target(host, port))
-    thread = threading.Thread(target=lambda: asyncio.run(link.run()), name="client-link", daemon=True)
-    thread.start()
-    return thread

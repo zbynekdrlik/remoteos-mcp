@@ -50,8 +50,11 @@ LOG_LIMIT = 256 * 1024
 RATE_WINDOW_S = 600.0
 RATE_PER_IP = 10
 RATE_GLOBAL = 120
+RATE_LINKS = 60  # per machine: a link that keeps breaking, with its growing pauses, stays far below
 RATE_REFUSED_LINKS = 30  # an agent that waits to be accepted tries every few minutes
 _MAX_TRACKED = 10_000
+# uvicorn's pings would cover the data connections too and cut a slow transfer (client_proof.ALIVE_S)
+WEBSOCKET_OPTIONS = {"ws_max_size": 256 * 1024, "ws_ping_interval": None, "ws_ping_timeout": None}
 
 
 class _TooLarge(Exception):
@@ -125,7 +128,9 @@ def create_app(queue: EnrollQueue, *, limiter: RateLimiter | None = None,
     """Registrations, logs and refused links have their own budgets: a flood of one never costs a box
     its slot in another. *machines* (the key store) turns the client-mode routes on (#226)."""
     links = link_limiter or RateLimiter(per_ip=RATE_REFUSED_LINKS, overall=RATE_REFUSED_LINKS * 20)
-    hub = ClientHub(Directory(machines, queue), client_address, links.allow) if machines is not None else None
+    made = RateLimiter(per_ip=RATE_LINKS, overall=RATE_LINKS * 100)
+    hub = (ClientHub(Directory(machines, queue), client_address, links.allow, made.allow)
+           if machines is not None else None)
     rates = {REGISTRATION_LIMIT: limiter or RateLimiter(), LOG_LIMIT: log_limiter or RateLimiter()}
 
     async def guarded_body(request: Request, limit: int) -> tuple[str, bytes | Response]:

@@ -609,8 +609,8 @@ Normally the gateway dials the machine, so dev1 needs a route to it. A machine t
 README line also opens its OWN outgoing connection to dev1 (`wss://enroll-dev1.newlevel.media`) and keeps it.
 So it can be accepted and used from a guest Wi-Fi, a hotspot or a hotel, with no VPN on it.
 
-- `enroll-list` shows `client link: connected`. `enroll-accept` tries the posted addresses first, then the
-  link. A machine accepted through the link has the address `http://<id>.client.invalid/mcp` in the key store.
+- `enroll-list` shows `client link: connected`. `enroll-accept <id>` tries the posted addresses first, then the
+  link. It needs the id, not the hostname: anyone can post a hostname, so compare the source address first. A machine accepted through the link has the address `http://<id>.client.invalid/mcp` in the key store.
 - Everything else is the same: its name, the projects' tokens, `check`, the logs. While it is not connected,
   a call answers `[offline]`.
 - The link alone gives no access: every call still carries the machine key. The agent proves with a value

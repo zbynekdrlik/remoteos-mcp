@@ -926,6 +926,15 @@ function Get-RemoteOSClientUrl([string]$EnrollUrl) {
     return $null
 }
 
+function Save-RemoteOSClientUrl([string]$EnrollUrl, [string]$Folder) {
+    # Written by an enrolling run only, so a later update keeps it
+    $clientUrl = Get-RemoteOSClientUrl $EnrollUrl
+    if (-not $clientUrl) { return $null }
+    $file = Join-Path $Folder "client-url"
+    Set-Content -LiteralPath $file -Value $clientUrl -Encoding Ascii
+    return $file
+}
+
 function Test-RemoteOSSshPublicKey([string]$Key) {
     # One public key line: no options (command=...), no second line
     return [bool]($Key -and $Key.Length -le 2000 -and
@@ -1410,11 +1419,10 @@ foreach ($secretFile in @("$ConfigDir\config.json", "$ConfigDir\start-remoteos.b
     }
 }
 
-# Client mode (#226): written by an enrolling run only, so a later update keeps it
-$clientUrl = if ($enrollUrl) { Get-RemoteOSClientUrl $enrollUrl } else { $null }
-if ($clientUrl) {
-    Set-Content -LiteralPath "$ConfigDir\client-url" -Value $clientUrl -Encoding Ascii
-    Write-Host "        Client: $ConfigDir\client-url" -ForegroundColor Gray
+# Client mode (#226)
+if ($enrollUrl) {
+    $clientFile = Save-RemoteOSClientUrl -EnrollUrl $enrollUrl -Folder $ConfigDir
+    if ($clientFile) { Write-Host "        Client: $clientFile" -ForegroundColor Gray }
 }
 
 # VBS launcher to run batch file hidden (no CMD window)

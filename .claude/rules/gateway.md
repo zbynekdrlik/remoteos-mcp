@@ -272,6 +272,12 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
   Its path has a limit of 107 characters, so tests use a short folder.
 - "Not connected" is raised OUTSIDE the `except` block, so a refused socket is not in the exception chain:
   `unreachable.py` would call it `[agent-down]`.
+- **No connection through a link is ever reused**, so the gateway's stale-connection retry never applies: the
+  machine may have run the call when only the way back broke, and a second send would run a Shell command twice.
+- **No pong deadline on a data connection** (on a slow network the pong waits behind the data). A dead machine is
+  found by its silence on the control link (`ALIVE_S` / `SILENT_S`).
+- The proof is a secret like the key: it is static, and whoever links with it gets the next call with the key.
+- Over a link the `/health` hostname check proves nothing (the poster answers it), so accept takes the id only.
 - The agent waits until its own server listens before it links, else the first call after a start fails.
 - `enroll-listen` is the process that holds the links: deploy a change there by restarting
   `remoteos-gateway-enroll`, and the gateway for `client_transport.py`. The links come back by themselves.

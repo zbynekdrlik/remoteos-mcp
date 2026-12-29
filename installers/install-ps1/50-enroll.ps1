@@ -12,6 +12,15 @@ function Get-RemoteOSClientUrl([string]$EnrollUrl) {
     return $null
 }
 
+function Save-RemoteOSClientUrl([string]$EnrollUrl, [string]$Folder) {
+    # Written by an enrolling run only, so a later update keeps it
+    $clientUrl = Get-RemoteOSClientUrl $EnrollUrl
+    if (-not $clientUrl) { return $null }
+    $file = Join-Path $Folder "client-url"
+    Set-Content -LiteralPath $file -Value $clientUrl -Encoding Ascii
+    return $file
+}
+
 function Test-RemoteOSSshPublicKey([string]$Key) {
     # One public key line: no options (command=...), no second line
     return [bool]($Key -and $Key.Length -le 2000 -and

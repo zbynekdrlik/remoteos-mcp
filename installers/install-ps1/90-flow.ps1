@@ -361,11 +361,10 @@ foreach ($secretFile in @("$ConfigDir\config.json", "$ConfigDir\start-remoteos.b
     }
 }
 
-# Client mode (#226): written by an enrolling run only, so a later update keeps it
-$clientUrl = if ($enrollUrl) { Get-RemoteOSClientUrl $enrollUrl } else { $null }
-if ($clientUrl) {
-    Set-Content -LiteralPath "$ConfigDir\client-url" -Value $clientUrl -Encoding Ascii
-    Write-Host "        Client: $ConfigDir\client-url" -ForegroundColor Gray
+# Client mode (#226)
+if ($enrollUrl) {
+    $clientFile = Save-RemoteOSClientUrl -EnrollUrl $enrollUrl -Folder $ConfigDir
+    if ($clientFile) { Write-Host "        Client: $clientFile" -ForegroundColor Gray }
 }
 
 # VBS launcher to run batch file hidden (no CMD window)

@@ -89,9 +89,9 @@ def test_linux_a_one_time_tunnel_is_no_client_url(box):
 
 def test_ps1_the_client_url_is_written_before_the_server_starts_and_only_when_enrolling():
     text = (ROOT / "install.ps1").read_text()
-    write = text.index('Set-Content -LiteralPath "$ConfigDir\\client-url"')
+    write = text.index("$clientFile = Save-RemoteOSClientUrl -EnrollUrl $enrollUrl -Folder $ConfigDir")
     assert text.index("[5/7] Creating config") < write < text.index("if ($enrollUrl) {\n    Write-Host \"  Enrolling")
-    assert "$clientUrl = if ($enrollUrl)" in text
+    assert text[:write].rstrip().endswith("if ($enrollUrl) {")
 
 
 def test_linux_a_plain_install_does_none_of_it(box):

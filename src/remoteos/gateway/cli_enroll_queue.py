@@ -8,8 +8,10 @@
 A box runs the README line; its registration waits in the queue (``enroll_queue.py``) and ``check``
 puts ONE item into the owner's U while anything waits. ``enroll-accept`` is ``enroll-finish`` on a
 queued registration, plus a check that the box at the private address says (``/health``) it is the
-host that posted, BEFORE the key is sent there. The name and the projects come from this command
-line: nothing the box posted picks them.
+host that posted, BEFORE the key is sent there. A box that dev1 cannot reach is accepted through its own
+client link (#226). There that check proves nothing, because the poster answers it, so it needs the
+registration's ID: compare the source address and the time in ``enroll-list`` first. The name and the
+projects come from this command line: nothing the box posted picks them.
 """
 
 from __future__ import annotations
@@ -24,13 +26,15 @@ from pathlib import Path
 
 import click
 
+from remoteos.client_proof import client_proof
 from remoteos.gateway import cli_fleet
 from remoteos.gateway.cli_enroll import _check_request, _project_list, finish_registration
-from remoteos.gateway.client_transport import client_url, socket_path
+from remoteos.gateway.client_listen import Directory
+from remoteos.gateway.client_transport import clear_dead_sockets, client_url, socket_path
 from remoteos.gateway.enroll import EnrollError
-from remoteos.gateway.enroll_listen import DEFAULT_LISTEN_HOST, DEFAULT_LISTEN_PORT, create_app
+from remoteos.gateway.enroll_listen import DEFAULT_LISTEN_HOST, DEFAULT_LISTEN_PORT, WEBSOCKET_OPTIONS, create_app
 from remoteos.gateway.enroll_queue import DEFAULT_ENROLL_DIR, EnrollQueue, source_group, source_text
-from remoteos.gateway.registry import ORGS
+from remoteos.gateway.registry import ORGS, MachineSourceError
 
 
 def _enroll_dir_option(function):
@@ -81,6 +85,23 @@ def _loopback_only(host: str) -> str:
     return host
 
 
+def _not_a_refused_link(record: logging.LogRecord) -> bool:
+    """uvicorn logs an ERROR for every WebSocket we refuse with a status, so a flood would fill the
+    journal. ``client_listen.py`` logs refusals itself, within the rate limit."""
+    return not (str(record.msg).startswith("ASGI callable returned without completing handshake")
+                or str(record.msg).startswith('%s - "WebSocket %s"'))
+
+
+def _link_id(ctx: click.Context, queue: EnrollQueue, key: str) -> str | None:
+    """The connected client link of the box with this key. Looked up by the key and not by the
+    registration's id: a machine already in client mode keeps its old id when it registers again."""
+    try:
+        link_id = Directory(ctx.obj.machines, queue).lookup(client_proof(key))
+    except (OSError, MachineSourceError):
+        return None
+    return link_id if link_id and socket_path(link_id).exists() else None
+
+
 @click.command("enroll-listen")
 @click.option("--host", default=DEFAULT_LISTEN_HOST, show_default=True)
 @click.option("--port", type=click.IntRange(1, 65535), default=DEFAULT_LISTEN_PORT, show_default=True)
@@ -99,15 +120,18 @@ def enroll_listen_command(ctx: click.Context, host: str, port: int, log_level: s
 
     logging.getLogger("remoteos.gateway").info("enroll-listen v%s: bind=%s:%d queue=%s", __version__, host, port,
                                                enroll_dir)
+    logging.getLogger("uvicorn.error").addFilter(_not_a_refused_link)
+    clear_dead_sockets()
     app = create_app(EnrollQueue(enroll_dir), machines=ctx.obj.machines)
     uvicorn.run(app, host=host, port=port, log_config=None, log_level=log_level,
                 access_log=False, proxy_headers=False, server_header=False, timeout_graceful_shutdown=5,
-                ws_max_size=256 * 1024, ws_ping_interval=20, ws_ping_timeout=20)
+                **WEBSOCKET_OPTIONS)
 
 
 @click.command("enroll-list")
 @_enroll_dir_option
-def enroll_list_command(enroll_dir: Path) -> None:
+@click.pass_context
+def enroll_list_command(ctx: click.Context, enroll_dir: Path) -> None:
     """The registrations waiting for enroll-accept (never their keys) and the install logs."""
     queue = EnrollQueue(enroll_dir)
     entries = _pending(queue)
@@ -118,7 +142,7 @@ def enroll_list_command(enroll_dir: Path) -> None:
         addresses = ", ".join(r.addresses) or "no private address (accept needs --url)"
         click.echo(f"{entry.id}  {_when(entry.received_at)}  {r.hostname}  {r.os}  v{r.version}  port {r.port}"
                    f"  ssh account {r.account}  from {entry.source}  addresses: {addresses}"
-                   + ("  client link: connected" if socket_path(entry.id).exists() else ""))
+                   + ("  client link: connected" if _link_id(ctx, queue, r.key) else ""))
     try:
         logs = queue.logs()
     except OSError as exc:
@@ -156,6 +180,11 @@ def enroll_accept_command(ctx: click.Context, ref: str, name: str, org: str, pro
     except OSError as exc:
         raise _queue_error(queue, exc) from exc
     click.echo(f"registration {entry.id}: posted from {entry.source} at {_when(entry.received_at)}")
+    link_id = _link_id(ctx, queue, entry.registration.key)
+    if link_id and ref != entry.id:
+        click.echo("  its own client link is not used: anyone can post a hostname. If the source address above is"
+                   f" the box's, accept it by its id: {entry.id}")
+        link_id = None
     notify = {"airuleset_path": airuleset_path, "notify_owner": notify_owner,
               "notify_project_dir": notify_project_dir, "notices_file": notices_file}
     stored = []
@@ -174,7 +203,7 @@ def enroll_accept_command(ctx: click.Context, ref: str, name: str, org: str, pro
         finish_registration(ctx, entry.registration, name=name, org=org, projects=wanted, url=url,
                             local_host=local_host, notify=notify, status_file=status_file, check_hostname=True,
                             enroll_dir=enroll_dir, after_store=drop_registration,
-                            link_url=client_url(entry.id) if socket_path(entry.id).exists() else None)
+                            link_url=client_url(link_id) if link_id else None)
     except click.ClickException as exc:
         if stored:
             exc.message += f" — {name} is stored and in the projects: fix the cause, then run sync-configs / check"

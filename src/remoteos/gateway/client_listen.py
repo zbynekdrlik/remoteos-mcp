@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import secrets
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -33,6 +35,7 @@ from remoteos.client_proof import (
     PROOF_HEADER,
     REFUSED_NOT_NEEDED,
     REFUSED_UNKNOWN,
+    SILENT_S,
     client_proof,
 )
 from remoteos.gateway.client_transport import client_dir, link_id_of, socket_path
@@ -45,6 +48,7 @@ logger = logging.getLogger("remoteos.gateway.client_listen")
 ANSWER_S = 15.0  # how long a linked machine may take to open the connection it was asked for
 _CHUNK = 64 * 1024
 MAX_STREAMS_PER_LINK = 64
+_MAX_MESSAGE = 200  # the longest thing a machine says on its control link is far shorter
 
 
 class Directory:
@@ -54,9 +58,22 @@ class Directory:
 
     def __init__(self, machines: Path, queue: EnrollQueue) -> None:
         self._machines, self._queue = machines, queue
+        self._read_at: tuple | None = None
+        self._ids: dict[bytes, str] = {}
 
-    def known(self) -> dict[str, str]:
-        """Read for every link attempt and every connection: a removed machine loses its link at once."""
+    def _state(self) -> tuple:
+        """Changes whenever the key store or the queue does (both are written by a rename), and every
+        minute, because a registration also expires."""
+        marks: list = [int(time.time() // 60)]
+        for path in (self._machines, self._queue.pending_dir):
+            try:
+                stat = path.stat()
+                marks.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
+            except FileNotFoundError:
+                marks.append(None)
+        return tuple(marks)
+
+    def _known(self) -> dict[str, str]:
         ids: dict[str, str] = {}
         entries = load_keystore(self._machines, missing_ok=True).values()
         for entry in entries:
@@ -68,11 +85,14 @@ class Directory:
         return ids
 
     def lookup(self, proof: str) -> str | None:
-        found = None
-        for known, link_id in self.known().items():
-            if secrets.compare_digest(known.encode(), proof.encode("utf-8", "replace")):
-                found = link_id
-        return found
+        """Asked for every attempt, also a stranger's, and on every connection: a removed machine loses its
+        link at once. So the files are read only after a change: reading them for each attempt would let
+        anyone stall the process that carries all links. By hash, so the time taken tells nothing."""
+        state = self._state()
+        if state != self._read_at:
+            self._ids = {hashlib.sha256(known.encode()).digest(): link_id for known, link_id in self._known().items()}
+            self._read_at = state
+        return self._ids.get(hashlib.sha256(proof.encode("utf-8", "replace")).digest())
 
 
 class _Link:
@@ -84,9 +104,12 @@ class _Link:
 
 
 class ClientHub:
+    """At most one link per client-mode machine and waiting registration, so their number is bounded."""
+
     def __init__(self, directory: Directory, address_of: Callable[[HTTPConnection], str],
-                 allow_refused: Callable[[str], bool]) -> None:
-        self._directory, self._address_of, self._allow_refused = directory, address_of, allow_refused
+                 allow_refused: Callable[[str], bool], allow_link: Callable[[str], bool]) -> None:
+        self._directory, self._address_of = directory, address_of
+        self._allow_refused, self._allow_link = allow_refused, allow_link
         self._links: dict[str, _Link] = {}
         self._ending: set[asyncio.Task] = set()  # a stream cannot wait for the end of its own link
 
@@ -120,6 +143,9 @@ class ClientHub:
         identity = await self._identify(socket)
         if identity is None:
             return
+        if not self._allow_link(identity[0]):
+            await _refuse(socket, 429, "too many requests")
+            return
         await socket.accept()
         link = _Link(*identity, socket)
         old = self._links.get(link.id)
@@ -129,21 +155,36 @@ class ClientHub:
         try:
             await self._open_socket(link)
             logger.info("client: %s linked from %s", link.id, self._address_of(socket))
-            while (message := await socket.receive())["type"] != "websocket.disconnect":
+            while (message := await asyncio.wait_for(socket.receive(), SILENT_S))["type"] != "websocket.disconnect":
                 self._machine_says(link, message.get("text"))
+                if not self._still_known(link):
+                    await self._end(link, "it is no client-mode machine any more", cut=True)
+                    return
+        except asyncio.TimeoutError:
+            await self._end(link, "it is silent", cut=True)
         except OSError as exc:
             logger.error("client: %s: its socket cannot be made (%s: %s)", link.id, type(exc).__name__, exc)
         finally:
             await self._end(link, "the machine disconnected")
 
-    def _machine_says(self, link: _Link, text: str | None) -> None:
-        """The one message a machine sends: ``{"failed": <id>}``, its own server took no connection."""
+    def _still_known(self, link: _Link) -> bool:
+        """Checked with everything the machine says, so every few seconds: a rejected or expired
+        registration does not stay linked."""
         try:
-            answer = link.waiting.get(json.loads(text or "")["failed"])
+            return self._directory.lookup(link.proof) == link.id
+        except (OSError, MachineSourceError):
+            return True  # unreadable now is no proof; a new connection is refused meanwhile
+
+    def _machine_says(self, link: _Link, text: str | None) -> None:
+        """``{"failed": <id>}``: it could not make that connection. Anything else only shows it is there."""
+        if text is None or len(text) > _MAX_MESSAGE:
+            return
+        try:
+            answer = link.waiting.get(json.loads(text)["failed"])
         except (ValueError, KeyError, TypeError, RecursionError):
             return
         if answer is not None and not answer.done():
-            answer.set_exception(ConnectionRefusedError("the agent's server does not answer"))
+            answer.set_exception(ConnectionRefusedError("the agent could not make the connection"))
 
     async def _open_socket(self, link: _Link) -> None:
         folder = client_dir()
@@ -171,7 +212,7 @@ class ClientHub:
 
     async def _end(self, link: _Link, why: str, *, cut: bool = False) -> None:
         """No new connection through *link*. The open ones go on (a long tool call may still be running,
-        and each has its own pings) unless *cut*: the machine lost its place in the fleet."""
+        on its own connection) unless *cut*: the machine is gone, or lost its place in the fleet."""
         if self._links.get(link.id) is link:
             del self._links[link.id]
             socket_path(link.id).unlink(missing_ok=True)
@@ -203,8 +244,8 @@ class ClientHub:
             data, finished = await asyncio.wait_for(answer, ANSWER_S)
             await _join(data, reader, writer)
         except asyncio.TimeoutError:
+            # The link stays: one lost connection is no proof, and a dead machine is found by its silence
             logger.warning("client: %s did not open a connection in %d s", link.id, ANSWER_S)
-            self._end_soon(link, "it does not answer")
         except (OSError, MachineSourceError, RuntimeError, WebSocketDisconnect) as exc:
             logger.info("client: a connection to %s ended (%s)", link.id, type(exc).__name__)
         finally:
