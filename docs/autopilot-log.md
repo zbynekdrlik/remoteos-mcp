@@ -643,3 +643,4 @@ Terse per-ticket record of autonomous cycles (decisions, commits, tests, PR).
 - #222 (a reused PID was listed with the name of the program that had it before): version 0.7.0.dev102, PR #223, merge 7c50e92. [red] 4d5c10c → [green] b7d205d; the review added the start time check for the CPU figure (83dcdf0, 87ca865).
 - Grants without a release: #217 streamer (stream-snv, stream-pp), #206 camera-box became mediabox (old entry and token removed), #224 smixer on companion-pp until 31.12.2026 12:00 CET.
 - #190 (seventh shop PC set up, all checklist lines): no release of its own; closed 29.12.2026.
+- #226 (client mode: a machine keeps its own outgoing link to dev1): version 0.7.0.dev103, PR #227, merge 154b0c2. Two reviews: 13 findings, then 1 new (a call hung after a network change) and 2 leftovers, all fixed with tests. Live on dev1 through the public endpoint; the proof on a notebook is a line of #225.
