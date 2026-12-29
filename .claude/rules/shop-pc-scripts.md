@@ -174,6 +174,9 @@ paths:
     `PeopleBand`, `ScoobeSystemSettingEnabled` and everything in `$tips`. The policy pages and one search found none.
     That does not prove that there is no source. `ScreenSaveActive` as a registry value was not looked up; the
     running session is set through the documented `SystemParametersInfo`.
+- **`EnableFeeds` is written only below build 22000 (#190).** On Windows 11 (26100) the write was refused for an elevated
+  administrator; the UCPD driver ran there (the likely cause, not proven). Do not stop UCPD or go around it. On Windows
+  11 only the look at the screen shows whether there are Widgets.
 - **`TASK_LOGON_TYPE` (step 9):** 1 = password, 6 = interactive token or password, 2 = S4U, 3 = interactive token,
   4 = group, 5 = service account, 0 = none. Only 1 and 6 can have a stored password.
 - **RustDesk's password (`rustdesk.ps1`, the owner's exception of 8.12.2026, #141).** RustDesk 1.3.8 reads it only from

@@ -1,7 +1,6 @@
-# Shop PC: performance, sleep, screen, taskbar, browser pop-ups, site notifications and Windows tips. Deletes no
-# files or programs, and never closes a browser (the shop's app runs in one). $ShopText = the sites that may still
-# send notifications (https://host:port, separated by spaces). Sent after settings-lib.ps1 (the contract) by
-# run-settings.sh. The skill has the checks that come first.
+# Shop PC: performance, sleep, screen, taskbar, browsers, site notifications and Windows tips. Deletes no files
+# or programs, and never closes a browser (the shop's app). $ShopText = the sites that may still send notifications
+# (https://host:port, separated by spaces). Sent after settings-lib.ps1 by run-settings.sh. First: the skill's checks.
 # ASCII only (Windows PowerShell 5.1).
 $high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
 $idle = [ordered]@{  # subgroup, setting
@@ -31,7 +30,6 @@ $values += @(
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'DefaultNotificationsSetting', 2),
     @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'PasswordManagerEnabled', 0),  # saved passwords stay
     @('HKLM:\SOFTWARE\Policies\Microsoft\EdgeUpdate', 'CreateDesktopShortcutDefault', 0),  # only for a new install
-    # Not here: Chrome's four ad-privacy prompt policies (deprecated in Chromium's definitions)
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'TranslateEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'DefaultBrowserSettingEnabled', 0),
     @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'PromotionsEnabled', 0),
@@ -50,7 +48,7 @@ $values += @(
     @("$v\Explorer\Advanced", 'ShowCortanaButton', 0),
     @("$v\Explorer\Advanced\People", 'PeopleBand', 0),
     @('HKCU:\Control Panel\Desktop', 'ScreenSaveActive', '0', 'String'),
-    # Windows tips and suggestions. Security and print alerts, and notifications in general, are not touched.
+    # Windows tips. Security and print alerts, and notifications in general, are not touched.
     @("$v\UserProfileEngagement", 'ScoobeSystemSettingEnabled', 0)
 )
 $tips = @('SoftLandingEnabled', 'SystemPaneSuggestionsEnabled', 'SilentInstalledAppsEnabled')
@@ -95,8 +93,10 @@ function Invoke-Powercfg {
     if ($LASTEXITCODE -ne 0) { throw "powercfg $($args -join ' ') ended with exit code $LASTEXITCODE" }
 }
 
+function Get-WindowsBuild { [Environment]::OSVersion.Version.Build }
+
 if ($ShopMode -cne 'optimize') { Exit-Unchanged 'choice' 'it must be optimize' }
-# The port is required: in a policy, a site without one means any port. No wildcards and no path.
+# The port is required: in a policy, a site without one means any port.
 $wrong = @($sites | Where-Object {
     $_.Length -gt 100 -or $_ -cnotmatch '^https://[a-z0-9-]+(\.[a-z0-9-]+)*:[1-9][0-9]{0,4}\z' -or
     [int]($_ -replace '^.*:') -gt 65535
@@ -104,6 +104,8 @@ $wrong = @($sites | Where-Object {
 if ($wrong.Count -or $sites.Count -gt 5) { Exit-Unchanged 'sites' 'it takes up to 5 addresses like https://host:port' }
 
 # --- 1. The snapshot: all of it, or nothing is changed ---
+# Windows 11 refuses the news policy
+if ((Get-WindowsBuild) -ge 22000) { $values = @($values | Where-Object { $_[1] -ne 'EnableFeeds' }) }
 try {
     # Never left allowed without an OK, and never removed silently: the shop's app may need it
     $conflicts = @(Get-SiteConflicts)
