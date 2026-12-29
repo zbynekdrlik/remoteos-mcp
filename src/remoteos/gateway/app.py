@@ -59,6 +59,7 @@ from starlette.types import Receive, Scope, Send
 
 from remoteos import __version__
 from remoteos.gateway.accesslog import AccessLog
+from remoteos.gateway.client_transport import client_mounts
 from remoteos.gateway.fleet import FLEET_MCP_PATH, FleetEndpoint
 from remoteos.gateway.measure import Measurement
 from remoteos.gateway.registry import LiveConfig, Registry, is_valid_machine_name
@@ -683,7 +684,13 @@ def upstream_extensions(method: str, trace: _ConnectionTrace | None) -> dict:
 
 
 def _upstream_client(limits: httpx2.Limits) -> httpx2.AsyncClient:
-    return httpx2.AsyncClient(timeout=UPSTREAM_TIMEOUT, limits=limits, trust_env=False, follow_redirects=False)
+    return httpx2.AsyncClient(
+        timeout=UPSTREAM_TIMEOUT,
+        limits=limits,
+        trust_env=False,
+        follow_redirects=False,
+        mounts=client_mounts(),  # machines in client mode (#226)
+    )
 
 
 def create_app(

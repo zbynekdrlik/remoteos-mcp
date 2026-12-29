@@ -52,8 +52,9 @@ import logging
 import re
 import secrets
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from remoteos.gateway.client_transport import link_id_of
 from remoteos.gateway.direct_record import Record, load_record, record_path, save_record
 from remoteos.gateway.keystore import bearer_value, mask_secret, missing_orgs
 from remoteos.gateway.live_sessions import report_restarts
@@ -550,6 +551,8 @@ def sync_configs(
     printed and logged (never notified, #109); a failed scan never counts as a failed project.
     """
     validate_run(manifest, keystore, local_host=local_host)
+    client_machines = frozenset(name for name, entry in keystore.items() if link_id_of(entry.url))
+    manifest = replace(manifest, client_machines=client_machines)
     failures = 0
     ledger_path = record_path(registry_path)
     new_record: Record = {}

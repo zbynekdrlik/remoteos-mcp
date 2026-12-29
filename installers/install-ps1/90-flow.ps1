@@ -361,6 +361,12 @@ foreach ($secretFile in @("$ConfigDir\config.json", "$ConfigDir\start-remoteos.b
     }
 }
 
+# Client mode (#226)
+if ($enrollUrl) {
+    $clientFile = Save-RemoteOSClientUrl -EnrollUrl $enrollUrl -Folder $ConfigDir
+    if ($clientFile) { Write-Host "        Client: $clientFile" -ForegroundColor Gray }
+}
+
 # VBS launcher to run batch file hidden (no CMD window)
 @"
 Set WshShell = CreateObject("WScript.Shell")

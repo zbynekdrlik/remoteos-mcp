@@ -11,6 +11,14 @@ ssh_key_ok() {
         && [[ ${#1} -le 2000 ]]
 }
 
+# Client mode (#226): where the agent opens its own link to dev1. Only the permanent endpoint has one
+# (the one-time tunnel of `remoteos-gateway enroll` is gone after an hour). A plain run writes nothing,
+# so a later update keeps what an enrolling install wrote.
+client_url_of() {
+    local host="${1#https://}"
+    case "$1" in https://*/enroll/) printf 'wss://%s' "${host%%/*}" ;; esac
+}
+
 # Before anything changes. A box that is only enabled is never proven, so nothing could be enrolled.
 check_enroll_inputs() {
     [[ -n "$ENROLL_URL" ]] || return 0

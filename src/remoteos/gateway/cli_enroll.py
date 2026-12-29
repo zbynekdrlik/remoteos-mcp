@@ -221,10 +221,12 @@ async def _health(url: str):
         return await probe_version(client, url)
 
 
-def _choose_url(registration: Registration, explicit: str | None, *, check_hostname: bool = False) -> str:
+def _choose_url(registration: Registration, explicit: str | None, *, check_hostname: bool = False,
+                link_url: str | None = None) -> str:
     """The first url where the machine accepts the posted key (and, for a public registration, says
-    it is the posted host). Only private addresses get the key."""
-    candidates = [explicit] if explicit else candidate_urls(registration)
+    it is the posted host). Only private addresses get the key, and the box's own client link
+    (*link_url*, #226), which is tried last: an ordinary address needs nothing in between."""
+    candidates = [explicit] if explicit else candidate_urls(registration) + ([link_url] if link_url else [])
     if not candidates:
         raise EnrollError("the registration names no private address: pass --url")
     authorization = f"Bearer {registration.key}"
@@ -241,7 +243,7 @@ def _choose_url(registration: Registration, explicit: str | None, *, check_hostn
 def finish_registration(ctx: click.Context, registration: Registration, *, name: str, org: str, projects: list[str],
                         url: str | None, local_host: str, notify: dict, status_file: Path,
                         check_hostname: bool = False, enroll_dir: Path | None = None,
-                        after_store: Callable[[], None] | None = None) -> None:
+                        after_store: Callable[[], None] | None = None, link_url: str | None = None) -> None:
     """What a person did by hand once a box posted: verify the key, store it, expose a new machine,
     add it to the projects, ``sync-configs``, ``check``. Shared by ``enroll-finish`` and
     ``enroll-accept``; *after_store* runs once the key store and the manifest hold the machine,
@@ -251,7 +253,7 @@ def finish_registration(ctx: click.Context, registration: Registration, *, name:
     try:
         click.echo(f"registration: {registration.hostname} ({registration.os}), v{registration.version},"
                    f" ssh account {registration.account}")
-        target = _choose_url(registration, url, check_hostname=check_hostname)
+        target = _choose_url(registration, url, check_hostname=check_hostname, link_url=link_url)
         outcome = set_key(paths.machines, name, registration.key, url=target, org=org)
         if outcome.created:
             cli_fleet._expose_new(paths, [name])  # before the manifest: a retry finds the machine known

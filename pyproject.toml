@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "remoteos-mcp"
-version = "0.7.0.dev102"
+version = "0.7.0.dev103"
 description = "Remote OS MCP Server - control Windows, macOS, and Linux machines via MCP protocol"
 readme = "README.md"
 license = "MIT"
@@ -26,6 +26,10 @@ dependencies = [
     "httpx2==2.12.0",
     "starlette==1.6.0",
     "uvicorn==0.52.4",
+    # client mode (#226): the agent's outgoing link and uvicorn's WebSocket side of enroll-listen;
+    # the version fastmcp already resolves.
+    "websockets==17.1",
+    "truststore==0.10.4",
     "pyautogui==0.9.54; sys_platform != 'linux'",
     "psutil==7.2.2",
     "pywin32==312; sys_platform == 'win32'",

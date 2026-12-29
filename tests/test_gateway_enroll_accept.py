@@ -154,3 +154,24 @@ def test_the_check_inside_accept_reads_this_queue_and_no_longer_lists_the_accept
     status = json.loads(fleet.status.read_text())
     assert status[fleet_notice.PENDING_KEY] == [[other, "dsg"]]  # --enroll-dir reached check
     assert "posted from 203.0.113.7" in result.output
+
+
+def test_a_direct_project_reaches_a_client_mode_machine_through_the_gateway(fleet):
+    """It has no address of its own (#226), so a direct entry could never work."""
+    from remoteos.gateway.client_transport import client_url
+
+    text = fleet.manifest.read_text().replace('machines = ["linux-cam2"]  # the first cam',
+                                              'machines = ["linux-cam2", "win-nb"]\nmode = "direct"')
+    fleet.manifest.write_text(text)
+    store = json.loads(fleet.machines.read_text())
+    store["win-nb"] = {"url": client_url("0a1b2c3d"), "key": fleet.key, "org": "nlmedia"}
+    fleet.machines.write_text(json.dumps(store))
+    result = CliRunner().invoke(gateway_cli.main, [*fleet.base(), "sync-configs"])
+    assert result.exit_code == 0, result.output
+    manifest = load_manifest(fleet.manifest)
+    from pathlib import Path
+
+    servers = json.loads(Path(manifest.projects["camera-box"].config).read_text())["mcpServers"]
+    assert servers["win-nb"]["url"] == manifest.machine_url("win-nb")
+    assert fleet.key not in json.dumps(servers["win-nb"])
+    assert servers["linux-cam2"]["url"] == store["linux-cam2"]["url"]

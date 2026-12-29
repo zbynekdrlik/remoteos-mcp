@@ -12,6 +12,8 @@ Routes, nothing else (Starlette answers 404 / 405):
 - ``POST /enroll/log`` — an install log tail, plain text, at most ``LOG_LIMIT`` bytes; the box,
   OS and exit code come in ``X-Remoteos-Host`` / ``X-Remoteos-Os`` / ``X-Remoteos-Exit``.
 - ``GET /healthz`` — 204, for the tunnel check.
+- ``/client/control`` and ``/client/data`` — WebSockets of machines in client mode (#226,
+  ``client_listen.py``); only with a key store to compare their proof with.
 
 Anyone can post (the URL is public): a per-address rate limit (``RATE_PER_IP`` per
 ``RATE_WINDOW_S``; an IPv6 poster counts per /64) and a global one bound the work, registrations
@@ -28,12 +30,14 @@ import logging
 import time
 from collections import deque
 from collections.abc import Callable
+from pathlib import Path
 
 from starlette.applications import Starlette
-from starlette.requests import ClientDisconnect, Request
+from starlette.requests import ClientDisconnect, HTTPConnection, Request
 from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route
 
+from remoteos.gateway.client_listen import ClientHub, Directory
 from remoteos.gateway.enroll import EnrollError, parse_registration
 from remoteos.gateway.enroll_queue import EnrollQueue, QueueFull, log_meta, source_group, source_text
 
@@ -46,7 +50,11 @@ LOG_LIMIT = 256 * 1024
 RATE_WINDOW_S = 600.0
 RATE_PER_IP = 10
 RATE_GLOBAL = 120
+RATE_LINKS = 60  # per machine: a link that keeps breaking, with its growing pauses, stays far below
+RATE_REFUSED_LINKS = 30  # an agent that waits to be accepted tries every few minutes
 _MAX_TRACKED = 10_000
+# uvicorn's pings would cover the data connections too and cut a slow transfer (client_proof.ALIVE_S)
+WEBSOCKET_OPTIONS = {"ws_max_size": 256 * 1024, "ws_ping_interval": None, "ws_ping_timeout": None}
 
 
 class _TooLarge(Exception):
@@ -83,7 +91,7 @@ class RateLimiter:
         return True
 
 
-def client_address(request: Request) -> str:
+def client_address(request: HTTPConnection) -> str:
     """Cloudflare's view of the poster when cloudflared (loopback) is the peer, else the peer."""
     peer = request.client.host if request.client else ""
     try:
@@ -115,8 +123,14 @@ def _text(code: int, message: str) -> PlainTextResponse:
 
 
 def create_app(queue: EnrollQueue, *, limiter: RateLimiter | None = None,
-               log_limiter: RateLimiter | None = None) -> Starlette:
-    """Registrations and logs have their own budgets: a flood of logs never costs a box its slot."""
+               log_limiter: RateLimiter | None = None, machines: Path | None = None,
+               link_limiter: RateLimiter | None = None) -> Starlette:
+    """Registrations, logs and refused links have their own budgets: a flood of one never costs a box
+    its slot in another. *machines* (the key store) turns the client-mode routes on (#226)."""
+    links = link_limiter or RateLimiter(per_ip=RATE_REFUSED_LINKS, overall=RATE_REFUSED_LINKS * 20)
+    made = RateLimiter(per_ip=RATE_LINKS, overall=RATE_LINKS * 100)
+    hub = (ClientHub(Directory(machines, queue), client_address, links.allow, made.allow)
+           if machines is not None else None)
     rates = {REGISTRATION_LIMIT: limiter or RateLimiter(), LOG_LIMIT: log_limiter or RateLimiter()}
 
     async def guarded_body(request: Request, limit: int) -> tuple[str, bytes | Response]:
@@ -178,4 +192,5 @@ def create_app(queue: EnrollQueue, *, limiter: RateLimiter | None = None,
         Route("/enroll", register, methods=["POST"]),
         Route("/enroll/log", install_log, methods=["POST"]),
         Route("/healthz", healthz, methods=["GET"]),
+        *(hub.routes() if hub is not None else ()),
     ])

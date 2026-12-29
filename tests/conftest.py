@@ -37,6 +37,7 @@ def _isolate_gateway_environment(tmp_path, monkeypatch):
         ("REMOTEOS_GATEWAY_NOTIFY_PROJECT_DIR", "no-project"),
         ("REMOTEOS_GATEWAY_ENROLL_DIR", "enroll"),
         ("REMOTEOS_GATEWAY_MEASURE_ROOT", "measure"),
+        ("REMOTEOS_GATEWAY_CLIENT_DIR", "client"),
     ):
         monkeypatch.setenv(name, str(isolated / file))
     monkeypatch.delenv("REMOTEOS_GATEWAY_WRITE_COUNTER", raising=False)

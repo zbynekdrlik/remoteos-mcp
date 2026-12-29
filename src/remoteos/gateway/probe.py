@@ -25,6 +25,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx2
 
 from remoteos import __version__
+from remoteos.gateway.client_transport import client_mounts
 
 logger = logging.getLogger("remoteos.gateway.probe")
 
@@ -83,7 +84,9 @@ def _classify(status: int) -> ProbeResult:
 
 
 def new_client() -> httpx2.AsyncClient:
-    return httpx2.AsyncClient(timeout=PROBE_TIMEOUT, trust_env=False, follow_redirects=False)
+    return httpx2.AsyncClient(
+        timeout=PROBE_TIMEOUT, trust_env=False, follow_redirects=False, mounts=client_mounts()
+    )
 
 
 async def probe_initialize(client: httpx2.AsyncClient, url: str, authorization: str | None) -> ProbeResult:

@@ -27,6 +27,26 @@ def test_enroll_url(tmp_path, url, ok):
     assert _ps(tmp_path, f"@{{ ok = Test-RemoteOSEnrollUrl {_q(url)} }} | ConvertTo-Json -Compress")["ok"] is ok
 
 
+@pytest.mark.parametrize(("url", "expected"), [
+    ("https://enroll-dev1.example/enroll/", "wss://enroll-dev1.example"),
+    ("https://rough-sea.trycloudflare.com/EnrollTok_en-1/", None),
+])
+def test_client_url_comes_from_the_permanent_endpoint_only(tmp_path, url, expected):
+    assert _ps(tmp_path, f"@{{ url = Get-RemoteOSClientUrl {_q(url)} }} | ConvertTo-Json -Compress")["url"] == expected
+
+
+def test_client_url_file_is_what_the_agent_reads(tmp_path):
+    from remoteos.client_link import configured_url
+
+    def save(url):
+        return _ps(tmp_path, f"@{{ file = Save-RemoteOSClientUrl -EnrollUrl {_q(url)} -Folder {_q(tmp_path)} }}"
+                             " | ConvertTo-Json -Compress")["file"]
+
+    assert save("https://enroll-dev1.example/enroll/") == str(tmp_path / "client-url")
+    assert save("https://rough-sea.trycloudflare.com/EnrollTok_en-1/") is None  # and keeps the file
+    assert configured_url([tmp_path]) == "wss://enroll-dev1.example"
+
+
 @pytest.mark.parametrize(("key", "ok"), [
     (SSH_KEY, True), ("ssh-rsa AAAA", True), ('command="x" ssh-rsa AAAA', False), (SSH_KEY + "\nssh-rsa B", False),
     ("", False),

@@ -5,6 +5,22 @@ function Test-RemoteOSEnrollUrl([string]$Url) {
     return [bool]($Url -and $Url.Length -le 300 -and $Url -cmatch '^https://[a-z0-9.-]+/[A-Za-z0-9_-]+/\z')
 }
 
+function Get-RemoteOSClientUrl([string]$EnrollUrl) {
+    # Client mode (#226): where the agent opens its own link to dev1. Only the permanent endpoint has one
+    # (the one-time tunnel of `remoteos-gateway enroll` is gone after an hour); else $null.
+    if ($EnrollUrl -cmatch '^https://([a-z0-9.-]+)/enroll/\z') { return "wss://$($Matches[1])" }
+    return $null
+}
+
+function Save-RemoteOSClientUrl([string]$EnrollUrl, [string]$Folder) {
+    # Written by an enrolling run only, so a later update keeps it
+    $clientUrl = Get-RemoteOSClientUrl $EnrollUrl
+    if (-not $clientUrl) { return $null }
+    $file = Join-Path $Folder "client-url"
+    Set-Content -LiteralPath $file -Value $clientUrl -Encoding Ascii
+    return $file
+}
+
 function Test-RemoteOSSshPublicKey([string]$Key) {
     # One public key line: no options (command=...), no second line
     return [bool]($Key -and $Key.Length -le 2000 -and

@@ -603,6 +603,25 @@ before accepting by hostname.
 The endpoint and the key live in `installers/enroll-values.conf`; `python3 scripts/build_installers.py`
 bakes them into `enroll.ps1`, `enroll-linux.sh` and `enroll.sh`.
 
+### Client mode: a machine on any network (#226)
+
+Normally the gateway dials the machine, so dev1 needs a route to it. A machine that was enrolled with the
+README line also opens its OWN outgoing connection to dev1 (`wss://enroll-dev1.newlevel.media`) and keeps it.
+So it can be accepted and used from a guest Wi-Fi, a hotspot or a hotel, with no VPN on it.
+
+- `enroll-list` shows `client link: connected`. `enroll-accept <id>` tries the posted addresses first, then the
+  link. It needs the id, not the hostname: anyone can post a hostname, so compare the source address first. A machine accepted through the link has the address `http://<id>.client.invalid/mcp` in the key store.
+- Everything else is the same: its name, the projects' tokens, `check`, the logs. While it is not connected,
+  a call answers `[offline]`.
+- The link alone gives no access: every call still carries the machine key. The agent proves with a value
+  derived from its key that the link is its own, and joins it only with its own server on that machine.
+- The setting is one line in `client-url`, next to the agent's `config.json` (Windows and macOS:
+  `~/.remoteos-mcp/`, Linux: `/etc/remoteos-mcp/`). Only an enrolling install writes it and an update keeps
+  it. To add client mode to an installed machine, run the README line on it again. To turn it off, delete the
+  file and restart the agent.
+- A machine with an ordinary address in the key store is told that its link is not needed. To move it to
+  client mode, run the README line on it, then `enroll-accept <id> --replace --url http://<id>.client.invalid/mcp`.
+
 ### The per-enrollment command (`remoteos-gateway enroll`, #26)
 
 The older flow still works when dev1's operator is at the box: one command on dev1, one on the box.

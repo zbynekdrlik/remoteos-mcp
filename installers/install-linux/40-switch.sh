@@ -367,11 +367,13 @@ on_exit() {
 
 # Write the files, enable the unit (literally `enabled`, as camera-box verifies), (re)start it.
 switch_to_new_install() {
-    local enabled
+    local enabled client_url
     mkdir -p "$CONFIG_DIR"
     chmod 755 "$CONFIG_DIR"
     write_if_changed "$CONFIG_FILE" 600 "config.json" <<<"$(config_json_text "$AUTH_KEY")"
     write_if_changed "$ENV_FILE" 600 "EnvironmentFile" <<<"$(env_file_text "$AUTH_KEY")"
+    client_url=$(client_url_of "$ENROLL_URL")
+    [[ -z "$client_url" ]] || write_if_changed "$CONFIG_DIR/client-url" 644 "client URL" <<<"$client_url"
     write_if_changed "$UNIT_PATH" 644 "unit" <<<"$(unit_text)"
     systemctl daemon-reload
     systemctl enable "$SERVICE_NAME" >"$WORK_DIR/enable.log" 2>&1 || true
