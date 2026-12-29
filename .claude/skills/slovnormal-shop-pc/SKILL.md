@@ -223,8 +223,9 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    It sets: High performance, no idle sleep or hibernation, a screen that stays on, no screensaver, WSearch/SysMain/DiagTrack off, no OneDrive or Edge
    autostart, Edge background off, no animations or transparency (`VisualFXSetting` alone changes only the
    dialog's choice, so the effects themselves are set and read back), and no weather/news, search box,
-   Task View, Cortana, People or Meet Now. OCR the screen: no weather or news. Leave the cash register
-   software alone. Other Store apps change only if the owner says so. `Stop-Service -Force` also stops
+   Task View, Cortana, People or Meet Now. OCR the screen: no weather or news. Windows 11 refuses the
+   news setting, so there the script leaves it out and this look is the only check: tell the owner if Widgets show.
+   Leave the cash register software alone. Other Store apps change only if the owner says so. `Stop-Service -Force` also stops
    the services that depend on those three; the snapshot lists them.
    **Browser pop-ups.** The same script sets machine policies. Chrome: no translation offers, default-browser
    check, promotions or surveys. Edge: no translation offers, default-browser check, first-run page or
@@ -338,6 +339,8 @@ Placeholders: `<ip>`, `<account>` (the PC's admin account, always a parameter), 
    Do this by hand:
    1. Take a screenshot of **only the taskbar**: `DisplayInventory` gives the screen's origin and size, then `Zoom`
       with `coords="screen"` takes the strip along its edge. Note every pin privately.
+      If the shop works in a full-screen remote desktop, that is the SERVER's taskbar: never click there. Look after
+      the restart, before that window opens.
    2. For each of Edge, Microsoft Store, Mail and Outlook that is pinned: right-click its icon (`Click` with
       `coords="screen"`), look at the menu with `Zoom` on just that area, and choose "Unpin from taskbar" (in the PC's
       language). Never choose anything that closes a window: the shop's app may run there. If an app is running, its

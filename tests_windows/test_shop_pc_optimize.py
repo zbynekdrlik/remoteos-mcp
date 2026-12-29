@@ -229,6 +229,12 @@ def test_the_news_policy_is_only_for_windows_10(pc, build, used):
     assert "DisableWindowsConsumerFeatures" in out and "HideSCAMeetNow" in out
 
 
+def test_the_real_build_is_the_one_in_the_registry():
+    [helper] = re.findall(r"^function Get-WindowsBuild .*$", SCRIPT, re.M)
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+        assert powershell(f"{helper}\nGet-WindowsBuild") == winreg.QueryValueEx(key, "CurrentBuildNumber")[0]
+
+
 def test_the_snapshot_holds_the_old_values_and_the_absent_ones(pc):
     assert pc.run()[0] == 0
     snapshot = pc.snapshot()
