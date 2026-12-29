@@ -130,7 +130,8 @@ function powercfg {
 
 # The script's own helpers come after the fakes, so a test's version of one goes in here
 HELPERS_END = "# --- 1. The snapshot"
-CONNECT = r"function Get-TaskRoot { New-FakeFolder '\' }" + "\n"
+# Windows 10, whatever the runner has
+CONNECT = r"function Get-TaskRoot { New-FakeFolder '\' }" + "\nfunction Get-WindowsBuild { 19045 }\n"
 
 
 class Pc:
@@ -213,6 +214,19 @@ def test_all_is_set_read_back_and_summarised(pc):
 def test_it_works_as_the_text_of_a_shell_call(pc, breaks, code, last):
     got, out = pc.run(breaks, as_text=True)  # the Shell tool's own argv, as the skill sends it
     assert got == code and out.strip().splitlines()[-1].startswith(last), out
+
+
+@pytest.mark.parametrize(("build", "used"), [(19045, True), (22000, False), (26100, False)])
+def test_the_news_policy_is_only_for_windows_10(pc, build, used):
+    # Windows 11 refuses the write, also for an administrator (seen on a shop PC, #190)
+    refuse = "" if used else ("function New-ItemProperty { param($Name)\n"
+                              "if ($Name -eq 'EnableFeeds') { throw 'denied' }\n"
+                              "Microsoft.PowerShell.Management\\New-ItemProperty @args -Name $Name }\n")
+    code, out = pc.run(refuse, helpers=f"function Get-WindowsBuild {{ {build} }}\n")
+    assert code == 0 and "FAILED" not in out, out
+    assert ("EnableFeeds" in out) is used, out
+    assert ("EnableFeeds" in [entry["name"] for entry in pc.snapshot()["registry"]]) is used
+    assert "DisableWindowsConsumerFeatures" in out and "HideSCAMeetNow" in out
 
 
 def test_the_snapshot_holds_the_old_values_and_the_absent_ones(pc):
