@@ -204,12 +204,14 @@ def _front_window(hi) -> _Window:
 
 
 def _window_of(hi, pid: int, title: str) -> _Window:
-    """The window of process ``pid`` with this title, else its focused or first one."""
+    """The window of process ``pid`` with this title, else its focused or first one.
+
+    A window that vanished meanwhile may be the wanted one: the list is read once more, then it is an error."""
     _system_wide(hi)
     app = hi.AXUIElementCreateApplication(pid)
-    for last_try in (False, True):
+    vanished = None
+    for _ in range(2):
         windows = list(_copy(hi, app, "AXWindows") or [])
-        vanished = None
         for window in windows:
             try:
                 if str(_copy(hi, window, "AXTitle") or "") == title:
@@ -218,8 +220,8 @@ def _window_of(hi, pid: int, title: str) -> _Window:
                 vanished = e  # maybe another window that closed, or the list is out of date (#220)
         if vanished is None:
             break
-        if last_try:
-            raise vanished  # never the focused window instead: it may be another one
+    if vanished is not None:
+        raise vanished  # it may be the wanted one: never the focused window in its place
     window = _copy(hi, app, "AXFocusedWindow") or (windows[0] if windows else None)
     if window is None:
         raise LookupError("That window's app shows no window to the Accessibility API")
