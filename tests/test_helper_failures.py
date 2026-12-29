@@ -168,7 +168,6 @@ def test_service_start_failure_reaches_the_client_as_an_mcp_error(monkeypatch):
 
 class _FakeProcess:
     def __init__(self, pid, name):
-        self.info = {"pid": pid, "name": name}
         self.pid = pid
         self._name = name
         self.killed = False
@@ -183,7 +182,8 @@ class _FakeProcess:
 def test_kill_by_name_logs_the_count_never_the_names(monkeypatch, caplog):
     secret = "secret-" + "proc-32"  # built at run time
     victim = _FakeProcess(4321, secret)
-    monkeypatch.setattr(process_mgr.psutil, "process_iter", lambda attrs=None: [victim])
+    monkeypatch.setattr(process_mgr.psutil, "pids", lambda: [4321])
+    monkeypatch.setattr(process_mgr.psutil, "Process", lambda pid: victim)
     with caplog.at_level(logging.DEBUG, logger="remoteos"):
         assert process_mgr.kill_process(name=secret) == f"Killed: {secret} (PID 4321)"
     assert victim.killed
@@ -405,7 +405,8 @@ def test_windows_registry_read_of_a_missing_key_or_value_is_an_error(windows_reg
 
 def test_kill_by_a_name_that_matches_nothing_is_an_error(monkeypatch):
     bystander = _FakeProcess(4321, "bash")
-    monkeypatch.setattr(process_mgr.psutil, "process_iter", lambda attrs=None: [bystander])
+    monkeypatch.setattr(process_mgr.psutil, "pids", lambda: [4321])
+    monkeypatch.setattr(process_mgr.psutil, "Process", lambda pid: bystander)
     with pytest.raises(RuntimeError, match="^No process matching 'zz-no-such-process'$"):
         process_mgr.kill_process(name="zz-no-such-process")
     assert not bystander.killed

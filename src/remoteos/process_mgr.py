@@ -11,6 +11,12 @@ from thefuzz import fuzz
 log = logging.getLogger("remoteos.process_mgr")
 
 
+# The last list's processes by PID, each with its start time: a CPU figure needs two readings of one object.
+# Not psutil.process_iter(): its kept object of a reused PID says the old program's name on Windows, and the
+# next call after it noticed the reuse leaves that PID out (#222).
+_last: dict[int, tuple[float, psutil.Process]] = {}
+
+
 def list_processes(
     filter_name: str = "",
     sort_by: str = "memory",
@@ -23,10 +29,19 @@ def list_processes(
         sort_by: Sort key — 'cpu', 'memory', or 'name'.
         limit: Max rows to return.
     """
+    global _last
     procs = []
-    for p in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info", "status"]):
+    seen: dict[int, tuple[float, psutil.Process]] = {}
+    for pid in psutil.pids():
         try:
-            info = p.info
+            process = psutil.Process(pid)
+            info = process.as_dict(["pid", "name", "memory_info", "status", "create_time"])
+            started = info["create_time"]
+            if started is not None:  # refused by Windows: nothing proves that it is still the same program
+                last_started, kept = _last.get(pid, (None, process))
+                process = kept if last_started == started else process
+                seen[pid] = (started, process)
+            cpu = process.as_dict(["cpu_percent"])["cpu_percent"]
             name = info["name"] or ""
             if filter_name:
                 if fuzz.partial_ratio(filter_name.lower(), name.lower()) < 60:
@@ -36,13 +51,15 @@ def list_processes(
                 {
                     "PID": info["pid"],
                     "Name": name,
-                    "CPU%": info["cpu_percent"] or 0,
+                    "CPU%": cpu or 0,
                     "Mem(MB)": round(mem_mb, 1),
                     "Status": info["status"],
                 }
             )
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
+
+    _last = seen
 
     key_map = {"cpu": "CPU%", "memory": "Mem(MB)", "name": "Name"}
     sort_key = key_map.get(sort_by, "Mem(MB)")
@@ -71,11 +88,13 @@ def kill_process(pid: int = 0, name: str = "") -> str:
 
     if name:
         killed = []
-        for p in psutil.process_iter(["pid", "name"]):
+        for found_pid in psutil.pids():
             try:
-                if p.info["name"] and fuzz.ratio(name.lower(), p.info["name"].lower()) > 80:
+                p = psutil.Process(found_pid)  # fresh, never process_iter()'s kept one (#222)
+                found = p.name()
+                if found and fuzz.ratio(name.lower(), found.lower()) > 80:
                     p.kill()
-                    killed.append(f"{p.info['name']} (PID {p.info['pid']})")
+                    killed.append(f"{found} (PID {found_pid})")
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
         if killed:

@@ -53,6 +53,9 @@ paths:
   `"[task:<id>] Error in <tool>: …"`. The lock-wait timeout and a cancel before or during
   execution are `ToolError`s too. The task ends FAILED or CANCELLED. CancelTask,
   GetTaskStatus and GetRunningTasks are not wrapped, so they have no prefix.
+- **`process_mgr` never uses `psutil.process_iter()` (#222).** It keeps one object per PID. For a PID that was given out
+  again, the object says the old program's name on Windows, and the call after psutil noticed the reuse leaves that PID out.
+  Read each PID through a fresh `psutil.Process`; only the CPU figure uses the object of our own last list (`_last`).
 - **Logs stay payload-free (the #31 invariant also covers error replies).** An error message
   can echo an argument: a path, a window title, a process name.
   - Log the tool, the task id and `type(e).__name__`, plus `errors.stack_frames(e)` for a
