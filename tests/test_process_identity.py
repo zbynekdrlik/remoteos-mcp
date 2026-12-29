@@ -93,6 +93,14 @@ def test_without_a_start_time_no_figure_is_measured_against_an_earlier_reading(r
     assert float(row(reused.pid)[2]) == 0
 
 
+def test_a_start_time_of_zero_is_a_known_one(child, monkeypatch):
+    """Windows gives 0 for PID 0 and can give it for PID 4 (System); nothing else ever gets those PIDs."""
+    monkeypatch.setattr(psutil.Process, "create_time", lambda self: 0.0)
+    row(child.pid)
+    time.sleep(0.5)
+    assert float(row(child.pid)[2]) > 0
+
+
 def test_a_reused_pid_gets_its_cpu_figure_later(reused):
     assert float(row(reused.pid)[2]) == 0  # never one measured against the dead program
     row(reused.pid)

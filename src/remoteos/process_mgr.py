@@ -37,7 +37,7 @@ def list_processes(
             process = psutil.Process(pid)
             info = process.as_dict(["pid", "name", "memory_info", "status", "create_time"])
             started = info["create_time"]
-            if started:  # Windows may refuse it: then nothing proves that it is still the same program
+            if started is not None:  # refused by Windows: nothing proves that it is still the same program
                 last_started, kept = _last.get(pid, (None, process))
                 process = kept if last_started == started else process
                 seen[pid] = (started, process)
