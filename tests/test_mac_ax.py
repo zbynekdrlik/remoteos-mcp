@@ -325,11 +325,19 @@ def test_an_outdated_window_list_is_read_once_more(hi, monkeypatch):
     assert not lists
 
 
-def test_a_window_that_is_gone_never_gives_another_one(hi):
+@pytest.mark.parametrize("still_listed", [True, False])
+def test_a_window_that_is_gone_never_gives_another_one(hi, monkeypatch, still_listed):
     gone = Element("AXWindow", "Wanted", (0, 0, 9, 9))
     gone.invalid = True
     other = Element("AXWindow", "Other", (0, 0, 9, 9), [button("Other's")])
-    hi.apps[7] = Element("AXApplication", AXWindows=[gone, other], AXFocusedWindow=other)
+    hi.apps[7] = app = Element("AXApplication", AXFocusedWindow=other)
+    lists = [[gone, other], [gone, other] if still_listed else [other]]
+    real = hi.AXUIElementCopyAttributeValue
+
+    def copy(element, attribute, _):
+        return (OK, lists.pop(0)) if element is app and attribute == "AXWindows" else real(element, attribute, _)
+
+    monkeypatch.setattr(hi, "AXUIElementCopyAttributeValue", copy)
     with pytest.raises(LookupError, match="went away while it was being read"):
         ax.read_tree(7, "Wanted")
 
