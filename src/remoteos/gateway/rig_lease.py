@@ -88,8 +88,9 @@ class Hold:
     def holder(self) -> str:
         return self.repo or "unknown"
 
-    def belongs_to(self, project: str | None) -> bool:
-        return None not in (project, self.repo) and self.repo.rsplit("/", 1)[-1].casefold() == project.casefold()
+    def belongs_to(self, names: Iterable[str]) -> bool:
+        """*names*: every name of the asking project, none for a caller that is no project."""
+        return self.repo is not None and self.repo.rsplit("/", 1)[-1].casefold() in {name.casefold() for name in names}
 
     def refusal(self, copies_on: bool) -> str:
         """What the caller reads instead of the tool's result. *copies_on*: the gateway lets copies through."""
@@ -173,7 +174,7 @@ class RigLease:
         self._monotonic = monotonic
         self._refresh_s = refresh_s
         self._table: RigLeaseTable | None = None
-        self._projects: dict[str, str] = {}  # consumer -> project
+        self._projects: dict[str, tuple[str, ...]] = {}  # consumer -> its project's names
         self._held: dict[str, Hold] = {}  # resource -> its holder, from the last good read
         self._read_at: float | None = None  # when that read began; None = unknown
         self._copies: dict[str, _CopyLane] = {}  # machine -> its lane
@@ -191,10 +192,10 @@ class RigLease:
         """The hold of ANOTHER project on *machine*, or None: free, *consumer*'s own, no rig box, unknown."""
         if self._table is None or not self._known():
             return None
-        project = self._project_of(consumer, registry)
+        names = self._names_of(consumer, registry)
         for resource, name in self._table.machines.items():
             hold = self._held.get(resource) if name == machine else None
-            if hold is not None and not hold.belongs_to(project):
+            if hold is not None and not hold.belongs_to(names):
                 return hold
         return None
 
@@ -239,10 +240,10 @@ class RigLease:
     def _known(self) -> bool:
         return self._read_at is not None and self._monotonic() - self._read_at <= STALE_S
 
-    def _project_of(self, consumer: str | None, registry: Registry) -> str | None:
+    def _names_of(self, consumer: str | None, registry: Registry) -> tuple[str, ...]:
         """Never derived from a name: a hand-made consumer called like a project's is not that project."""
         known = registry.consumers.get(consumer) if consumer is not None else None
-        return self._projects.get(consumer) if known is not None and known.managed_by == SYNC_MANAGER else None
+        return self._projects.get(consumer, ()) if known is not None and known.managed_by == SYNC_MANAGER else ()
 
     # -- the background task -------------------------------------------------------------------
 
@@ -309,7 +310,7 @@ class RigLease:
             self._apply(manifest)
 
     def _apply(self, manifest: Manifest) -> None:
-        self._projects = {project.consumer: project.name for project in manifest.projects.values()}
+        self._projects = {project.consumer: project.names for project in manifest.projects.values()}
         if manifest.rig_lease == self._table:
             return
         self._table = manifest.rig_lease

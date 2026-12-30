@@ -1206,7 +1206,8 @@ stream-pp = "linux-stream-pp"
   The holder can forbid copies with `"no_copies": true` in the box's own entry of the lease; the refusal
   says so, and a `get` that runs then ends (exit 125) and is resumed by the next one.
 - **Whose lease it is:** the project of the caller's token against the repository name in the lease
-  (`owner/camera-box` is the project `camera-box`). A hand-made consumer belongs to no project, so it is
+  (`owner/camera-box` is the project `camera-box`), or against one of the project's `aliases` (#228, see
+  [below](#renaming-a-project-228)). A hand-made consumer belongs to no project, so it is
   always another one. A box held by somebody the lease does not name is refused to everybody. A holder
   the lease calls `stale` is dead and holds nothing.
 - **When the lease cannot be read, calls pass.** The gateway is also the emergency access to these boxes.
@@ -1238,6 +1239,23 @@ stream-pp = "linux-stream-pp"
   `copy_mb_per_s`). The running gateway picks an
   edit of the tables up by itself.
 - `machine remove` and `machine rename` refuse a machine that the table names: change its line first.
+
+### Renaming a project (#228)
+
+`aliases = ["new-name"]` in a project's table gives it further names. Only the rig lease asks for them: a
+lease under any of its names is the project's own. They give no machine and no token, the logs still show
+the table's name, and a name that belongs to two projects is refused.
+
+1. Before the day: upgrade the gateway, then add the new name as an alias.
+2. On the day, when the repository and the account have the new name: in `projects.toml` rename the table,
+   put the OLD name into `aliases` and change `account` and `config`. In `registry.json` rename the consumer
+   `<old>@<host>` to `<new>@<host>` too, then run `sync-configs`: the project keeps its token when its old
+   config file (or a link to it) is at the new `config` path. Otherwise it gets a new token, and its
+   sessions need a restart.
+3. When nobody uses the old name any more: take the alias out.
+
+`remoteos-call --project NAME` reads `~/.claude/mcp-configs/NAME.mcp.json` of the calling account, so both
+names work there as long as both files exist (one can be a link to the other).
   `sync-configs` refuses a table that names a machine the key store does not have, and a key store that
   holds a rig box under a second name (the same address): only the name in the table is protected. A
   second name with another address of the box is not noticed.

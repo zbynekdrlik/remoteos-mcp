@@ -73,11 +73,13 @@ class Rig:
         entries[STRIH]["aliases"] = [ALIAS]
         write_private_json(self.keystore, entries)
 
-    def write_manifest(self, *, table: dict | None = TABLE, url: str | None = None) -> None:
+    def write_manifest(self, *, table: dict | None = TABLE, url: str | None = None, aliases: str = "") -> None:
         text = "".join(
             f'[projects.{name}]\nhost = "dev1"\naccount = "a"\nconfig = "~/{name}.json"\nmachines = ["{STRIH}"]\n\n'
             for name in ("camera-box", "restreamer")
         )
+        if aliases:  # of camera-box, the first table
+            text = text.replace("\n\n", f"\naliases = {aliases}\n\n", 1)
         if table is not None:
             text += f'[rig_lease]\nurl = "{url or self.lease.url}"\n\n[rig_lease.machines]\n'
             text += "".join(f'{resource} = "{machine}"\n' for resource, machine in table.items())
@@ -169,6 +171,20 @@ def test_a_repo_that_only_ends_like_the_project_is_another_project(rig):
 def test_a_hand_made_consumer_is_never_the_holder(rig):
     rig.read(answer(strih_snv=held(holder())))
     assert not rig.passes(HAND)
+
+
+@pytest.mark.parametrize("repo", ["zbynekdrlik/camera-box", "zbynekdrlik/mediabox", "zbynekdrlik/MediaBox"])
+def test_a_project_holds_its_box_under_its_old_and_its_new_name(rig, repo):
+    """A rename (#228): the lease may still carry one name while the manifest already has the other."""
+    rig.write_manifest(aliases='["mediabox"]')
+    rig.read(answer(strih_snv=held(holder(repo))))
+    assert rig.passes(CAMERA)
+    assert not rig.passes(RESTREAMER) and not rig.passes(HAND)
+
+
+def test_without_the_alias_the_new_name_is_another_project(rig):
+    rig.read(answer(strih_snv=held(holder("zbynekdrlik/mediabox"))))
+    assert not rig.passes(CAMERA)
 
 
 def test_each_box_has_its_own_holder(rig):

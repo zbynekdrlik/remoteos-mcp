@@ -256,6 +256,7 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
   refusal (126). It is a tool error (125) on both paths.
 - **The poll uses the bare `AsyncHTTPTransport`:** an `httpx2` client logs every request at INFO, one line
   every 3 s for good.
+- **A project's `aliases` (#228) are for a rename** and count only in `Hold.belongs_to`: never use them for access.
 - **A direct project is mixed:** `Manifest.routed(project)` says which machines go through the gateway, and
   sync, the allow-list and the withdrawal all use it. Never test `mode` for "has a consumer".
 - `machine remove` / `rename` refuse a machine the table names, and sync refuses a table that names an unknown
