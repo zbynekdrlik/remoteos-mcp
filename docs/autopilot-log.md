@@ -644,3 +644,4 @@ Terse per-ticket record of autonomous cycles (decisions, commits, tests, PR).
 - Grants without a release: #217 streamer (stream-snv, stream-pp), #206 camera-box became mediabox (old entry and token removed), #224 smixer on companion-pp until 31.12.2026 12:00 CET.
 - #190 (seventh shop PC set up, all checklist lines): no release of its own; closed 29.12.2026.
 - #226 (client mode: a machine keeps its own outgoing link to dev1): version 0.7.0.dev103, PR #227, merge 154b0c2. Two reviews: 13 findings, then 1 new (a call hung after a network change) and 2 leftovers, all fixed with tests. Live on dev1 through the public endpoint; the proof on a notebook is a line of #225.
+- #228 (a project can have a further name, for the rename of dcontroller to mcontrol): version 0.7.0.dev104, PR #229, merge e9fd065. Review: 5 minor findings in the README steps, fixed. Live on dev1; the switch itself is on 3.1.2027.
