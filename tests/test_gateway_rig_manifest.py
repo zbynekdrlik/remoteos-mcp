@@ -116,3 +116,42 @@ def test_removing_or_renaming_a_rig_box_is_refused_while_the_table_names_it(path
     with pytest.raises(ManifestError, match=r"linux-strih.*\[rig_lease\.machines\]"):
         rename_machine(path, "linux-strih", "linux-other", dry_run=dry_run)
     assert path.read_text(encoding="utf-8") == TEXT
+
+
+# -- a project's further names (#228) --------------------------------------------------------------
+
+
+def two(**aliases):
+    """Projects ``one`` and ``two``, each with the aliases given for it."""
+    projects = {name: {**PROJECT, "config": f"~/{name}.json"} for name in ("one", "two")}
+    for name, value in aliases.items():
+        projects[name]["aliases"] = value
+    return parse_manifest({"projects": projects}).projects
+
+
+def test_an_alias_is_a_further_name_and_not_another_consumer():
+    projects = two(one=["new-one"])
+    assert projects["one"].names == ("one", "new-one") and projects["two"].names == ("two",)
+    assert projects["one"].consumer == "one@dev1" and set(projects) == {"one", "two"}
+
+
+@pytest.mark.parametrize("value", ["new-one", [1], [""], ["a b"], ["-x"], {"a": 1}])
+def test_a_wrong_alias_is_refused(value):
+    with pytest.raises(ManifestError, match="aliases must be"):
+        two(one=value)
+
+
+@pytest.mark.parametrize(
+    "aliases", [{"one": ["two"]}, {"one": ["TWO"]}, {"two": ["one"]}, {"one": ["one"]}, {"one": ["n"], "two": ["N"]}]
+)
+def test_a_name_of_two_projects_is_refused(aliases):
+    with pytest.raises(ManifestError, match="already a name of"):
+        two(**aliases)
+
+
+def test_an_edit_of_the_machines_keeps_the_aliases(tmp_path):
+    path = tmp_path / "projects.toml"
+    path.write_text(TEXT.replace('config = "~/x.json"', 'config = "~/x.json"\naliases = ["new-one"]'), encoding="utf-8")
+    assert add_machine(path, "one", "linux-cam3")
+    project = load_manifest(path).projects["one"]
+    assert project.aliases == ("new-one",) and project.machines[-1] == "linux-cam3"

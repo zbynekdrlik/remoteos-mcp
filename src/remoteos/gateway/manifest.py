@@ -24,6 +24,8 @@ keys themselves, so it is allowed only for the gateway's own account (``sync.py`
 ``fleet_only = true`` (gateway mode only, #153) gives the project the ``fleet`` server alone: no
 per-machine entries, the same allow-list (``machines``).
 A project lists at least one machine; to take a project off, remove its table.
+``aliases = ["new-name"]`` gives a project further names (#228), for a rename: the rig lease is its own
+under each of them. They give no access and no token.
 
 An optional table names the rig lease and the boxes it covers (#165, ``rig_lease.py``)::
 
@@ -81,7 +83,7 @@ DEFAULT_COPY_MB_PER_S = 5.0
 # Slower, the pause after one 16 MiB hash comes near the 300 s a client waits for a call
 _MIN_COPY_MB_PER_S = 0.1
 _GATEWAY_KEYS = frozenset({"url"})
-_PROJECT_KEYS = frozenset({"host", "account", "config", "machines", "mode", "fleet_only"})
+_PROJECT_KEYS = frozenset({"host", "account", "config", "machines", "mode", "fleet_only", "aliases"})
 _REQUIRED = ("host", "account", "config", "machines")
 
 
@@ -106,6 +108,11 @@ class Project:
     machines: tuple[str, ...]
     mode: str = MODE_GATEWAY
     fleet_only: bool = False
+    aliases: tuple[str, ...] = ()  # further names, for a rename (#228): only the rig lease asks for them
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return (self.name, *self.aliases)
 
     @property
     def consumer(self) -> str:
@@ -197,8 +204,20 @@ def parse_manifest(data: dict, source: object = "manifest") -> Manifest:
         if where in files:
             raise ManifestError(f"{source}: projects {files[where]!r} and {name!r} write the same config file")
         files[where] = name
+    _refuse_shared_names(projects, source)
     rig_lease = _parse_rig_lease(data["rig_lease"], source) if "rig_lease" in data else None
     return Manifest(gateway_url=gateway_url.rstrip("/"), projects=projects, rig_lease=rig_lease)
+
+
+def _refuse_shared_names(projects: dict[str, Project], source: object) -> None:
+    """An alias is one project's alone, in any case as the lease compares them (#228)."""
+    names = {name.casefold(): name for name in projects}
+    for project in projects.values():
+        for alias in project.aliases:
+            other = names.setdefault(alias.casefold(), project.name)
+            if other != project.name or alias.casefold() == project.name.casefold():
+                where = f"{source}: [projects.{project.name}]"
+                raise ManifestError(f"{where} alias {alias!r} is already a name of {other!r}")
 
 
 def _parse_rig_lease(raw: object, source: object) -> RigLeaseTable:
@@ -274,8 +293,18 @@ def _parse_project(name: str, raw: object, source: object) -> Project:
         raise ManifestError(f"{where} fleet_only must be true or false, got {fleet_only!r}")
     if fleet_only and mode != MODE_GATEWAY:
         raise ManifestError(f"{where} fleet_only needs mode = {MODE_GATEWAY!r}: a direct project has no fleet server")
+    aliases = raw.get("aliases", [])
+    if not isinstance(aliases, list) or not all(isinstance(a, str) and _PROJECT_RE.fullmatch(a) for a in aliases):
+        raise ManifestError(f"{where} aliases must be a list of project names")
     project = Project(
-        name=name, host=host, account=account, config=config, machines=tuple(machines), mode=mode, fleet_only=fleet_only
+        name=name,
+        host=host,
+        account=account,
+        config=config,
+        machines=tuple(machines),
+        mode=mode,
+        fleet_only=fleet_only,
+        aliases=tuple(aliases),
     )
     try:
         validate_consumer_name(project.consumer)
