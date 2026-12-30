@@ -1239,26 +1239,31 @@ stream-pp = "linux-stream-pp"
   `copy_mb_per_s`). The running gateway picks an
   edit of the tables up by itself.
 - `machine remove` and `machine rename` refuse a machine that the table names: change its line first.
+  `sync-configs` refuses a table that names a machine the key store does not have, and a key store that
+  holds a rig box under a second name (the same address): only the name in the table is protected. A
+  second name with another address of the box is not noticed.
 
 ### Renaming a project (#228)
 
 `aliases = ["new-name"]` in a project's table gives it further names. Only the rig lease asks for them: a
 lease under any of its names is the project's own. They give no machine and no token, the logs still show
-the table's name, and a name that belongs to two projects is refused.
+the table's name, and an alias that is already a name of another project is refused.
 
 1. Before the day: upgrade the gateway, then add the new name as an alias.
-2. On the day, when the repository and the account have the new name: in `projects.toml` rename the table,
-   put the OLD name into `aliases` and change `account` and `config`. In `registry.json` rename the consumer
-   `<old>@<host>` to `<new>@<host>` too, then run `sync-configs`: the project keeps its token when its old
-   config file (or a link to it) is at the new `config` path. Otherwise it gets a new token, and its
-   sessions need a restart.
-3. When nobody uses the old name any more: take the alias out.
+2. On the day, when the repository and the account have the new name, prepare both files and put them in
+   place one right after the other, while the project holds no lease and no enrollment runs (in between the
+   gateway does not know whose lease it is, and a sync would mint a new token):
+   - `projects.toml`: rename the table, put the OLD name into `aliases`, change `account` and `config`. The
+     old config file, or a link to it, must be at the new path.
+   - `registry.json`: rename the consumer `<old>@<host>` to `<new>@<host>`.
+3. `remoteos-gateway sync-configs --dry-run` must not show `<new token>` for the project: that would end
+   the token its sessions use. Only then run `sync-configs`.
+4. When nobody uses the old name any more: take the alias out. If the new config path is a link to the old
+   file, make it the real file before the old one is deleted.
 
 `remoteos-call --project NAME` reads `~/.claude/mcp-configs/NAME.mcp.json` of the calling account, so both
-names work there as long as both files exist (one can be a link to the other).
-  `sync-configs` refuses a table that names a machine the key store does not have, and a key store that
-  holds a rig box under a second name (the same address): only the name in the table is protected. A
-  second name with another address of the box is not noticed.
+names work there as long as both files exist (one can be a link to the other). `mikrotik-pz` and
+`remoteos-mcp` are also named in `gateway/sync.py`: change them there first.
 
 ## Scripts: `remoteos-call` (#70)
 
