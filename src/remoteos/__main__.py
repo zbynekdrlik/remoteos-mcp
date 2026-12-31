@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import platform
@@ -31,12 +32,18 @@ from remoteos.tiers import (
 )
 
 
+def _status(text: str, err: bool = False) -> None:
+    """A status line. It never stops the start: stderr can be a file on a full disk (#230)."""
+    with contextlib.suppress(OSError):
+        click.echo(text, err=err)
+
+
 def _echo_mac_problems() -> None:
     """Say at start what macOS withholds: without a permission a tool fails quietly or only on its first use."""
     from remoteos.platform.mac.availability import startup_problems
 
     for problem in startup_problems():
-        click.echo(f"  [!] {problem}", err=True)
+        _status(f"  [!] {problem}", err=True)
 
 
 # ====================== Apply task manager wrapping ========================
@@ -227,7 +234,7 @@ def cli(
     if reload:
         # FastMCP serves an app OBJECT through uvicorn.Server; uvicorn reloads only an
         # import-string app via uvicorn.run (#31), so passing reload would do nothing.
-        click.echo(
+        _status(
             "  WARNING: --reload has no effect: uvicorn cannot hot-reload the in-process server. "
             "Restart the service to load new code.",
             err=True,
@@ -277,7 +284,7 @@ def cli(
     # Status lines go to stderr: in stdio mode stdout is the JSON-RPC stream (#31 review).
     platform_excludes = None
     if is_windows():
-        click.echo(f"  Windows DPI awareness: {app._WIN_DPI_MODE}", err=True)
+        _status(f"  Windows DPI awareness: {app._WIN_DPI_MODE}", err=True)
     if is_macos():
         _echo_mac_problems()
     if is_linux():
@@ -287,12 +294,12 @@ def cli(
 
             session = _linux_desktop.get_session()
             platform_excludes = linux_platform_excludes(session.mode)
-            click.echo(
+            _status(
                 f"  Linux session: {session.mode}" + (f" (display={session.display})" if session.mode == "x11" else ""),
                 err=True,
             )
         except Exception as exc:  # pragma: no cover - defensive
-            click.echo(f"  Linux session detection failed ({exc}); excluding display tools", err=True)
+            _status(f"  Linux session detection failed ({exc}); excluding display tools", err=True)
             platform_excludes = set(LINUX_EXCLUDED_TOOLS)
     enabled_tools = resolve_enabled_tools(
         enable_tier3=enable_tier3,
@@ -321,7 +328,7 @@ def cli(
     if use_oauth and not oauth_client_secret and transport != "stdio":
         # #39 review: authorize approves every client, so without a secret a token is free for
         # anyone, and AuthKeyMiddleware accepts it next to the key
-        click.echo(
+        _status(
             "  WARNING: OAuth is on without --oauth-client-secret: anyone can obtain a token, "
             "which is accepted next to the auth key. Set a client secret.",
             err=True,
@@ -402,7 +409,9 @@ def cli(
     else:
         logging.getLogger("uvicorn.error").addFilter(BannerFilter())
         run_kwargs = dict(
-            transport="streamable-http", host=host, port=port, stateless_http=True, middleware=middleware
+            transport="streamable-http", host=host, port=port, stateless_http=True, middleware=middleware,
+            # The banner asks pypi.org for a newer FastMCP before the server listens (#230)
+            show_banner=False,
         )
         if platform.system() == "Windows":
             os.environ.setdefault("NO_COLOR", "1")

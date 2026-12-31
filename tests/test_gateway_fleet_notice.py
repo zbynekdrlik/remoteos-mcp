@@ -118,3 +118,31 @@ def test_an_owed_clear_or_a_hand_edited_fingerprint_is_sent_again():
         send, tell = _Recorder(), _Recorder()
         assert fleet_notice.reconcile(status, send, tell, "dev1") is True, known
         assert len(send.sent) == 1 and tell.sent == []
+
+
+# -- a failed install that reached the enrollment endpoint (#230) -------------------------------------
+
+
+def test_a_failed_install_is_told_to_the_session_once():
+    """The first one lay unread for half an hour: nobody looks at a log nobody was told of."""
+    told: list[str] = []
+    failed = {"33851e83": {"hostname": "newbox", "os": "windows", "exit": "1", "source": "198.51.100.7"}}
+    status = {"machines": {}, "checked_at": "2026-12-31T09:00:00.000+00:00", fleet_notice.FAILED_KEY: failed}
+    tell = lambda text: told.append(text) or True  # noqa: E731
+
+    assert fleet_notice.reconcile(status, None, tell, "dev1") is True
+    assert len(told) == 1 and "newbox" in told[0] and "33851e83" in told[0] and "enroll-log" in told[0]
+    # Anybody can post one: the session must know that before it reads the text
+    assert "198.51.100.7" in told[0] and "nedôveryhodný" in told[0]
+
+    again = {**status, fleet_notice.TOLD_KEY: fleet_notice.told_before(status)}
+    assert fleet_notice.reconcile(again, None, tell, "dev1") is None
+    assert len(told) == 1
+
+
+def test_a_failed_install_nobody_took_is_told_on_the_next_run():
+    failed = {"33851e83": {"hostname": "newbox", "os": "windows", "exit": "1"}}
+    status = {"machines": {}, fleet_notice.FAILED_KEY: failed}
+    assert fleet_notice.reconcile(status, None, lambda text: False, "dev1") is False
+    assert fleet_notice.told_before(status)[fleet_notice.INSTALL] == []
+    assert fleet_notice.open_in(status) == set()  # never a question to the owner

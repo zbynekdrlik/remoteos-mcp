@@ -189,8 +189,15 @@ if %errorlevel%==0 (
 )
 echo  [%date% %time%] Starting server...
 set START_TIME=%time%
+REM The error output of this start, for a diagnosis. A program the old server started can still hold the
+REM file, and cmd does not run a line whose redirection fails: then the output goes nowhere.
+set "SERVER_LOG=%~dp0server-start.log"
+del /f /q "%SERVER_LOG%" >nul 2>&1
+if exist "%SERVER_LOG%" set "SERVER_LOG=nul"
+type nul >"%SERVER_LOG%"
+if not exist "%SERVER_LOG%" set "SERVER_LOG=nul"
 set "REMOTEOS_AUTH_KEY=$AuthKey"
-"$PythonPath" -m remoteos --transport streamable-http --enable-all --host 0.0.0.0 --port $Port
+"$PythonPath" -m remoteos --transport streamable-http --enable-all --host 0.0.0.0 --port $Port 2>"%SERVER_LOG%"
 set EXIT_CODE=%errorlevel%
 set "REMOTEOS_AUTH_KEY="
 echo  [%date% %time%] Server exited (code %EXIT_CODE%).
@@ -634,10 +641,34 @@ function Start-RemoteOSServer([string]$ConfigDir, [bool]$StartDirect) {
     return $null
 }
 
-function Test-RemoteOSServerHealth([int]$Port, [string]$Version, [bool]$StartDirect, [int]$Attempts = 6, [int]$DelaySeconds = 5) {
+function Get-RemoteOSServerProcess([int]$Port) {
+    # The server's python process(es) for $Port, listening or not yet
+    return @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match "-m remoteos .*--port $Port\b" })
+}
+
+function Test-RemoteOSServerRunning([int]$Port) {
+    return (@(Get-RemoteOSServerProcess -Port $Port).Count -gt 0)
+}
+
+function Test-RemoteOSServerHealth([int]$Port, [string]$Version, [bool]$StartDirect, [int]$Attempts = 6, [int]$DelaySeconds = 5,
+                                   [int]$MaxAttempts = 24) {
     # /health = $Version; through the task the listener must be in a desktop session (#57) -> @{Ok; Message}
+    # After $Attempts only a server whose process lives is waited for, up to $MaxAttempts: a first start without
+    # bytecode on a busy machine took 36 to 47 s (#230, measured on windows-latest)
     $answered = $false
-    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $ending = 'its process still runs'
+    $stuck = 0  # tries in a row with no server process yet (or no session of it to read): three end the wait
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if ($attempt -gt $Attempts) {
+            $running = Test-RemoteOSServerRunning -Port $Port
+            if ($running -and -not $answered) { $stuck = 0 } else { $stuck++ }
+            if ($stuck -ge 3) {
+                if (-not $running) { $ending = 'no server process runs' }
+                break
+            }
+        }
         Start-Sleep -Seconds $DelaySeconds
         try {
             $healthVer = [string](Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 5 -ErrorAction Stop).version
@@ -661,7 +692,47 @@ function Test-RemoteOSServerHealth([int]$Port, [string]$Version, [bool]$StartDir
     if ($answered) {
         return [pscustomobject]@{ Ok = $false; Message = "The server answers v$Version, but the session of the process on port $Port could not be read" }
     }
-    return [pscustomobject]@{ Ok = $false; Message = "Health endpoint (http://127.0.0.1:$Port/health) did not respond within $($Attempts * $DelaySeconds)s" }
+    return [pscustomobject]@{ Ok = $false; Message = "Health endpoint (http://127.0.0.1:$Port/health) did not respond within $([int]$watch.Elapsed.TotalSeconds)s; $ending" }
+}
+
+function Write-RemoteOSStartDiagnosis([string]$ConfigDir, [int]$Port, [string]$AuthKey) {
+    # Why the new server did not answer, read BEFORE the rollback stops it (#230): an enroll run posts this to
+    # dev1, where it is all there is. Never the key, never the start script. A part that fails says so.
+    $parts = [ordered]@{
+        'Server process' = {
+            $found = @(Get-RemoteOSServerProcess -Port $Port | ForEach-Object {
+                $cpu = [int](($_.KernelModeTime + $_.UserModeTime) / 1e7)
+                "pid $($_.ProcessId), started $($_.CreationDate.ToString('HH:mm:ss')), CPU $cpu s, session $($_.SessionId)"
+            })
+            if ($found.Count) { $found -join '; ' } else { 'none' }
+        }
+        "Port $Port" = {
+            $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($listener) { "pid $($listener.OwningProcess) listens" } else { 'nobody listens' }
+        }
+        'Task RemoteOSMCP' = {
+            $task = Get-ScheduledTask -TaskName 'RemoteOSMCP' -ErrorAction Stop
+            "$($task.State), last result $(($task | Get-ScheduledTaskInfo -ErrorAction Stop).LastTaskResult)"
+        }
+        'Computer' = {
+            $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+            $load = (Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object -Property LoadPercentage -Average).Average
+            "$(Get-Date -Format 'HH:mm:ss'), up since $($os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm')), CPU $load %, " +
+                "$([int]($os.FreePhysicalMemory / 1024)) MB memory free"
+        }
+        'Client mode' = { if (Test-Path -LiteralPath "$ConfigDir\client-url") { 'on' } else { 'off' } }
+        'Server output' = {
+            $file = Get-Item -LiteralPath "$ConfigDir\server-start.log" -ErrorAction Stop
+            $lines = @(Get-Content -LiteralPath $file.FullName -Tail 60 -Encoding UTF8 -ErrorAction Stop)
+            "written $($file.LastWriteTime.ToString('HH:mm:ss')), $($file.Length) bytes, its end:`n" + ($lines -join "`n")
+        }
+    }
+    Write-Host "      What the server did:" -ForegroundColor Yellow
+    foreach ($name in $parts.Keys) {
+        try { $text = [string](& $parts[$name]) } catch { $text = "could not be read ($($_.Exception.Message))" }
+        if ($AuthKey) { $text = $text.Replace($AuthKey, '***') }
+        Write-Host "      ${name}: $text"
+    }
 }
 
 function Invoke-RemoteOSRollback($Point, [string]$Python, [scriptblock]$StopServer, [scriptblock]$StartServer,
@@ -734,7 +805,8 @@ function Get-RemoteOSRollbackTrapScript($Point, [string]$Python, [string]$Config
     # same code as the installer's (and the script needs no download). Pure.
     $functions = foreach ($name in @('Enter-RemoteOSInstallLock', 'Invoke-RemoteOSNative', 'Invoke-RemoteOSPip', 'Get-RemoteOSInstalledVersion',
                                      'Install-RemoteOSWheelhouse', 'Stop-RemoteOSServer', 'Start-RemoteOSServer',
-                                     'Get-RemoteOSListenerSessionId', 'Test-RemoteOSServerHealth', 'Invoke-RemoteOSRollback')) {
+                                     'Get-RemoteOSListenerSessionId', 'Get-RemoteOSServerProcess',
+                                     'Test-RemoteOSServerRunning', 'Test-RemoteOSServerHealth', 'Invoke-RemoteOSRollback')) {
         "function $name {`n$((Get-Command $name).Definition)`n}"
     }
     return (@(
@@ -1521,6 +1593,7 @@ if (-not $health.Ok) {
         Write-Host "      The task runs the server in ${desktopUser}'s desktop session: that user must be logged in," -ForegroundColor Yellow
         Write-Host "      and must be able to run $pythonPath (a per-user Python of another account cannot be)." -ForegroundColor Yellow
     }
+    Write-RemoteOSStartDiagnosis -ConfigDir $ConfigDir -Port $Port -AuthKey $AuthKey
     Exit-RemoteOSAfterFailure -Reason $health.Message -Output '' @rollback
 }
 Write-Host "        Health check OK: $($health.Message)" -ForegroundColor Green

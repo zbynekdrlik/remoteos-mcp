@@ -374,3 +374,15 @@ def test_an_unauthenticated_lan_bind_with_tier_1_2_only_starts_with_the_warning(
     srv = start_server("--host", "0.0.0.0")
     assert srv.health() == _health()
     assert "open to the network without auth" in srv.output()
+
+
+def test_a_full_disk_under_the_error_output_does_not_stop_the_start(tmp_path):
+    """On Windows the start script sends stderr to a file (#230): a full disk must not take the server down."""
+    config = tmp_path / "remoteos.toml"
+    config.write_text("")
+    with open("/dev/full", "w") as full:
+        done = subprocess.run(
+            [sys.executable, "-c", _SCRAPE_POLICY_PROBE, "--config", str(config)],
+            stdout=subprocess.PIPE, stderr=full, text=True, timeout=120, check=False,
+        )
+    assert "BLOCK_PRIVATE=" in done.stdout

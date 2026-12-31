@@ -200,7 +200,7 @@ The full text of this rule is in `.claude/rules-reference/gateway.md`, which is 
   no relaunch. `REMOTEOS_MCP_RELAUNCHED` ends the chain. The key leaves the environment first, and only the installer child gets it.
 - **A failed install posts its log tail** (`POST /enroll/log`, text, `X-Remoteos-Host/Os/Exit` headers,
   no JSON escaping in bash/PS); the server validates the headers (`log_meta`) and keeps the newest
-  `MAX_LOGS`. `enroll-log` reads them. PowerShell: a reply with no text content type is `byte[]`.
+  `MAX_LOGS`. `enroll-log` reads them. `check` tells the live session of each failed one once (`install-failed`, #230). PowerShell: a reply with no text content type is `byte[]`.
 - **The listener** binds loopback only (`_loopback_only`), `proxy_headers=False`; the poster is
   `CF-Connecting-IP` only when the peer is loopback (cloudflared). Caps: 16 KiB registration / 256 KiB
   log, enforced while streaming (a missing or lying Content-Length too; `isascii()` before `isdigit()`),

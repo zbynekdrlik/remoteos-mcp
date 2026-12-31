@@ -40,6 +40,12 @@ def _served(monkeypatch, *args):
     return seen
 
 
+def test_the_start_never_asks_the_internet_for_a_newer_fastmcp(monkeypatch):
+    """FastMCP does that inside its banner, before the server listens: on a slow or closed network the
+    start waited for it (#230)."""
+    assert _served(monkeypatch, "--host", "127.0.0.1")["show_banner"] is False
+
+
 def _wrap(app, middleware):
     for item in reversed(middleware):
         app = item.cls(app, *item.args, **item.kwargs)

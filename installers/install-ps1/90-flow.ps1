@@ -463,6 +463,7 @@ if (-not $health.Ok) {
         Write-Host "      The task runs the server in ${desktopUser}'s desktop session: that user must be logged in," -ForegroundColor Yellow
         Write-Host "      and must be able to run $pythonPath (a per-user Python of another account cannot be)." -ForegroundColor Yellow
     }
+    Write-RemoteOSStartDiagnosis -ConfigDir $ConfigDir -Port $Port -AuthKey $AuthKey
     Exit-RemoteOSAfterFailure -Reason $health.Message -Output '' @rollback
 }
 Write-Host "        Health check OK: $($health.Message)" -ForegroundColor Green

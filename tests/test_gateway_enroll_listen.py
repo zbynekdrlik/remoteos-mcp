@@ -337,6 +337,22 @@ def test_an_unreadable_queue_raises_and_check_keeps_the_last_list(tmp_path):
         queue.pending_dir.chmod(0o700)
 
 
+def test_check_reads_the_failed_installs_only(tmp_path):
+    from remoteos.gateway.cli_fleet import _failed_installs
+
+    queue = EnrollQueue(tmp_path)
+    bad = queue.add_log("[X] no answer", hostname="newbox", os_name="windows", exit_code="1", source="::1")
+    queue.add_log("SETUP COMPLETE", hostname="fine", os_name="linux", exit_code="0", source="::1")
+    assert _failed_installs(tmp_path) == {
+        bad: {"hostname": "newbox", "os": "windows", "exit": "1", "source": "::1"}
+    }
+    queue.logs_dir.chmod(0)
+    try:
+        assert _failed_installs(tmp_path) is None  # None = keep the last list
+    finally:
+        queue.logs_dir.chmod(0o700)
+
+
 def test_reject_by_source_takes_the_whole_ipv6_64(endpoint):
     for index in range(2):
         endpoint.post(body(fresh_secret("Box"), hostname=f"pc{index}"), ip=f"2001:db8:5:6::{index + 1}")

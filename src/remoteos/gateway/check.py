@@ -481,10 +481,12 @@ def run_check(
     now: Callable[[], _dt.datetime] | None = None,
     drift: DriftPolicy | None = None,
     enroll_pending: list[list[str]] | None = None,
+    failed_installs: dict[str, dict] | None = None,
     measure_root: Path | None = None,
 ) -> CheckReport:
     """*enroll_pending*: the registrations waiting for ``enroll-accept`` (#101) as ``[[id, hostname]]``;
-    None = the queue could not be read this run, so the last run's list is kept. *measure_root*: the
+    None = the queue could not be read this run, so the last run's list is kept. *failed_installs*: the
+    failed installs whose log is in the queue (#230), by log id; None as above. *measure_root*: the
     measurement registry whose held boxes are skipped (#151); None = every box is checked."""
     moment = (now or utc_now)()
     stamp = moment.isoformat(timespec="milliseconds")
@@ -497,7 +499,7 @@ def run_check(
     try:
         return _check_loaded(
             entries, previous, moment, keystore_path, status_path, gateway_url, notifier, ssh_bin, host, drift,
-            enroll_pending, measure_root,
+            enroll_pending, failed_installs, measure_root,
         )
     except CheckError:
         raise
@@ -520,6 +522,7 @@ def _check_loaded(
     host: str,
     drift: DriftPolicy | None,
     enroll_pending: list[list[str]] | None = None,
+    failed_installs: dict[str, dict] | None = None,
     measure_root: Path | None = None,
 ) -> CheckReport:
     stamp = moment.isoformat(timespec="milliseconds")
@@ -558,6 +561,9 @@ def _check_loaded(
     waiting = fleet_notice.pending_of(previous) if enroll_pending is None else enroll_pending
     if waiting:
         status[fleet_notice.PENDING_KEY] = waiting
+    failed = fleet_notice.failed_of(previous) if failed_installs is None else failed_installs
+    if failed:
+        status[fleet_notice.FAILED_KEY] = failed
     _reopen_gateway(status, previous, notifier)
     status[fleet_notice.STATUS_KEY] = fleet_notice.delivered_before(previous)  # kept through a plain run
     status[fleet_notice.TOLD_KEY] = fleet_notice.told_before(previous)  # so is this

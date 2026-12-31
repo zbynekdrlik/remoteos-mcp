@@ -180,6 +180,9 @@ The full text of this rule is in `.claude/rules-reference/installers.md`, which 
     functions (`installers/install-ps1/05-shared.ps1`, built into both files): its old guess deleted the
     running admin's folder. With nobody at the console it takes the account of the `RemoteOSMCP` task, or stops;
     only the installer still takes the running user then. `tests_windows/test_uninstall_ps1.py` runs it whole.
+  - `start-remoteos.bat` sends the server's stderr to `server-start.log`, or to `nul` when a program the old
+    server started still holds that file: cmd SKIPS a line whose redirection fails, so the server would never
+    start again (#230). A function the health proof calls must also be in the rollback trap's list.
   - `$startDirect` = interactive AND `$env:USERNAME -ieq $desktopUser`. Otherwise (SSH, session
     0, or elevated as ANOTHER account: a standard user typed an admin's password at UAC, so a
     direct start would run as that admin, pass the health check, and hide that the task's user

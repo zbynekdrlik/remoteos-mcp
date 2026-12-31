@@ -560,3 +560,16 @@ def test_both_scripts_name_both_tasks_of_the_old_product(script):
     """#204; tests_windows runs the line against a real task."""
     text = (Path(__file__).parent.parent / script).read_text(encoding="utf-8")
     assert 'Unregister-ScheduledTask -TaskName "WinRemoteMCP", "WinRemote MCP Server" ' in text
+
+
+def test_a_failed_health_proof_is_diagnosed_before_the_rollback_stops_the_server() -> None:
+    flow = _flow_lines()  # #230
+    health = next(n for n, line in flow if line.startswith("$health = Test-RemoteOSServerHealth"))
+    diagnosis = [n for n, line in flow if line.startswith("Write-RemoteOSStartDiagnosis ")]
+    rollback = next(n for n, line in flow if "Exit-RemoteOSAfterFailure -Reason $health.Message" in line)
+    assert len(diagnosis) == 1 and health < diagnosis[0] < rollback, (health, diagnosis, rollback)
+
+
+def test_the_rollback_trap_carries_every_function_its_health_proof_needs() -> None:
+    trap = "\n".join(_function_code("Get-RemoteOSRollbackTrapScript"))
+    assert "'Test-RemoteOSServerHealth'" in trap and "'Test-RemoteOSServerRunning'" in trap
