@@ -358,4 +358,4 @@ def test_one_kind_that_fails_does_not_stop_the_others(monkeypatch):
     assert fleet_notice.reconcile(status, None, lambda text: told.append(text) or True, "dev1") is False
     assert len(told) == 1 and "admin" in told[0]
     assert status[fleet_notice.TOLD_KEY] == {"fleet-down": [], "fleet-no-admin": ["win-a"], "fleet-unchecked": [],
-                                             "fleet-stale": []}
+                                             "install-failed": [], "fleet-stale": []}
