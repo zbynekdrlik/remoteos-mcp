@@ -322,10 +322,15 @@ function Test-RemoteOSServerHealth([int]$Port, [string]$Version, [bool]$StartDir
     $answered = $false
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $ending = 'its process still runs'
+    $stuck = 0  # tries in a row with no server process yet (or no session of it to read): three end the wait
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         if ($attempt -gt $Attempts) {
-            if ($answered) { break }
-            if (-not (Test-RemoteOSServerRunning -Port $Port)) { $ending = 'no server process runs'; break }
+            $running = Test-RemoteOSServerRunning -Port $Port
+            if ($running -and -not $answered) { $stuck = 0 } else { $stuck++ }
+            if ($stuck -ge 3) {
+                if (-not $running) { $ending = 'no server process runs' }
+                break
+            }
         }
         Start-Sleep -Seconds $DelaySeconds
         try {

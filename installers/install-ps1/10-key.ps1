@@ -111,6 +111,8 @@ REM file, and cmd does not run a line whose redirection fails: then the output g
 set "SERVER_LOG=%~dp0server-start.log"
 del /f /q "%SERVER_LOG%" >nul 2>&1
 if exist "%SERVER_LOG%" set "SERVER_LOG=nul"
+type nul >"%SERVER_LOG%"
+if not exist "%SERVER_LOG%" set "SERVER_LOG=nul"
 set "REMOTEOS_AUTH_KEY=$AuthKey"
 "$PythonPath" -m remoteos --transport streamable-http --enable-all --host 0.0.0.0 --port $Port 2>"%SERVER_LOG%"
 set EXIT_CODE=%errorlevel%

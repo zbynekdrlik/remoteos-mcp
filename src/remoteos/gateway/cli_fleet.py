@@ -554,7 +554,9 @@ def _failed_installs(enroll_dir: Path) -> dict[str, dict] | None:
         logger.error("check: the install logs in %s cannot be read (%s)", enroll_dir, type(exc).__name__)
         return None
     failed = [log for log in logs if log.exit_code != "0"]
-    return {log.id: {"hostname": log.hostname, "os": log.os, "exit": log.exit_code} for log in failed}
+    return {
+        log.id: {"hostname": log.hostname, "os": log.os, "exit": log.exit_code, "source": log.source} for log in failed
+    }
 
 
 @click.command("check")

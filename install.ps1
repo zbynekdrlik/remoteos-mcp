@@ -194,6 +194,8 @@ REM file, and cmd does not run a line whose redirection fails: then the output g
 set "SERVER_LOG=%~dp0server-start.log"
 del /f /q "%SERVER_LOG%" >nul 2>&1
 if exist "%SERVER_LOG%" set "SERVER_LOG=nul"
+type nul >"%SERVER_LOG%"
+if not exist "%SERVER_LOG%" set "SERVER_LOG=nul"
 set "REMOTEOS_AUTH_KEY=$AuthKey"
 "$PythonPath" -m remoteos --transport streamable-http --enable-all --host 0.0.0.0 --port $Port 2>"%SERVER_LOG%"
 set EXIT_CODE=%errorlevel%
@@ -657,10 +659,15 @@ function Test-RemoteOSServerHealth([int]$Port, [string]$Version, [bool]$StartDir
     $answered = $false
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $ending = 'its process still runs'
+    $stuck = 0  # tries in a row with no server process yet (or no session of it to read): three end the wait
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         if ($attempt -gt $Attempts) {
-            if ($answered) { break }
-            if (-not (Test-RemoteOSServerRunning -Port $Port)) { $ending = 'no server process runs'; break }
+            $running = Test-RemoteOSServerRunning -Port $Port
+            if ($running -and -not $answered) { $stuck = 0 } else { $stuck++ }
+            if ($stuck -ge 3) {
+                if (-not $running) { $ending = 'no server process runs' }
+                break
+            }
         }
         Start-Sleep -Seconds $DelaySeconds
         try {
