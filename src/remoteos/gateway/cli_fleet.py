@@ -546,6 +546,17 @@ def _enroll_pending(enroll_dir: Path) -> list[list[str]] | None:
         return None
 
 
+def _failed_installs(enroll_dir: Path) -> dict[str, dict] | None:
+    """The failed installs whose log reached ``enroll-listen`` (#230), by log id; None as above."""
+    try:
+        logs = EnrollQueue(enroll_dir).logs()
+    except OSError as exc:
+        logger.error("check: the install logs in %s cannot be read (%s)", enroll_dir, type(exc).__name__)
+        return None
+    failed = [log for log in logs if log.exit_code != "0"]
+    return {log.id: {"hostname": log.hostname, "os": log.os, "exit": log.exit_code} for log in failed}
+
+
 @click.command("check")
 @_status_file_option
 @click.option("--gateway-url", default=None, help=_GATEWAY_URL_HELP + " Its /healthz is probed too.")
@@ -595,6 +606,7 @@ def check_command(
             host=local_host,
             drift=DriftPolicy(fetch=lambda: fetch_releases(releases_url), soak_days=soak_days()),
             enroll_pending=_enroll_pending(enroll_dir),
+            failed_installs=_failed_installs(enroll_dir),
             measure_root=paths.measure_root,
         )
     except (MachineSourceError, CheckError) as exc:

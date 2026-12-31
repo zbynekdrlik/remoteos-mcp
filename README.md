@@ -75,7 +75,10 @@ runs with `--no-index` from that folder. A failure after the stop (pip, the impo
 task, the firewall, the start, the health check) reinstalls the previous commit's wheelhouse
 (the one `installed-ref.txt` names), restarts the server, proves its health and prints
 `[X] ... -- rolled back to <old version>`; the first install with wheelhouses has nothing to go
-back to and says so. After a proven install the current and the previous wheelhouse are kept and
+back to and says so. The health check gives a start 30 seconds, and two to four minutes in all while the
+server's process lives (a first start on a busy PC is slow). When it fails, the installer prints what the server did
+before it rolls back: its process, the port, the task, the computer's load and the end of
+`~\.remoteos-mcp\server-start.log`, the server's error output since its last start (never the key). After a proven install the current and the previous wheelhouse are kept and
 older ones deleted. A re-run of the same commit reuses its wheelhouse (no download). A run KILLED
 after the stop (an SSH drop, a crash) is rolled back from outside: the `RemoteOSMCP-Rollback` task
 watches the installer, and its result is in `.remoteos-mcp\rollback.log`.
@@ -969,8 +972,9 @@ notice an older version left in U, once.
   - `fleet-down`: a box that is not ok (unreachable / 401 / error) for 30 minutes or longer, over any
     change between these states. A restart or an update is no outage.
   - `fleet-no-admin`: a box without admin. `fleet-unchecked`: a box without a real check for 24 h.
-  - These three go to the live remoteos-mcp session, through `peer_channel.py send` next to
-    `airuleset.py`. A message wakes that session, so it names only the boxes not told before. With no
+  - `install-failed`: a failed install whose log reached dev1; read it with `remoteos-gateway enroll-log <id>`.
+  - These four go to the live remoteos-mcp session, through `peer_channel.py send` next to
+    `airuleset.py`. A message wakes that session, so it names only the boxes (or logs) not told before. With no
     live session (or no such tool) the report is owed and tried again on the next run.
   - `fleet-stale`: a box behind the stable release. Only a log line, and in the status file.
   - A box back to ok is only a log line.

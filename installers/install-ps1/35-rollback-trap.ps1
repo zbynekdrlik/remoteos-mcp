@@ -30,7 +30,8 @@ function Get-RemoteOSRollbackTrapScript($Point, [string]$Python, [string]$Config
     # same code as the installer's (and the script needs no download). Pure.
     $functions = foreach ($name in @('Enter-RemoteOSInstallLock', 'Invoke-RemoteOSNative', 'Invoke-RemoteOSPip', 'Get-RemoteOSInstalledVersion',
                                      'Install-RemoteOSWheelhouse', 'Stop-RemoteOSServer', 'Start-RemoteOSServer',
-                                     'Get-RemoteOSListenerSessionId', 'Test-RemoteOSServerHealth', 'Invoke-RemoteOSRollback')) {
+                                     'Get-RemoteOSListenerSessionId', 'Get-RemoteOSServerProcess',
+                                     'Test-RemoteOSServerRunning', 'Test-RemoteOSServerHealth', 'Invoke-RemoteOSRollback')) {
         "function $name {`n$((Get-Command $name).Definition)`n}"
     }
     return (@(

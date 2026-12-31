@@ -402,7 +402,9 @@ def cli(
     else:
         logging.getLogger("uvicorn.error").addFilter(BannerFilter())
         run_kwargs = dict(
-            transport="streamable-http", host=host, port=port, stateless_http=True, middleware=middleware
+            transport="streamable-http", host=host, port=port, stateless_http=True, middleware=middleware,
+            # The banner asks pypi.org for a newer FastMCP before the server listens (#230)
+            show_banner=False,
         )
         if platform.system() == "Windows":
             os.environ.setdefault("NO_COLOR", "1")

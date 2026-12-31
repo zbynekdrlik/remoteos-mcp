@@ -19,6 +19,9 @@ Told to the live remoteos-mcp session (``session_notice``):
 - ``fleet-no-admin`` — every box without admin rights (``no_admin`` on its record)
 - ``fleet-unchecked`` — every machine that measurement windows have kept from a real check for 24 hours
                        (#151, ``unchecked.py``); a machine that was never checked has no record
+- ``install-failed`` — every failed install whose log reached ``enroll-listen`` (#230), from
+                       ``status["failed_installs"]`` (``{log id: {hostname, os, exit}}``, written by ``check``
+                       from the queue); it leaves the kind when the queue drops the log
 
 Only logged (catching up with stable is this project's own work):
 
@@ -63,14 +66,16 @@ STALE = "fleet-stale"
 NO_ADMIN = "fleet-no-admin"
 ENROLL = "enroll-pending"
 UNCHECKED = "fleet-unchecked"
+INSTALL = "install-failed"
 STATUS_KEY = "fleet_notices"  # what lies in the footer U
 TOLD_KEY = "fleet_told"  # the boxes of the other kinds that were reported, and still are in the kind
 PENDING_KEY = "enroll_pending"
+FAILED_KEY = "failed_installs"
 ENROLL_HINT = ("Prijať len počítač, ktorý vlastník potvrdil (porovnaj adresu odosielateľa v"
                " remoteos-gateway enroll-list): enroll-accept <id|hostname> --name win-… --org … --projects …"
                " · odmietnuť: enroll-reject <id> / --source <adresa> / --all")
 
-TO_SESSION = (DOWN, NO_ADMIN, UNCHECKED)
+TO_SESSION = (DOWN, NO_ADMIN, UNCHECKED, INSTALL)
 LOGGED = (STALE,)
 KINDS = (*TO_SESSION, *LOGGED, ENROLL)
 DOWN_FOR = _dt.timedelta(minutes=30)
@@ -106,6 +111,8 @@ def _boxes(slug: str, status: dict) -> dict[str, dict]:
     """The records of the boxes in kind *slug* now, told or not."""
     if slug == UNCHECKED:
         return unchecked.overdue(status)
+    if slug == INSTALL:
+        return failed_of(status)
     told = _told(status, slug)
     return {
         name: record
@@ -214,6 +221,25 @@ def pending_of(status: dict) -> list[list[str]]:
             if isinstance(item, list) and len(item) == 2 and all(isinstance(part, str) for part in item)]
 
 
+def failed_of(status: dict) -> dict[str, dict]:
+    """The failed installs ``check`` wrote, by log id; anything else is none."""
+    value = status.get(FAILED_KEY)
+    if not isinstance(value, dict):
+        return {}
+    return {log_id: entry for log_id, entry in value.items() if isinstance(entry, dict)}
+
+
+def _install(entries: dict[str, dict], host: str) -> KindNotice | None:
+    if not entries:
+        return None
+    lines = [
+        f"• {entry.get('hostname')} ({entry.get('os')}, kód {entry.get('exit')}): remoteos-gateway enroll-log {log_id}"
+        for log_id, entry in entries.items()
+    ]
+    title = f"MCP brána ({host}): inštalácia zlyhala, záznam prišiel ({len(entries)})"
+    return KindNotice(list(entries), "\n".join([title, *lines]))
+
+
 def _enroll(pending: list[list[str]], host: str) -> KindNotice | None:
     """ONE item for every box waiting to be accepted (the owner says which machine it is)."""
     if not pending:
@@ -236,7 +262,7 @@ def build_kind(slug: str, status: dict, host: str, only: set[str] | None = None)
     if slug == ENROLL:
         return _enroll(pending_of(status), host)
     boxes = {name: record for name, record in _boxes(slug, status).items() if only is None or name in only}
-    build = {DOWN: _down, STALE: _stale, NO_ADMIN: _no_admin, UNCHECKED: _unchecked}[slug]
+    build = {DOWN: _down, STALE: _stale, NO_ADMIN: _no_admin, UNCHECKED: _unchecked, INSTALL: _install}[slug]
     return build(boxes, host)
 
 

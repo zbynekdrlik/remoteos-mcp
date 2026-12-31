@@ -304,10 +304,29 @@ function Start-RemoteOSServer([string]$ConfigDir, [bool]$StartDirect) {
     return $null
 }
 
-function Test-RemoteOSServerHealth([int]$Port, [string]$Version, [bool]$StartDirect, [int]$Attempts = 6, [int]$DelaySeconds = 5) {
+function Get-RemoteOSServerProcess([int]$Port) {
+    # The server's python process(es) for $Port, listening or not yet
+    return @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match "-m remoteos .*--port $Port\b" })
+}
+
+function Test-RemoteOSServerRunning([int]$Port) {
+    return (@(Get-RemoteOSServerProcess -Port $Port).Count -gt 0)
+}
+
+function Test-RemoteOSServerHealth([int]$Port, [string]$Version, [bool]$StartDirect, [int]$Attempts = 6, [int]$DelaySeconds = 5,
+                                   [int]$MaxAttempts = 24) {
     # /health = $Version; through the task the listener must be in a desktop session (#57) -> @{Ok; Message}
+    # After $Attempts only a server whose process lives is waited for, up to $MaxAttempts: a first start without
+    # bytecode on a busy machine took 36 to 47 s (#230, measured on windows-latest)
     $answered = $false
-    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $ending = 'its process still runs'
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if ($attempt -gt $Attempts) {
+            if ($answered) { break }
+            if (-not (Test-RemoteOSServerRunning -Port $Port)) { $ending = 'no server process runs'; break }
+        }
         Start-Sleep -Seconds $DelaySeconds
         try {
             $healthVer = [string](Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 5 -ErrorAction Stop).version
@@ -331,7 +350,47 @@ function Test-RemoteOSServerHealth([int]$Port, [string]$Version, [bool]$StartDir
     if ($answered) {
         return [pscustomobject]@{ Ok = $false; Message = "The server answers v$Version, but the session of the process on port $Port could not be read" }
     }
-    return [pscustomobject]@{ Ok = $false; Message = "Health endpoint (http://127.0.0.1:$Port/health) did not respond within $($Attempts * $DelaySeconds)s" }
+    return [pscustomobject]@{ Ok = $false; Message = "Health endpoint (http://127.0.0.1:$Port/health) did not respond within $([int]$watch.Elapsed.TotalSeconds)s; $ending" }
+}
+
+function Write-RemoteOSStartDiagnosis([string]$ConfigDir, [int]$Port, [string]$AuthKey) {
+    # Why the new server did not answer, read BEFORE the rollback stops it (#230): an enroll run posts this to
+    # dev1, where it is all there is. Never the key, never the start script. A part that fails says so.
+    $parts = [ordered]@{
+        'Server process' = {
+            $found = @(Get-RemoteOSServerProcess -Port $Port | ForEach-Object {
+                $cpu = [int](($_.KernelModeTime + $_.UserModeTime) / 1e7)
+                "pid $($_.ProcessId), started $($_.CreationDate.ToString('HH:mm:ss')), CPU $cpu s, session $($_.SessionId)"
+            })
+            if ($found.Count) { $found -join '; ' } else { 'none' }
+        }
+        "Port $Port" = {
+            $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($listener) { "pid $($listener.OwningProcess) listens" } else { 'nobody listens' }
+        }
+        'Task RemoteOSMCP' = {
+            $task = Get-ScheduledTask -TaskName 'RemoteOSMCP' -ErrorAction Stop
+            "$($task.State), last result $(($task | Get-ScheduledTaskInfo -ErrorAction Stop).LastTaskResult)"
+        }
+        'Computer' = {
+            $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+            $load = (Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object -Property LoadPercentage -Average).Average
+            "$(Get-Date -Format 'HH:mm:ss'), up since $($os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm')), CPU $load %, " +
+                "$([int]($os.FreePhysicalMemory / 1024)) MB memory free"
+        }
+        'Client mode' = { if (Test-Path -LiteralPath "$ConfigDir\client-url") { 'on' } else { 'off' } }
+        'Server output' = {
+            $file = Get-Item -LiteralPath "$ConfigDir\server-start.log" -ErrorAction Stop
+            $lines = @(Get-Content -LiteralPath $file.FullName -Tail 60 -Encoding UTF8 -ErrorAction Stop)
+            "written $($file.LastWriteTime.ToString('HH:mm:ss')), $($file.Length) bytes, its end:`n" + ($lines -join "`n")
+        }
+    }
+    Write-Host "      What the server did:" -ForegroundColor Yellow
+    foreach ($name in $parts.Keys) {
+        try { $text = [string](& $parts[$name]) } catch { $text = "could not be read ($($_.Exception.Message))" }
+        if ($AuthKey) { $text = $text.Replace($AuthKey, '***') }
+        Write-Host "      ${name}: $text"
+    }
 }
 
 function Invoke-RemoteOSRollback($Point, [string]$Python, [scriptblock]$StopServer, [scriptblock]$StartServer,
