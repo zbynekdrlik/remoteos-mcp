@@ -463,7 +463,8 @@ class TestHealthProof:
 
     def _prove(self, tmp_path: Path, port: int, version: str) -> dict:
         return _ps(tmp_path, f"""
-$h = Test-RemoteOSServerHealth -Port {port} -Version '{version}' -StartDirect $true -Attempts 2 -DelaySeconds 0
+$h = Test-RemoteOSServerHealth -Port {port} -Version '{version}' -StartDirect $true -Attempts 2 -DelaySeconds 0 `
+    -MissingTries 1
 @{{ ok = $h.Ok; message = $h.Message }} | ConvertTo-Json -Compress
 """)
 
@@ -508,7 +509,8 @@ $h = Test-RemoteOSServerHealth -Port {port} -Version '{version}' -StartDirect $t
             out = _ps(tmp_path, f"""
 function Test-RemoteOSServerRunning {{ return {alive} }}
 $port = {server.server_address[1]}
-$h = Test-RemoteOSServerHealth -Port $port -Version '1.0' -StartDirect $true -Attempts 2 -DelaySeconds 0
+$h = Test-RemoteOSServerHealth -Port $port -Version '1.0' -StartDirect $true -Attempts 2 -DelaySeconds 0 `
+    -MissingTries 3
 @{{ ok = $h.Ok; message = $h.Message }} | ConvertTo-Json -Compress
 """)
         finally:
@@ -533,7 +535,7 @@ $h = Test-RemoteOSServerHealth -Port $port -Version '1.0' -StartDirect $true -At
     def test_a_server_that_lives_but_never_answers_ends_the_wait_too(self, tmp_path: Path) -> None:
         out = _ps(tmp_path, """
 function Test-RemoteOSServerRunning { return $true }
-$h = Test-RemoteOSServerHealth -Port 1 -Version '1.0' -StartDirect $true -Attempts 1 -DelaySeconds 0 -MaxAttempts 3
+$h = Test-RemoteOSServerHealth -Port 1 -Version '1.0' -StartDirect $true -Attempts 1 -DelaySeconds 0 -MaxSeconds 3
 @{ ok = $h.Ok; message = $h.Message } | ConvertTo-Json -Compress
 """)
         assert out["ok"] is False and "its process still runs" in out["message"], out

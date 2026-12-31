@@ -46,7 +46,7 @@ function Get-RemoteOSRollbackTrapScript($Point, [string]$Python, [string]$Config
         'Set-Content -LiteralPath (Join-Path $ConfigDir "rollback-watching.txt") -Value $PID'  # the heartbeat
     ) + @($functions) + @(
         # The deadline: a piped run stopped with Ctrl+C leaves its powershell alive, and so does a reused pid.
-        '$deadline = (Get-Date).AddMinutes(30)',
+        '$deadline = (Get-Date).AddMinutes(60)',
         'while ((Test-Path -LiteralPath $marker) -and (Get-Process -Id $installerPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }',
         'if (-not (Test-Path -LiteralPath $marker)) { exit 0 }',
         # Free once the installer is dead, so held = a new run owns the box. An installer still alive at the
@@ -71,7 +71,7 @@ function Get-RemoteOSRollbackTrapScript($Point, [string]$Python, [string]$Config
     )) -join "`n"
 }
 
-function Wait-RemoteOSRollbackTrap([string]$ConfigDir, [int]$Seconds = 20) {
+function Wait-RemoteOSRollbackTrap([string]$ConfigDir, [int]$Seconds = 120) {
     # schtasks /Run only requests a start (with nobody logged on, nothing runs): the heartbeat proves it
     for ($i = 0; $i -lt $Seconds; $i++) {
         if (Test-Path -LiteralPath (Join-Path $ConfigDir 'rollback-watching.txt')) { return $true }

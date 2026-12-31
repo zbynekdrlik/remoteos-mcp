@@ -75,8 +75,8 @@ runs with `--no-index` from that folder. A failure after the stop (pip, the impo
 task, the firewall, the start, the health check) reinstalls the previous commit's wheelhouse
 (the one `installed-ref.txt` names), restarts the server, proves its health and prints
 `[X] ... -- rolled back to <old version>`; the first install with wheelhouses has nothing to go
-back to and says so. The health check gives a start 30 seconds, and two to four minutes in all while the
-server's process lives (a first start on a busy PC is slow). When it fails, the installer prints what the server did
+back to and says so. The health check waits up to 10 minutes for a server whose
+process lives and 2 minutes for one that has no process yet (a slow PC needs minutes). When it fails, the installer prints what the server did
 before it rolls back: its process, the port, the task, the computer's load and the end of
 `~\.remoteos-mcp\server-start.log`, the server's error output since its last start (never the key). After a proven install the current and the previous wheelhouse are kept and
 older ones deleted. A re-run of the same commit reuses its wheelhouse (no download). A run KILLED

@@ -178,7 +178,7 @@ def test_the_trap_gives_up_on_an_installer_that_never_finishes(tmp_path):
 @{ s = (Get-RemoteOSRollbackTrapScript -Point $point -Python 'p' -ConfigDir 'c' -Port 1 -InstallerPid 1) } |
     ConvertTo-Json -Compress"""
     script = _ps(tmp_path, body)["s"]
-    assert "(Get-Date) -lt $deadline" in script and "AddMinutes(30)" in script
+    assert "(Get-Date) -lt $deadline" in script and "AddMinutes(60)" in script
 
 
 class TestInstallLock:
@@ -236,8 +236,8 @@ def test_a_console_stuck_past_the_deadline_is_rolled_back_though_it_holds_the_lo
     trap = TestRollbackTrap()
     script = trap._script(tmp_path, config, venv, os.getpid())  # alive
     text = script.read_text(encoding="utf-8-sig")
-    assert "AddMinutes(30)" in text
-    text = text.replace("AddMinutes(30)", "AddMinutes(0)").replace("$lock = Enter-RemoteOSInstallLock", "$lock = $null")
+    assert "AddMinutes(60)" in text
+    text = text.replace("AddMinutes(60)", "AddMinutes(0)").replace("$lock = Enter-RemoteOSInstallLock", "$lock = $null")
     script.write_text(text, encoding="utf-8-sig")
     result = trap._run(script)
     assert result.returncode == 0, result.stdout + result.stderr
