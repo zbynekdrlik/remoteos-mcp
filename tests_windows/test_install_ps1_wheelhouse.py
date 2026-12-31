@@ -521,9 +521,14 @@ $h = Test-RemoteOSServerHealth -Port $port -Version '1.0' -StartDirect $true -At
         out, asked = self._late(tmp_path, "$true")
         assert out["ok"] is True and asked == 5, out
 
+    def test_a_server_still_missing_after_the_first_wait_gets_a_few_more_tries(self, tmp_path: Path) -> None:
+        """The task, wscript, cmd and netstat come before python; the restart loop also pauses 10 s."""
+        out, asked = self._late(tmp_path, "($script:looked++ -ge 2)")
+        assert out["ok"] is True and asked == 5, out
+
     def test_a_dead_server_is_not_waited_for(self, tmp_path: Path) -> None:
         out, asked = self._late(tmp_path, "$false")
-        assert out["ok"] is False and asked == 2 and "no server process" in out["message"], out
+        assert out["ok"] is False and asked == 4 and "no server process" in out["message"], out
 
     def test_a_server_that_lives_but_never_answers_ends_the_wait_too(self, tmp_path: Path) -> None:
         out = _ps(tmp_path, """

@@ -343,7 +343,9 @@ def test_check_reads_the_failed_installs_only(tmp_path):
     queue = EnrollQueue(tmp_path)
     bad = queue.add_log("[X] no answer", hostname="newbox", os_name="windows", exit_code="1", source="::1")
     queue.add_log("SETUP COMPLETE", hostname="fine", os_name="linux", exit_code="0", source="::1")
-    assert _failed_installs(tmp_path) == {bad: {"hostname": "newbox", "os": "windows", "exit": "1"}}
+    assert _failed_installs(tmp_path) == {
+        bad: {"hostname": "newbox", "os": "windows", "exit": "1", "source": "::1"}
+    }
     queue.logs_dir.chmod(0)
     try:
         assert _failed_installs(tmp_path) is None  # None = keep the last list
