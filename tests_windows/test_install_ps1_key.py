@@ -78,7 +78,7 @@ $text = New-RemoteOSStartScript -PythonPath 'C:\\Python312\\python.exe' -Port 80
         server = [line for line in lines if "-m remoteos" in line]
         assert server == [
             '"C:\\Python312\\python.exe" -m remoteos --transport streamable-http --enable-all'
-            " --host 0.0.0.0 --port 8092"
+            ' --host 0.0.0.0 --port 8092 2>"%SERVER_LOG%"'
         ], server
         assert 'set "REMOTEOS_AUTH_KEY=StartKey0123456789"' in lines, text
         assert lines.index('set "REMOTEOS_AUTH_KEY=StartKey0123456789"') < lines.index(server[0])
@@ -105,6 +105,29 @@ New-RemoteOSStartScript -PythonPath {_q(server)} -Port 18092 -AuthKey {_q(key)} 
         args = (tmp_path / "seen-args.txt").read_text()
         assert "-m remoteos" in args and "--port 18092" in args, args
         assert key not in args and "--auth-key" not in args, args
+
+    def test_a_locked_output_file_never_keeps_the_server_from_starting(self, tmp_path: Path) -> None:
+        """#230: a program the old server started can still hold its output file. cmd does not run a line
+        whose redirection fails, so without a second choice the server would never start again."""
+        server = tmp_path / "fake-server.cmd"
+        server.write_text('@echo off\r\n>"%~dp0started.txt" echo yes\r\n', encoding="ascii")
+        bat, log = tmp_path / "start-remoteos.bat", tmp_path / "server-start.log"
+        _ps(tmp_path, f"""
+New-RemoteOSStartScript -PythonPath {_q(server)} -Port 18094 -AuthKey 'LockedKey0123456789' |
+    Set-Content -LiteralPath {_q(bat)}
+@{{ ok = $true }} | ConvertTo-Json -Compress
+""")
+        holder = subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             f"$f = [IO.File]::Open({_q(log)}, 'Create', 'Write', 'None'); 'held'; $null = [Console]::In.ReadLine()"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            assert holder.stdout.readline().strip() == "held"
+            subprocess.run(["cmd", "/c", str(bat)], capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+        finally:
+            holder.communicate("\n", timeout=60)
+        assert (tmp_path / "started.txt").read_text().strip() == "yes"
 
     def test_the_start_script_s_port_check_never_gets_the_key(self, tmp_path: Path) -> None:
         """Review round 10: every program cmd.exe starts inherits its environment. A netstat.cmd

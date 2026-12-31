@@ -490,6 +490,75 @@ $h = Test-RemoteOSServerHealth -Port {port} -Version '{version}' -StartDirect $t
 
         assert out["ok"] is False and "did not respond" in out["message"], out
 
+    def _late(self, tmp_path: Path, alive: str) -> tuple[dict, int]:
+        """The server answers only at the fifth question; the proof has two before it looks at the process."""
+        asked: list[int] = []
+
+        class Late(_Health):
+            def do_GET(self) -> None:  # noqa: N802
+                asked.append(1)
+                if len(asked) < 5:
+                    self.send_error(503)
+                    return
+                super().do_GET()
+
+        server = HTTPServer(("127.0.0.1", 0), Late)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            out = _ps(tmp_path, f"""
+function Test-RemoteOSServerRunning {{ return {alive} }}
+$port = {server.server_address[1]}
+$h = Test-RemoteOSServerHealth -Port $port -Version '1.0' -StartDirect $true -Attempts 2 -DelaySeconds 0
+@{{ ok = $h.Ok; message = $h.Message }} | ConvertTo-Json -Compress
+""")
+        finally:
+            server.shutdown()
+            server.server_close()
+        return out, len(asked)
+
+    def test_a_slow_start_is_waited_for_while_its_process_lives(self, tmp_path: Path) -> None:
+        """#230: a first start without bytecode on a busy machine took 36 to 47 s; the limit was 30."""
+        out, asked = self._late(tmp_path, "$true")
+        assert out["ok"] is True and asked == 5, out
+
+    def test_a_dead_server_is_not_waited_for(self, tmp_path: Path) -> None:
+        out, asked = self._late(tmp_path, "$false")
+        assert out["ok"] is False and asked == 2 and "no server process" in out["message"], out
+
+    def test_a_server_that_lives_but_never_answers_ends_the_wait_too(self, tmp_path: Path) -> None:
+        out = _ps(tmp_path, """
+function Test-RemoteOSServerRunning { return $true }
+$h = Test-RemoteOSServerHealth -Port 1 -Version '1.0' -StartDirect $true -Attempts 1 -DelaySeconds 0 -MaxAttempts 3
+@{ ok = $h.Ok; message = $h.Message } | ConvertTo-Json -Compress
+""")
+        assert out["ok"] is False and "its process still runs" in out["message"], out
+
+
+class TestStartDiagnosis:
+    """#230: the install log is all that reaches dev1 of a failed start, so it must say what happened."""
+
+    def test_it_names_the_state_and_the_end_of_the_server_s_output_never_the_key(self, tmp_path: Path) -> None:
+        key = "DiagnosisKey0123456789"
+        (tmp_path / "server-start.log").write_text(
+            "\n".join([*(f"old line {n}" for n in range(100)), f"ImportError: boom {key}"]), encoding="utf-8"
+        )
+        result = _run(tmp_path, f"""
+Write-RemoteOSStartDiagnosis -ConfigDir {_q(tmp_path)} -Port 1 -AuthKey '{key}'
+""")
+        said = result.stdout
+        assert result.returncode == 0, said + result.stderr
+        assert "ImportError: boom ***" in said and "old line 99" in said and "old line 10\n" not in said, said
+        assert key not in said + result.stderr
+        for part in ("Server process:", "Port 1:", "Task RemoteOSMCP:", "Computer:", "Client mode: off"):
+            assert part in said, (part, said)
+
+    def test_a_missing_output_does_not_stop_the_rollback(self, tmp_path: Path) -> None:
+        result = _run(tmp_path, f"""
+Write-RemoteOSStartDiagnosis -ConfigDir {_q(tmp_path / 'nothing')} -Port 1 -AuthKey 'DiagnosisKey0123456789'
+Write-Host "GOES ON"
+""")
+        assert result.returncode == 0 and "GOES ON" in result.stdout, result.stdout + result.stderr
+
 
 class TestRollbackSplat:
     """Review round 1: the flow's own `$rollback` splat (scriptblocks that read the script's
