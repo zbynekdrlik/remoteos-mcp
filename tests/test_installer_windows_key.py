@@ -573,3 +573,12 @@ def test_a_failed_health_proof_is_diagnosed_before_the_rollback_stops_the_server
 def test_the_rollback_trap_carries_every_function_its_health_proof_needs() -> None:
     trap = "\n".join(_function_code("Get-RemoteOSRollbackTrapScript"))
     assert "'Test-RemoteOSServerHealth'" in trap and "'Test-RemoteOSServerRunning'" in trap
+
+
+def test_a_very_slow_pc_is_not_rolled_back_by_a_short_limit() -> None:
+    """#230 (owner, 31.12.2026): the notebook that failed is very slow. Ten minutes for a server that
+    lives, two for one whose process is not there yet, two for the watcher; its deadline is above them all."""
+    health = "\n".join(_function_code("Test-RemoteOSServerHealth"))
+    assert "[int]$MaxSeconds = 600" in health and "[int]$MissingTries = 18" in health
+    assert "[int]$Seconds = 120" in "\n".join(_function_code("Wait-RemoteOSRollbackTrap"))
+    assert "AddMinutes(60)" in "\n".join(_function_code("Get-RemoteOSRollbackTrapScript"))
