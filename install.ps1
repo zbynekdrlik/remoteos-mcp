@@ -652,26 +652,30 @@ function Test-RemoteOSServerRunning([int]$Port) {
 }
 
 function Test-RemoteOSServerHealth([int]$Port, [string]$Version, [bool]$StartDirect, [int]$Attempts = 6, [int]$DelaySeconds = 5,
-                                   [int]$MaxAttempts = 24) {
+                                   [int]$MissingTries = 18, [int]$MaxSeconds = 600) {
     # /health = $Version; through the task the listener must be in a desktop session (#57) -> @{Ok; Message}
-    # After $Attempts only a server whose process lives is waited for, up to $MaxAttempts: a first start without
-    # bytecode on a busy machine took 36 to 47 s (#230, measured on windows-latest)
+    # A server whose process lives gets $MaxSeconds: a first start without bytecode on a busy machine took 36 to
+    # 47 s (#230, measured on windows-latest), and a very slow notebook needs far more. One with no process yet
+    # gets $MissingTries after $Attempts (two minutes in all): the task, wscript and cmd come before python.
     $answered = $false
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $ending = 'its process still runs'
-    $stuck = 0  # tries in a row with no server process yet (or no session of it to read): three end the wait
-    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+    $stuck = 0  # tries in a row with no server process yet (or no session of it to read)
+    for ($attempt = 1; $attempt -le $Attempts -or $watch.Elapsed.TotalSeconds -lt $MaxSeconds; $attempt++) {
         if ($attempt -gt $Attempts) {
             $running = Test-RemoteOSServerRunning -Port $Port
             if ($running -and -not $answered) { $stuck = 0 } else { $stuck++ }
-            if ($stuck -ge 3) {
+            if ($stuck -ge $MissingTries) {
                 if (-not $running) { $ending = 'no server process runs' }
                 break
+            }
+            if ($attempt % 6 -eq 1) {
+                Write-Host "        Still waiting for the server ($([int]$watch.Elapsed.TotalSeconds) s, up to $MaxSeconds s on a slow PC)..." -ForegroundColor Gray
             }
         }
         Start-Sleep -Seconds $DelaySeconds
         try {
-            $healthVer = [string](Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 5 -ErrorAction Stop).version
+            $healthVer = [string](Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 15 -ErrorAction Stop).version
         } catch {
             continue
         }
@@ -821,7 +825,7 @@ function Get-RemoteOSRollbackTrapScript($Point, [string]$Python, [string]$Config
         'Set-Content -LiteralPath (Join-Path $ConfigDir "rollback-watching.txt") -Value $PID'  # the heartbeat
     ) + @($functions) + @(
         # The deadline: a piped run stopped with Ctrl+C leaves its powershell alive, and so does a reused pid.
-        '$deadline = (Get-Date).AddMinutes(30)',
+        '$deadline = (Get-Date).AddMinutes(60)',
         'while ((Test-Path -LiteralPath $marker) -and (Get-Process -Id $installerPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }',
         'if (-not (Test-Path -LiteralPath $marker)) { exit 0 }',
         # Free once the installer is dead, so held = a new run owns the box. An installer still alive at the
@@ -846,7 +850,7 @@ function Get-RemoteOSRollbackTrapScript($Point, [string]$Python, [string]$Config
     )) -join "`n"
 }
 
-function Wait-RemoteOSRollbackTrap([string]$ConfigDir, [int]$Seconds = 20) {
+function Wait-RemoteOSRollbackTrap([string]$ConfigDir, [int]$Seconds = 120) {
     # schtasks /Run only requests a start (with nobody logged on, nothing runs): the heartbeat proves it
     for ($i = 0; $i -lt $Seconds; $i++) {
         if (Test-Path -LiteralPath (Join-Path $ConfigDir 'rollback-watching.txt')) { return $true }
